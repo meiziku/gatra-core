@@ -74,6 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // Ambil daftar seluruh anggota untuk dropdown modal
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
+$semuaAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
 
 // Hitung total simpanan berdasarkan jenis
 $totalPokok = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='pokok'")->fetchColumn() ?: 0;
@@ -409,15 +410,46 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="simpanan.php">
       <input type="hidden" name="action" value="edit_simpanan">
       <input type="hidden" name="simpanan_id" id="edit_simpanan_id">
-      <input type="hidden" name="anggota_id" id="edit_simpanan_anggota_id">
+      <input type="hidden" name="anggota_id" id="edit_simpanan_anggota_id" required>
       <div class="modal-body">
         
-        <!-- Informasi Anggota (Display Ringkas) -->
-        <div class="form-group">
-          <label class="form-label">Anggota Koperasi</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
-            <div id="edit_display_nama" style="font-weight: 700; color: var(--secondary); font-size: 0.95rem;">-</div>
-            <div id="edit_display_no" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: -</div>
+        <!-- Pilih / Ubah Anggota Koperasi (Searchable + Keyboard Arrow & Enter) -->
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Anggota Koperasi *</label>
+          <div id="editSimpananAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+            <span id="editSimpananAnggotaTriggerText" style="color: var(--secondary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              -- Cari & Pilih Anggota --
+            </span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+
+          <div id="editSimpananAnggotaMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <div style="position: relative; display: flex; align-items: center;">
+                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                <input type="text" id="editSimpananAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
+              </div>
+            </div>
+            <div id="editSimpananAnggotaList" style="max-height: 220px; overflow-y: auto;">
+              <?php foreach ($semuaAnggota as $ag):
+                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
+              ?>
+                <div class="edit-simpanan-anggota-opt"
+                     data-id="<?= $ag['id'] ?>"
+                     data-nama="<?= htmlspecialchars($ag['nama']) ?>"
+                     data-no="<?= htmlspecialchars($ag['no_anggota']) ?>"
+                     data-text="<?= htmlspecialchars($sKey) ?>"
+                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9; transition: background 0.15s ease;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+                    No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editSimpananAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
+                Tidak ada anggota yang cocok dengan pencarian.
+              </div>
+            </div>
           </div>
         </div>
 
@@ -699,6 +731,79 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
+  // Dropdown Pilih / Ubah Anggota pada Modal Edit Simpanan
+  const editTrigger = document.getElementById('editSimpananAnggotaTrigger');
+  const editMenu = document.getElementById('editSimpananAnggotaMenu');
+  const editSearch = document.getElementById('editSimpananAnggotaSearch');
+  const editEmpty = document.getElementById('editSimpananAnggotaEmpty');
+  const editOptions = document.querySelectorAll('#editSimpananAnggotaList .edit-simpanan-anggota-opt');
+  const editHiddenId = document.getElementById('edit_simpanan_anggota_id');
+  const editTriggerText = document.getElementById('editSimpananAnggotaTriggerText');
+
+  if (editTrigger && editMenu) {
+    function filterEditAnggotaSimpanan(kw) {
+      let vis = 0;
+      editOptions.forEach(opt => {
+        const text = opt.getAttribute('data-text') || '';
+        if (kw === '' || text.includes(kw)) {
+          opt.style.display = 'block';
+          vis++;
+        } else {
+          opt.style.display = 'none';
+        }
+      });
+      if (editEmpty) editEmpty.style.display = (vis === 0 && kw !== '') ? 'block' : 'none';
+    }
+
+    editTrigger.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const open = editMenu.style.display === 'block';
+      editMenu.style.display = open ? 'none' : 'block';
+      if (!open && editSearch) {
+        editSearch.value = '';
+        filterEditAnggotaSimpanan('');
+        setTimeout(() => editSearch.focus(), 50);
+      }
+    });
+
+    if (editSearch) {
+      editSearch.addEventListener('click', e => e.stopPropagation());
+      editSearch.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') e.preventDefault();
+      });
+      editSearch.addEventListener('input', function() {
+        filterEditAnggotaSimpanan(this.value.trim().toLowerCase());
+      });
+      if (typeof initSearchDropdownKeyNav === 'function') {
+        initSearchDropdownKeyNav({
+          input: editSearch,
+          list: document.getElementById('editSimpananAnggotaList'),
+          itemSelector: '.edit-simpanan-anggota-opt',
+          onEscape: () => { editMenu.style.display = 'none'; }
+        });
+      }
+    }
+
+    editOptions.forEach(opt => {
+      opt.addEventListener('click', function() {
+        const id = this.getAttribute('data-id');
+        const nama = this.getAttribute('data-nama');
+        const no = this.getAttribute('data-no');
+        editOptions.forEach(o => o.classList.remove('is-selected'));
+        this.classList.add('is-selected');
+        editHiddenId.value = id;
+        editTriggerText.innerHTML = '<strong>' + no + '</strong> - ' + nama;
+        editMenu.style.display = 'none';
+      });
+    });
+
+    document.addEventListener('click', function(e) {
+      if (!editTrigger.contains(e.target) && !editMenu.contains(e.target)) {
+        editMenu.style.display = 'none';
+      }
+    });
+  }
+
   <?php if (isset($_GET['action']) && $_GET['action'] === 'tambah'): ?>
     openModal('modalTambahSimpanan');
   <?php endif; ?>
@@ -708,8 +813,13 @@ document.addEventListener('DOMContentLoaded', function() {
 function openEditSimpanan(d) {
   document.getElementById('edit_simpanan_id').value = d.id;
   document.getElementById('edit_simpanan_anggota_id').value = d.anggota_id;
-  document.getElementById('edit_display_nama').textContent = d.nama_anggota;
-  document.getElementById('edit_display_no').innerHTML = 'No. Anggota: <strong style="color:var(--primary);">' + d.no_anggota + '</strong>';
+  const editTxt = document.getElementById('editSimpananAnggotaTriggerText');
+  if (editTxt) {
+    editTxt.innerHTML = '<strong>' + d.no_anggota + '</strong> - ' + d.nama_anggota;
+  }
+  document.querySelectorAll('#editSimpananAnggotaList .edit-simpanan-anggota-opt').forEach(opt => {
+    opt.classList.toggle('is-selected', String(opt.getAttribute('data-id')) === String(d.anggota_id));
+  });
   
   // Set Jenis Simpanan
   const jsRadios = document.querySelectorAll('input[name="jenis_simpanan"][id^="edit_js_"]');

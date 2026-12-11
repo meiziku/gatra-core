@@ -66,6 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // 2. Handle Edit Pembayaran Angsuran
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_angsuran') {
     $angsuran_id = (int)($_POST['angsuran_id'] ?? 0);
+    $new_pinjaman_id = (int)($_POST['pinjaman_id'] ?? 0);
     $angsuran_ke = (int)($_POST['angsuran_ke'] ?? 1);
 
     $rawPokok = str_replace(['Rp', '.', ' '], '', $_POST['angsuran_pokok'] ?? '0');
@@ -89,9 +90,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     if ($angsuran_id > 0 && $jumlah_bayar > 0) {
         $stmtCek = $db->prepare("SELECT pinjaman_id FROM angsuran WHERE id = ?");
         $stmtCek->execute([$angsuran_id]);
-        $pinjId = $stmtCek->fetchColumn();
+        $oldPinjId = (int)$stmtCek->fetchColumn();
+        $targetPinjId = ($new_pinjaman_id > 0) ? $new_pinjaman_id : $oldPinjId;
 
         $stmt = $db->prepare("UPDATE angsuran SET 
+            pinjaman_id = ?,
             angsuran_ke = ?, 
             jumlah_bayar = ?, 
             angsuran_pokok = ?, 
@@ -100,6 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             keterangan = ? 
             WHERE id = ?");
         $stmt->execute([
+            $targetPinjId,
             $angsuran_ke,
             $jumlah_bayar,
             $angsuran_pokok,
@@ -109,8 +113,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $angsuran_id
         ]);
 
-        // Cek status lunas / berjalan pinjaman
-        if ($pinjId) {
+        // Cek ulang status lunas / berjalan untuk pinjaman lama maupun baru
+        foreach (array_unique(array_filter([$oldPinjId, $targetPinjId])) as $chkPinjId) {
             $stmtCheck = $db->prepare("
                 SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar
                 FROM pinjaman p
@@ -118,13 +122,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 WHERE p.id = ?
                 GROUP BY p.id
             ");
-            $stmtCheck->execute([$pinjId]);
+            $stmtCheck->execute([$chkPinjId]);
             $checkData = $stmtCheck->fetch();
 
             if ($checkData && $checkData['total_dibayar'] >= $checkData['total_harus_dibayar']) {
-                $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$pinjId]);
+                $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$chkPinjId]);
             } else {
-                $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$pinjId]);
+                $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$chkPinjId]);
             }
         }
 
@@ -178,6 +182,14 @@ $pinjamanBerjalan = $db->query("
     LEFT JOIN angsuran ag ON p.id = ag.pinjaman_id
     WHERE p.status = 'berjalan'
     GROUP BY p.id
+    ORDER BY p.id DESC
+")->fetchAll();
+
+// Ambil daftar seluruh pinjaman untuk opsi ubah pinjaman pada modal edit angsuran
+$semuaPinjamanAngsuran = $db->query("
+    SELECT p.*, a.nama as nama_anggota, a.no_anggota
+    FROM pinjaman p
+    JOIN anggota a ON p.anggota_id = a.id
     ORDER BY p.id DESC
 ")->fetchAll();
 
@@ -598,17 +610,42 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="angsuran.php">
       <input type="hidden" name="action" value="edit_angsuran">
       <input type="hidden" name="angsuran_id" id="edit_angsuran_id">
+      <input type="hidden" name="pinjaman_id" id="edit_angsuran_pinjaman_id" required>
       <div class="modal-body">
         
-        <!-- Info Pinjaman & Anggota (Readonly) -->
-        <div class="form-group">
-          <label class="form-label">Data Pinjaman</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <div id="edit_display_nama_anggota" style="font-weight: 700; color: var(--secondary); font-size: 0.95rem;">-</div>
-              <div id="edit_display_no_anggota" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: -</div>
+        <!-- Pilih / Ubah Pinjaman & Anggota (Searchable) -->
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Data Pinjaman & Anggota *</label>
+          <div id="editAngsPinjTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+            <span id="editAngsPinjTriggerText" style="color: var(--secondary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-- Pilih Pinjaman Anggota --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editAngsPinjMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editAngsPinjSearch" class="form-control form-control-sm" placeholder="Ketik no. pinjaman atau nama anggota..." autocomplete="off">
             </div>
-            <div id="edit_display_no_pinjaman" class="badge badge-info" style="font-size: 0.85rem; font-weight: 700;">-</div>
+            <div id="editAngsPinjList" style="max-height: 220px; overflow-y: auto;">
+              <?php foreach ($semuaPinjamanAngsuran as $spj):
+                $sKey = strtolower($spj['no_pinjaman'] . ' ' . $spj['nama_anggota'] . ' ' . $spj['no_anggota']);
+              ?>
+                <div class="edit-angs-pinj-opt"
+                     data-id="<?= $spj['id'] ?>"
+                     data-no-pinjaman="<?= htmlspecialchars($spj['no_pinjaman']) ?>"
+                     data-nama="<?= htmlspecialchars($spj['nama_anggota']) ?>"
+                     data-no-anggota="<?= htmlspecialchars($spj['no_anggota']) ?>"
+                     data-text="<?= htmlspecialchars($sKey) ?>"
+                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($spj['no_pinjaman']) ?> - <?= htmlspecialchars($spj['nama_anggota']) ?></span>
+                    <span class="badge <?= $spj['status'] === 'lunas' ? 'badge-success' : 'badge-info' ?>" style="font-size: 0.72rem;"><?= ucfirst($spj['status']) ?></span>
+                  </div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+                    No. Angg: <?= htmlspecialchars($spj['no_anggota']) ?> &bull; Plafon: <?= rupiah($spj['jumlah_pinjaman']) ?> &bull; Cicilan: <?= rupiah($spj['total_angsuran_bulanan']) ?>/bln
+                  </div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editAngsPinjEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada pinjaman yang cocok.</div>
+            </div>
           </div>
         </div>
 
@@ -855,11 +892,55 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 // Buka Modal Edit Angsuran Modern
+document.addEventListener('DOMContentLoaded', function() {
+  const eaTrig = document.getElementById('editAngsPinjTrigger');
+  const eaMenu = document.getElementById('editAngsPinjMenu');
+  const eaSearch = document.getElementById('editAngsPinjSearch');
+  const eaEmpty = document.getElementById('editAngsPinjEmpty');
+  const eaOpts = document.querySelectorAll('#editAngsPinjList .edit-angs-pinj-opt');
+  if (!eaTrig || !eaMenu) return;
+
+  function filterEa(kw) {
+    let v = 0;
+    eaOpts.forEach(o => {
+      const t = o.getAttribute('data-text') || '';
+      if (kw === '' || t.includes(kw)) { o.style.display = 'block'; v++; }
+      else { o.style.display = 'none'; }
+    });
+    if (eaEmpty) eaEmpty.style.display = (v === 0 && kw !== '') ? 'block' : 'none';
+  }
+  eaTrig.addEventListener('click', function(e) {
+    e.stopPropagation();
+    const open = eaMenu.style.display === 'block';
+    eaMenu.style.display = open ? 'none' : 'block';
+    if (!open && eaSearch) { eaSearch.value = ''; filterEa(''); setTimeout(() => eaSearch.focus(), 50); }
+  });
+  if (eaSearch) {
+    eaSearch.addEventListener('click', e => e.stopPropagation());
+    eaSearch.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+    eaSearch.addEventListener('input', function() { filterEa(this.value.trim().toLowerCase()); });
+    if (typeof initSearchDropdownKeyNav === 'function') {
+      initSearchDropdownKeyNav({ input: eaSearch, list: document.getElementById('editAngsPinjList'), itemSelector: '.edit-angs-pinj-opt', onEscape: () => { eaMenu.style.display = 'none'; } });
+    }
+  }
+  eaOpts.forEach(o => {
+    o.addEventListener('click', function() {
+      eaOpts.forEach(x => x.classList.remove('is-selected'));
+      this.classList.add('is-selected');
+      document.getElementById('edit_angsuran_pinjaman_id').value = this.getAttribute('data-id');
+      document.getElementById('editAngsPinjTriggerText').innerHTML = '<strong>' + this.getAttribute('data-no-pinjaman') + '</strong> - ' + this.getAttribute('data-nama');
+      eaMenu.style.display = 'none';
+    });
+  });
+  document.addEventListener('click', function(e) {
+    if (!eaTrig.contains(e.target) && !eaMenu.contains(e.target)) eaMenu.style.display = 'none';
+  });
+});
+
 function openEditAngsuran(d) {
   document.getElementById('edit_angsuran_id').value = d.id;
-  document.getElementById('edit_display_nama_anggota').textContent = d.nama_anggota;
-  document.getElementById('edit_display_no_anggota').textContent = 'No. Anggota: ' + (d.no_anggota || '-');
-  document.getElementById('edit_display_no_pinjaman').textContent = d.no_pinjaman;
+  document.getElementById('edit_angsuran_pinjaman_id').value = d.pinjaman_id;
+  document.getElementById('editAngsPinjTriggerText').innerHTML = '<strong>' + d.no_pinjaman + '</strong> - ' + d.nama_anggota;
   document.getElementById('edit_angsuran_ke').value = d.angsuran_ke;
   document.getElementById('edit_angsuran_pokok').value = 'Rp ' + d.angsuran_pokok_formatted;
   document.getElementById('edit_angsuran_bunga').value = 'Rp ' + d.angsuran_bunga_formatted;

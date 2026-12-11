@@ -347,6 +347,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // 4. Edit Potongan Simpanan
     if ($action === 'edit_potongan_simpanan') {
         $id = (int)($_POST['simpanan_id'] ?? 0);
+        $anggota_id = (int)($_POST['anggota_id'] ?? 0);
         $jenis_simpanan = $_POST['jenis_simpanan'] ?? 'wajib';
         if (!in_array($jenis_simpanan, ['pokok', 'wajib', 'sukarela'])) {
             $jenis_simpanan = 'wajib';
@@ -360,9 +361,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $tahunBukuDefault
         );
 
-        if ($id > 0 && $nominal > 0) {
-            $stmt = $db->prepare("UPDATE simpanan SET jenis_simpanan = ?, tipe_transaksi = 'setor', nominal = ?, tanggal = ?, keterangan = ? WHERE id = ?");
-            $stmt->execute([$jenis_simpanan, $nominal, $tanggal, $keterangan, $id]);
+        if ($id > 0 && $anggota_id > 0 && $nominal > 0) {
+            $stmt = $db->prepare("UPDATE simpanan SET anggota_id = ?, jenis_simpanan = ?, tipe_transaksi = 'setor', nominal = ?, tanggal = ?, keterangan = ? WHERE id = ?");
+            $stmt->execute([$anggota_id, $jenis_simpanan, $nominal, $tanggal, $keterangan, $id]);
             set_flash('success', 'Data potongan simpanan berhasil diperbarui.');
         } else {
             set_flash('error', 'Data potongan simpanan tidak valid.');
@@ -373,6 +374,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // 5. Edit Potongan Simpanan Pendidikan
     if ($action === 'edit_potongan_pendidikan') {
         $id = (int)($_POST['setoran_id'] ?? 0);
+        $newSpId = (int)($_POST['simpanan_pendidikan_id'] ?? 0);
+        $setoranKe = max(1, (int)($_POST['setoran_ke'] ?? 1));
         $nominal = parse_potongan_nominal($_POST['nominal'] ?? '0');
         $tglBayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? '');
         $keterangan = format_potongan_keterangan(
@@ -384,8 +387,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $catatan = trim($_POST['catatan'] ?? '');
 
         if ($id > 0 && $nominal > 0) {
-            $stmt = $db->prepare("UPDATE simpanan_pendidikan_setoran SET nominal = ?, tanggal_bayar = ?, keterangan = ?, catatan = ? WHERE id = ?");
-            $stmt->execute([$nominal, $tglBayar, $keterangan, $catatan, $id]);
+            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id FROM simpanan_pendidikan_setoran WHERE id = ?");
+            $stmtOld->execute([$id]);
+            $oldSpId = (int)$stmtOld->fetchColumn();
+            $targetSpId = ($newSpId > 0) ? $newSpId : $oldSpId;
+
+            $stmt = $db->prepare("UPDATE simpanan_pendidikan_setoran SET simpanan_pendidikan_id = ?, setoran_ke = ?, nominal = ?, tanggal_bayar = ?, keterangan = ?, catatan = ? WHERE id = ?");
+            $stmt->execute([$targetSpId, $setoranKe, $nominal, $tglBayar, $keterangan, $catatan, $id]);
+
+            foreach (array_unique(array_filter([$oldSpId, $targetSpId])) as $chkSpId) {
+                $stmtSp = $db->prepare("SELECT tenor_bulan, status FROM simpanan_pendidikan WHERE id = ?");
+                $stmtSp->execute([$chkSpId]);
+                $spInfo = $stmtSp->fetch();
+                if ($spInfo && $spInfo['status'] !== 'batal') {
+                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                    $stmtCnt->execute([$chkSpId]);
+                    $cnt = (int)$stmtCnt->fetchColumn();
+                    $newSt = ($cnt >= (int)$spInfo['tenor_bulan']) ? 'selesai' : 'aktif';
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$newSt, $chkSpId]);
+                }
+            }
             set_flash('success', 'Data potongan simpanan pendidikan berhasil diperbarui.');
         } else {
             set_flash('error', 'Data potongan simpanan pendidikan tidak valid.');
@@ -396,6 +417,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // 6. Edit Potongan Angsuran Pinjaman
     if ($action === 'edit_potongan_angsuran') {
         $id = (int)($_POST['angsuran_id'] ?? 0);
+        $newPinjId = (int)($_POST['pinjaman_id'] ?? 0);
         $angsuran_ke = (int)($_POST['angsuran_ke'] ?? 1);
         $angsuran_pokok = parse_potongan_nominal($_POST['angsuran_pokok'] ?? '0');
         $angsuran_bunga = parse_potongan_nominal($_POST['angsuran_bunga'] ?? '0');
@@ -414,12 +436,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($id > 0 && $jumlah_bayar > 0) {
             $stmtCek = $db->prepare("SELECT pinjaman_id FROM angsuran WHERE id = ?");
             $stmtCek->execute([$id]);
-            $pinjId = $stmtCek->fetchColumn();
+            $oldPinjId = (int)$stmtCek->fetchColumn();
+            $targetPinjId = ($newPinjId > 0) ? $newPinjId : $oldPinjId;
 
-            $stmt = $db->prepare("UPDATE angsuran SET angsuran_ke = ?, jumlah_bayar = ?, angsuran_pokok = ?, angsuran_bunga = ?, tanggal_bayar = ?, keterangan = ? WHERE id = ?");
-            $stmt->execute([$angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $keterangan, $id]);
+            $stmt = $db->prepare("UPDATE angsuran SET pinjaman_id = ?, angsuran_ke = ?, jumlah_bayar = ?, angsuran_pokok = ?, angsuran_bunga = ?, tanggal_bayar = ?, keterangan = ? WHERE id = ?");
+            $stmt->execute([$targetPinjId, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $keterangan, $id]);
 
-            if ($pinjId) {
+            foreach (array_unique(array_filter([$oldPinjId, $targetPinjId])) as $chkPinjId) {
                 $stmtCheck = $db->prepare("
                     SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar
                     FROM pinjaman p
@@ -427,12 +450,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     WHERE p.id = ?
                     GROUP BY p.id
                 ");
-                $stmtCheck->execute([$pinjId]);
+                $stmtCheck->execute([$chkPinjId]);
                 $checkData = $stmtCheck->fetch();
                 if ($checkData && $checkData['total_dibayar'] >= $checkData['total_harus_dibayar']) {
-                    $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$pinjId]);
+                    $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$chkPinjId]);
                 } else {
-                    $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$pinjId]);
+                    $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$chkPinjId]);
                 }
             }
             set_flash('success', 'Data potongan angsuran berhasil diperbarui.');
@@ -741,6 +764,21 @@ $pinjamanBerjalan = $db->query("
     ORDER BY a.nama ASC, p.id DESC
 ")->fetchAll();
 
+// Daftar lengkap untuk modal Edit Potongan (termasuk yang nonaktif/selesai/lunas)
+$semuaAnggotaPot = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
+$semuaSpPot = $db->query("
+    SELECT sp.*, a.nama AS nama_anggota, a.no_anggota
+    FROM simpanan_pendidikan sp
+    JOIN anggota a ON sp.anggota_id = a.id
+    ORDER BY a.nama ASC, sp.id DESC
+")->fetchAll();
+$semuaPinjPot = $db->query("
+    SELECT p.*, a.nama AS nama_anggota, a.no_anggota
+    FROM pinjaman p
+    JOIN anggota a ON p.anggota_id = a.id
+    ORDER BY a.nama ASC, p.id DESC
+")->fetchAll();
+
 // =========================================================================
 // AMBIL DATA RIWAYAT POTONGAN (SIMPANAN + SIMP. PENDIDIKAN + ANGSURAN)
 // =========================================================================
@@ -791,6 +829,7 @@ foreach ($rowsSimpanan as $s) {
     $allPotongan[] = [
         'modul'          => 'simpanan',
         'id'             => (int)$s['id'],
+        'anggota_id'     => (int)$s['anggota_id'],
         'tanggal'        => $s['tanggal'],
         'created_at'     => $s['created_at'] ?? ($s['tanggal'] . ' 00:00:00'),
         'jenis'          => $jenisLabel,
@@ -814,9 +853,11 @@ foreach ($rowsPendidikan as $sp) {
     $parsedKet = parse_potongan_keterangan($sp['keterangan'] ?? '', $sp['tanggal_bayar']);
 
     $allPotongan[] = [
-        'modul'          => 'simpanan_pendidikan',
-        'id'             => (int)$sp['id'],
-        'tanggal'        => $sp['tanggal_bayar'],
+        'modul'                  => 'simpanan_pendidikan',
+        'id'                     => (int)$sp['id'],
+        'anggota_id'             => (int)$sp['anggota_id'],
+        'simpanan_pendidikan_id' => (int)$sp['simpanan_pendidikan_id'],
+        'tanggal'                => $sp['tanggal_bayar'],
         'created_at'     => $sp['created_at'] ?? ($sp['tanggal_bayar'] . ' 00:00:00'),
         'jenis'          => $sp['no_rekening'],
         'setoran_ke'     => (int)$sp['setoran_ke'],
@@ -842,6 +883,8 @@ foreach ($rowsAngsuran as $ag) {
     $allPotongan[] = [
         'modul'          => 'angsuran',
         'id'             => (int)$ag['id'],
+        'anggota_id'     => (int)$ag['anggota_id'],
+        'pinjaman_id'    => (int)$ag['pinjaman_id'],
         'tanggal'        => $ag['tanggal_bayar'],
         'created_at'     => $ag['created_at'] ?? ($ag['tanggal_bayar'] . ' 00:00:00'),
         'jenis'          => $ag['no_pinjaman'],
@@ -1223,6 +1266,10 @@ require_once __DIR__ . '/header.php';
                           onclick='openEditPotongan(<?= json_encode([
                             "modul" => $row["modul"],
                             "id" => $row["id"],
+                            "anggota_id" => $row["anggota_id"] ?? 0,
+                            "simpanan_pendidikan_id" => $row["simpanan_pendidikan_id"] ?? 0,
+                            "setoran_ke" => $row["setoran_ke"] ?? 1,
+                            "pinjaman_id" => $row["pinjaman_id"] ?? 0,
                             "nama_anggota" => $row["nama_anggota"],
                             "no_anggota" => $row["no_anggota"],
                             "jenis" => $row["jenis"],
@@ -1806,12 +1853,29 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="potongan.php">
       <input type="hidden" name="action" value="edit_potongan_simpanan">
       <input type="hidden" name="simpanan_id" id="edit_pot_simp_id">
+      <input type="hidden" name="anggota_id" id="edit_pot_simp_anggota_id" required>
       <div class="modal-body">
-        <div class="form-group">
-          <label class="form-label">Anggota Koperasi</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
-            <div id="edit_pot_simp_nama" style="font-weight: 700; color: var(--secondary);">-</div>
-            <div id="edit_pot_simp_no" style="font-size: 0.78rem; color: var(--text-muted);">-</div>
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Anggota Koperasi *</label>
+          <div id="editPotSimpAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #fff;">
+            <span id="editPotSimpAnggotaTriggerText" style="font-weight: 600; color: var(--secondary);">-- Pilih Anggota --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editPotSimpAnggotaMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 8px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editPotSimpAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." autocomplete="off">
+            </div>
+            <div id="editPotSimpAnggotaList" style="max-height: 210px; overflow-y: auto;">
+              <?php foreach ($semuaAnggotaPot as $ag):
+                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
+              ?>
+                <div class="edit-pot-simp-anggota-opt" data-id="<?= $ag['id'] ?>" data-nama="<?= htmlspecialchars($ag['nama']) ?>" data-no="<?= htmlspecialchars($ag['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong></div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editPotSimpAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 14px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok.</div>
+            </div>
           </div>
         </div>
 
@@ -1895,19 +1959,37 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="potongan.php">
       <input type="hidden" name="action" value="edit_potongan_pendidikan">
       <input type="hidden" name="setoran_id" id="edit_pot_pend_id">
+      <input type="hidden" name="simpanan_pendidikan_id" id="edit_pot_pend_rek_id" required>
       <div class="modal-body">
-        <div class="form-group">
-          <label class="form-label">Rekening Simpanan Pendidikan</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <div id="edit_pot_pend_nama" style="font-weight: 700; color: var(--secondary);">-</div>
-              <div id="edit_pot_pend_no" style="font-size: 0.78rem; color: var(--text-muted);">-</div>
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Rekening Simpanan Pendidikan *</label>
+          <div id="editPotPendRekTrigger" class="form-control" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #fff;">
+            <span id="editPotPendRekTriggerText" style="font-weight: 600; color: var(--secondary);">-- Pilih Rekening --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editPotPendRekMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 8px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editPotPendRekSearch" class="form-control form-control-sm" placeholder="Ketik no. rekening atau nama anggota..." autocomplete="off">
             </div>
-            <div id="edit_pot_pend_rek" class="badge badge-info" style="font-weight: 700;">-</div>
+            <div id="editPotPendRekList" style="max-height: 210px; overflow-y: auto;">
+              <?php foreach ($semuaSpPot as $sp):
+                $sKey = strtolower($sp['no_rekening'] . ' ' . $sp['nama_anggota'] . ' ' . $sp['no_anggota']);
+              ?>
+                <div class="edit-pot-pend-rek-opt" data-id="<?= $sp['id'] ?>" data-rekening="<?= htmlspecialchars($sp['no_rekening']) ?>" data-nama="<?= htmlspecialchars($sp['nama_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">No. Angg: <?= htmlspecialchars($sp['no_anggota']) ?> &bull; Setoran: <?= rupiah($sp['setoran_bulanan']) ?>/bln</div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editPotPendRekEmpty" class="is-empty-notice" style="display: none; padding: 14px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada rekening yang cocok.</div>
+            </div>
           </div>
         </div>
 
         <div class="form-row">
+          <div class="form-col form-group" style="max-width: 130px;">
+            <label class="form-label">Setoran Ke- *</label>
+            <input type="number" name="setoran_ke" id="edit_pot_pend_ke" class="form-control" min="1" max="120" required style="font-weight: 700;">
+          </div>
           <div class="form-col form-group">
             <label class="form-label">Nominal Setoran (Rp) *</label>
             <input type="text" name="nominal" id="edit_pot_pend_nominal" class="form-control" oninput="formatRupiahInput(this)" required style="font-weight: 700;">
@@ -1974,15 +2056,29 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="potongan.php">
       <input type="hidden" name="action" value="edit_potongan_angsuran">
       <input type="hidden" name="angsuran_id" id="edit_pot_angs_id">
+      <input type="hidden" name="pinjaman_id" id="edit_pot_angs_pinj_id" required>
       <div class="modal-body">
-        <div class="form-group">
-          <label class="form-label">Data Pinjaman</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <div id="edit_pot_angs_nama" style="font-weight: 700; color: var(--secondary);">-</div>
-              <div id="edit_pot_angs_no" style="font-size: 0.78rem; color: var(--text-muted);">-</div>
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Data Pinjaman & Anggota *</label>
+          <div id="editPotAngsPinjTrigger" class="form-control" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #fff;">
+            <span id="editPotAngsPinjTriggerText" style="font-weight: 600; color: var(--secondary);">-- Pilih Pinjaman --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editPotAngsPinjMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 8px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editPotAngsPinjSearch" class="form-control form-control-sm" placeholder="Ketik no. pinjaman atau nama anggota..." autocomplete="off">
             </div>
-            <div id="edit_pot_angs_pinj" class="badge badge-info" style="font-weight: 700;">-</div>
+            <div id="editPotAngsPinjList" style="max-height: 210px; overflow-y: auto;">
+              <?php foreach ($semuaPinjPot as $pj):
+                $sKey = strtolower($pj['no_pinjaman'] . ' ' . $pj['nama_anggota'] . ' ' . $pj['no_anggota']);
+              ?>
+                <div class="edit-pot-angs-pinj-opt" data-id="<?= $pj['id'] ?>" data-no-pinjaman="<?= htmlspecialchars($pj['no_pinjaman']) ?>" data-nama="<?= htmlspecialchars($pj['nama_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($pj['no_pinjaman']) ?> - <?= htmlspecialchars($pj['nama_anggota']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">No. Angg: <?= htmlspecialchars($pj['no_anggota']) ?> &bull; Plafon: <?= rupiah($pj['jumlah_pinjaman']) ?></div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editPotAngsPinjEmpty" class="is-empty-notice" style="display: none; padding: 14px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada pinjaman yang cocok.</div>
+            </div>
           </div>
         </div>
 
@@ -2371,6 +2467,54 @@ document.addEventListener('DOMContentLoaded', function() {
     }
   });
 
+  // 4. Dropdown Edit Potongan Simpanan (Ubah Anggota)
+  setupSearchableDropdown({
+    triggerId: 'editPotSimpAnggotaTrigger',
+    menuId: 'editPotSimpAnggotaMenu',
+    searchId: 'editPotSimpAnggotaSearch',
+    listId: 'editPotSimpAnggotaList',
+    emptyId: 'editPotSimpAnggotaEmpty',
+    itemSelector: '.edit-pot-simp-anggota-opt',
+    onPick: function(opt, id) {
+      if (id) {
+        document.getElementById('edit_pot_simp_anggota_id').value = id;
+        document.getElementById('editPotSimpAnggotaTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-no') + '</strong> - ' + opt.getAttribute('data-nama');
+      }
+    }
+  });
+
+  // 5. Dropdown Edit Potongan Simpanan Pendidikan (Ubah Rekening)
+  setupSearchableDropdown({
+    triggerId: 'editPotPendRekTrigger',
+    menuId: 'editPotPendRekMenu',
+    searchId: 'editPotPendRekSearch',
+    listId: 'editPotPendRekList',
+    emptyId: 'editPotPendRekEmpty',
+    itemSelector: '.edit-pot-pend-rek-opt',
+    onPick: function(opt, id) {
+      if (id) {
+        document.getElementById('edit_pot_pend_rek_id').value = id;
+        document.getElementById('editPotPendRekTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-rekening') + '</strong> - ' + opt.getAttribute('data-nama');
+      }
+    }
+  });
+
+  // 6. Dropdown Edit Potongan Angsuran (Ubah Pinjaman / Anggota)
+  setupSearchableDropdown({
+    triggerId: 'editPotAngsPinjTrigger',
+    menuId: 'editPotAngsPinjMenu',
+    searchId: 'editPotAngsPinjSearch',
+    listId: 'editPotAngsPinjList',
+    emptyId: 'editPotAngsPinjEmpty',
+    itemSelector: '.edit-pot-angs-pinj-opt',
+    onPick: function(opt, id) {
+      if (id) {
+        document.getElementById('edit_pot_angs_pinj_id').value = id;
+        document.getElementById('editPotAngsPinjTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-no-pinjaman') + '</strong> - ' + opt.getAttribute('data-nama');
+      }
+    }
+  });
+
   // Validasi wajib pilih anggota/rekening sebelum submit
   document.getElementById('formPotonganSimpanan')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_pot_simp_anggota_id').value) {
@@ -2398,8 +2542,8 @@ document.addEventListener('DOMContentLoaded', function() {
 function openEditPotongan(d) {
   if (d.modul === 'simpanan') {
     document.getElementById('edit_pot_simp_id').value = d.id;
-    document.getElementById('edit_pot_simp_nama').textContent = d.nama_anggota;
-    document.getElementById('edit_pot_simp_no').textContent = 'No. Anggota: ' + d.no_anggota;
+    document.getElementById('edit_pot_simp_anggota_id').value = d.anggota_id;
+    document.getElementById('editPotSimpAnggotaTriggerText').innerHTML = '<strong>' + d.no_anggota + '</strong> - ' + d.nama_anggota;
 
     ['wajib', 'sukarela', 'pokok'].forEach(v => {
       const el = document.getElementById('edit_pot_js_' + v);
@@ -2417,9 +2561,9 @@ function openEditPotongan(d) {
     openModal('modalEditPotSimpanan');
   } else if (d.modul === 'simpanan_pendidikan') {
     document.getElementById('edit_pot_pend_id').value = d.id;
-    document.getElementById('edit_pot_pend_nama').textContent = d.nama_anggota;
-    document.getElementById('edit_pot_pend_no').textContent = 'No. Anggota: ' + d.no_anggota;
-    document.getElementById('edit_pot_pend_rek').textContent = d.jenis;
+    document.getElementById('edit_pot_pend_rek_id').value = d.simpanan_pendidikan_id;
+    document.getElementById('editPotPendRekTriggerText').innerHTML = '<strong>' + d.jenis + '</strong> - ' + d.nama_anggota;
+    document.getElementById('edit_pot_pend_ke').value = d.setoran_ke || 1;
     document.getElementById('edit_pot_pend_nominal').value = 'Rp ' + d.nominal_formatted;
     document.getElementById('edit_pot_pend_tgl').value = d.tanggal_dmy;
     document.getElementById('edit_pot_pend_native').value = d.tanggal_ymd;
@@ -2432,9 +2576,8 @@ function openEditPotongan(d) {
     openModal('modalEditPotPendidikan');
   } else if (d.modul === 'angsuran') {
     document.getElementById('edit_pot_angs_id').value = d.id;
-    document.getElementById('edit_pot_angs_nama').textContent = d.nama_anggota;
-    document.getElementById('edit_pot_angs_no').textContent = 'No. Anggota: ' + d.no_anggota;
-    document.getElementById('edit_pot_angs_pinj').textContent = d.jenis;
+    document.getElementById('edit_pot_angs_pinj_id').value = d.pinjaman_id;
+    document.getElementById('editPotAngsPinjTriggerText').innerHTML = '<strong>' + d.jenis + '</strong> - ' + d.nama_anggota;
     document.getElementById('edit_pot_angs_ke').value = d.angsuran_ke;
     document.getElementById('edit_pot_angs_tgl').value = d.tanggal_dmy;
     document.getElementById('edit_pot_angs_native').value = d.tanggal_ymd;

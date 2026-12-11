@@ -151,19 +151,96 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'hapus_setoran') {
         $setoranId = (int)($_POST['setoran_id'] ?? 0);
         try {
+            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id FROM simpanan_pendidikan_setoran WHERE id = ?");
+            $stmtOld->execute([$setoranId]);
+            $oldSpId = (int)$stmtOld->fetchColumn();
+
             $stmtDel = $db->prepare("DELETE FROM simpanan_pendidikan_setoran WHERE id = ?");
             $stmtDel->execute([$setoranId]);
+
+            if ($oldSpId > 0) {
+                $stmtSp = $db->prepare("SELECT tenor_bulan, status FROM simpanan_pendidikan WHERE id = ?");
+                $stmtSp->execute([$oldSpId]);
+                $spRow = $stmtSp->fetch(PDO::FETCH_ASSOC);
+                $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                $stmtCnt->execute([$oldSpId]);
+                $cnt = (int)$stmtCnt->fetchColumn();
+                if ($spRow && $spRow['status'] === 'selesai' && $cnt < (int)$spRow['tenor_bulan']) {
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = 'aktif' WHERE id = ?")->execute([$oldSpId]);
+                }
+            }
             set_flash('success', 'Transaksi setoran simpanan pendidikan berhasil dihapus.');
         } catch (Exception $e) {
             set_flash('error', 'Gagal menghapus setoran: ' . $e->getMessage());
         }
         redirect('simpanan_pendidikan.php');
     }
+
+    // 5. Edit Rekening Simpanan Pendidikan (Termasuk Ubah Anggota)
+    if ($action === 'edit_peserta') {
+        $spId = (int)($_POST['sp_id'] ?? 0);
+        $anggotaId = (int)($_POST['anggota_id'] ?? 0);
+        $targetDana = (float)($_POST['target_dana'] ?? 0);
+        $tenorBulan = (int)($_POST['tenor_bulan'] ?? 0);
+        $tglMulai = parse_dmy_to_ymd($_POST['tanggal_mulai'] ?? date('d/m/Y'));
+        $status = in_array($_POST['status'] ?? '', ['aktif', 'selesai', 'batal']) ? $_POST['status'] : 'aktif';
+        $keterangan = trim($_POST['keterangan'] ?? '');
+
+        $setoranBulanan = get_setoran_simpanan_pendidikan($targetDana, $tenorBulan);
+        if ($spId > 0 && $anggotaId > 0 && $setoranBulanan > 0) {
+            $tglJatuhTempo = date('Y-m-d', strtotime("+{$tenorBulan} month", strtotime($tglMulai)));
+            $stmtUp = $db->prepare("UPDATE simpanan_pendidikan SET anggota_id = ?, target_dana = ?, tenor_bulan = ?, setoran_bulanan = ?, tanggal_mulai = ?, tanggal_jatuh_tempo = ?, status = ?, keterangan = ? WHERE id = ?");
+            $stmtUp->execute([$anggotaId, $targetDana, $tenorBulan, $setoranBulanan, $tglMulai, $tglJatuhTempo, $status, $keterangan, $spId]);
+            set_flash('success', 'Data rekening Simpanan Pendidikan berhasil diperbarui.');
+        } else {
+            set_flash('error', 'Data rekening simpanan pendidikan tidak valid.');
+        }
+        redirect('simpanan_pendidikan.php');
+    }
+
+    // 6. Edit Transaksi Setoran Simpanan Pendidikan (Termasuk Ubah Rekening / Anggota)
+    if ($action === 'edit_setoran') {
+        $setoranId = (int)($_POST['setoran_id'] ?? 0);
+        $newSpId = (int)($_POST['simpanan_pendidikan_id'] ?? 0);
+        $setoranKe = max(1, (int)($_POST['setoran_ke'] ?? 1));
+        $nominalRaw = preg_replace('/[^0-9]/', '', $_POST['nominal'] ?? '0');
+        $nominal = (float)$nominalRaw;
+        $tglBayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? date('d/m/Y'));
+        $keterangan = trim($_POST['keterangan'] ?? 'Langsung');
+        $catatan = trim($_POST['catatan'] ?? '');
+
+        if ($setoranId > 0 && $newSpId > 0 && $nominal > 0) {
+            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id FROM simpanan_pendidikan_setoran WHERE id = ?");
+            $stmtOld->execute([$setoranId]);
+            $oldSpId = (int)$stmtOld->fetchColumn();
+
+            $stmtUp = $db->prepare("UPDATE simpanan_pendidikan_setoran SET simpanan_pendidikan_id = ?, setoran_ke = ?, nominal = ?, tanggal_bayar = ?, keterangan = ?, catatan = ? WHERE id = ?");
+            $stmtUp->execute([$newSpId, $setoranKe, $nominal, $tglBayar, $keterangan, $catatan, $setoranId]);
+
+            foreach (array_unique(array_filter([$oldSpId, $newSpId])) as $chkSpId) {
+                $stmtSp = $db->prepare("SELECT tenor_bulan, status FROM simpanan_pendidikan WHERE id = ?");
+                $stmtSp->execute([$chkSpId]);
+                $spRow = $stmtSp->fetch(PDO::FETCH_ASSOC);
+                if ($spRow && $spRow['status'] !== 'batal') {
+                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                    $stmtCnt->execute([$chkSpId]);
+                    $cnt = (int)$stmtCnt->fetchColumn();
+                    $newSt = ($cnt >= (int)$spRow['tenor_bulan']) ? 'selesai' : 'aktif';
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$newSt, $chkSpId]);
+                }
+            }
+            set_flash('success', 'Data setoran Simpanan Pendidikan berhasil diperbarui.');
+        } else {
+            set_flash('error', 'Data setoran tidak valid atau nominal belum diisi.');
+        }
+        redirect('simpanan_pendidikan.php');
+    }
 }
 
-// Ambil daftar anggota aktif untuk dropdown pendaftaran
+// Ambil daftar anggota aktif untuk dropdown pendaftaran & semua anggota untuk edit
 $stmtAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, no_telp FROM anggota WHERE status = 'aktif' ORDER BY nama ASC");
 $listAnggota = $stmtAnggota->fetchAll(PDO::FETCH_ASSOC);
+$semuaAnggotaSp = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 // Ambil data statistik ringkasan
 $totalPesertaAktif = $db->query("SELECT COUNT(*) FROM simpanan_pendidikan WHERE status = 'aktif'")->fetchColumn();
@@ -398,6 +475,25 @@ include 'header.php';
                     <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                   </button>
 
+                  <!-- Tombol Edit Rekening & Anggota -->
+                  <button type="button" class="btn btn-secondary btn-icon" style="color: var(--primary); background: #ecfdf5; border-color: #a7f3d0;"
+                          onclick='openEditRekeningSp(<?= json_encode([
+                            "id" => $item["id"],
+                            "no_rekening" => $item["no_rekening"],
+                            "anggota_id" => $item["anggota_id"],
+                            "nama_anggota" => $item["nama_anggota"],
+                            "no_anggota" => $item["no_anggota"],
+                            "target_dana" => (int)$item["target_dana"],
+                            "tenor_bulan" => (int)$item["tenor_bulan"],
+                            "tanggal_mulai" => tgl_dmy($item["tanggal_mulai"]),
+                            "tanggal_mulai_ymd" => $item["tanggal_mulai"],
+                            "status" => $item["status"],
+                            "keterangan" => $item["keterangan"] ?? ""
+                          ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'
+                          title="Edit Rekening / Anggota">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                  </button>
+
                   <!-- Tombol 3: Ubah Status Rekening (Icon Gear) -->
                   <button type="button" class="btn btn-secondary btn-icon" style="color: #475569; background: #f1f5f9; border-color: #cbd5e1;" 
                           data-sp='<?= htmlspecialchars(json_encode($item), ENT_QUOTES, 'UTF-8') ?>'
@@ -477,11 +573,30 @@ include 'header.php';
               </td>
               <td><small><?= htmlspecialchars($setor['petugas'] ?? 'Admin') ?></small></td>
               <td><small><?= htmlspecialchars($setor['catatan'] ?: '-') ?></small></td>
-              <td style="text-align: right;">
-                <button type="button" class="btn btn-danger btn-icon" 
-                        onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran">
-                  <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                </button>
+              <td style="text-align: right; white-space: nowrap;">
+                <div style="display: inline-flex; gap: 6px; align-items: center;">
+                  <button type="button" class="btn btn-outline btn-sm" style="color: var(--primary); border-color: #a7f3d0; padding: 4px 8px;"
+                          onclick='openEditSetoranSp(<?= json_encode([
+                            "id" => $setor["id"],
+                            "simpanan_pendidikan_id" => $setor["simpanan_pendidikan_id"],
+                            "no_rekening" => $setor["no_rekening"],
+                            "nama_anggota" => $setor["nama_anggota"],
+                            "no_anggota" => $setor["no_anggota"],
+                            "setoran_ke" => (int)$setor["setoran_ke"],
+                            "nominal_formatted" => number_format((float)$setor["nominal"], 0, ",", "."),
+                            "tanggal_bayar" => tgl_dmy($setor["tanggal_bayar"]),
+                            "tanggal_bayar_ymd" => $setor["tanggal_bayar"],
+                            "keterangan" => $setor["keterangan"] ?? "Langsung",
+                            "catatan" => $setor["catatan"] ?? ""
+                          ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'
+                          title="Edit Setoran / Rekening">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                  </button>
+                  <button type="button" class="btn btn-danger btn-icon" 
+                          onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                  </button>
+                </div>
               </td>
             </tr>
           <?php endforeach; ?>
@@ -777,6 +892,187 @@ include 'header.php';
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeModal('modalUbahStatusSp')">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- MODAL: EDIT REKENING SIMPANAN PENDIDIKAN                                   -->
+<!-- ========================================================================= -->
+<div class="modal-overlay" id="modalEditRekeningSp">
+  <div class="modal-card" style="max-width: 640px;">
+    <div class="modal-header">
+      <div>
+        <h3 style="margin: 0;">Edit Rekening Simpanan Pendidikan</h3>
+        <small id="edit_sp_rek_badge" style="color: var(--primary); font-weight: 700;">-</small>
+      </div>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalEditRekeningSp')">&times;</button>
+    </div>
+    <form action="simpanan_pendidikan.php" method="POST">
+      <input type="hidden" name="action" value="edit_peserta">
+      <input type="hidden" name="sp_id" id="edit_sp_id">
+      <input type="hidden" name="anggota_id" id="edit_sp_anggota_id" required>
+      <div class="modal-body">
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Anggota Pemilik Rekening *</label>
+          <div id="editSpAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #fff;">
+            <span id="editSpAnggotaTriggerText" style="font-weight: 600; color: var(--secondary);">-- Pilih Anggota --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editSpAnggotaMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: var(--shadow-lg); z-index: 1050; overflow: hidden;">
+            <div style="padding: 8px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editSpAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau No. Anggota..." autocomplete="off">
+            </div>
+            <div id="editSpAnggotaList" style="max-height: 220px; overflow-y: auto;">
+              <?php foreach ($semuaAnggotaSp as $a):
+                $sKey = strtolower($a['no_anggota'] . ' ' . $a['nama']);
+              ?>
+                <div class="edit-sp-anggota-opt" data-id="<?= $a['id'] ?>" data-nama="<?= htmlspecialchars($a['nama']) ?>" data-no="<?= htmlspecialchars($a['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($a['nama']) ?></div>
+                  <div style="font-size: 0.76rem; color: var(--text-muted);">No: <strong style="color: var(--primary);"><?= htmlspecialchars($a['no_anggota']) ?></strong></div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editSpAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 14px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Target Dana yang Diterima *</label>
+            <select name="target_dana" id="edit_sp_target" class="form-select" required style="font-weight: 700; color: #047857;">
+              <?php foreach ($matriks as $target => $v): ?>
+                <option value="<?= $target ?>"><?= rupiah($target) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Jangka Waktu (Tenor) *</label>
+            <select name="tenor_bulan" id="edit_sp_tenor" class="form-select" required style="font-weight: 700;">
+              <option value="12">1 Tahun (12 Bulan)</option>
+              <option value="24">2 Tahun (24 Bulan)</option>
+              <option value="36">3 Tahun (36 Bulan)</option>
+              <option value="48">4 Tahun (48 Bulan)</option>
+              <option value="60">5 Tahun (60 Bulan)</option>
+              <option value="72">6 Tahun (72 Bulan)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Tanggal Mulai Simpanan *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal_mulai" id="edit_sp_tgl_mulai" class="form-control date-dmy-input" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" id="edit_sp_tgl_mulai_native" class="native-date-hidden" tabindex="-1" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Status Rekening *</label>
+            <select name="status" id="edit_sp_status" class="form-select" required>
+              <option value="aktif">Aktif</option>
+              <option value="selesai">Selesai</option>
+              <option value="batal">Batal</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Tujuan / Keterangan (Opsional)</label>
+          <input type="text" name="keterangan" id="edit_sp_keterangan" class="form-control">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditRekeningSp')">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- MODAL: EDIT SETORAN SIMPANAN PENDIDIKAN                                    -->
+<!-- ========================================================================= -->
+<div class="modal-overlay" id="modalEditSetoranSp">
+  <div class="modal-card" style="max-width: 580px;">
+    <div class="modal-header">
+      <h3 style="margin: 0;">Edit Setoran Simpanan Pendidikan</h3>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalEditSetoranSp')">&times;</button>
+    </div>
+    <form action="simpanan_pendidikan.php" method="POST">
+      <input type="hidden" name="action" value="edit_setoran">
+      <input type="hidden" name="setoran_id" id="edit_setor_sp_id">
+      <input type="hidden" name="simpanan_pendidikan_id" id="edit_setor_sp_rek_id" required>
+      <div class="modal-body">
+        <div class="form-group" style="position: relative;">
+          <label class="form-label">Pilih / Ubah Rekening Simpanan Pendidikan *</label>
+          <div id="editSetorRekTrigger" class="form-control" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; background: #fff;">
+            <span id="editSetorRekTriggerText" style="font-weight: 600; color: var(--secondary);">-- Pilih Rekening --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editSetorRekMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: var(--shadow-lg); z-index: 1050; overflow: hidden;">
+            <div style="padding: 8px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editSetorRekSearch" class="form-control form-control-sm" placeholder="Ketik no. rekening atau nama anggota..." autocomplete="off">
+            </div>
+            <div id="editSetorRekList" style="max-height: 220px; overflow-y: auto;">
+              <?php foreach ($listSp as $sp):
+                $sKey = strtolower($sp['no_rekening'] . ' ' . $sp['nama_anggota'] . ' ' . $sp['no_anggota']);
+              ?>
+                <div class="edit-setor-rek-opt" data-id="<?= $sp['id'] ?>" data-rekening="<?= htmlspecialchars($sp['no_rekening']) ?>" data-nama="<?= htmlspecialchars($sp['nama_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted);">No. Angg: <?= htmlspecialchars($sp['no_anggota']) ?> &bull; Setoran: <?= rupiah($sp['setoran_bulanan']) ?>/bln</div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editSetorRekEmpty" class="is-empty-notice" style="display: none; padding: 14px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada rekening yang cocok.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Setoran Ke- *</label>
+            <input type="number" name="setoran_ke" id="edit_setor_sp_ke" class="form-control" min="1" max="120" required style="font-weight: 700;">
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Nominal Setoran (Rp) *</label>
+            <input type="text" name="nominal" id="edit_setor_sp_nominal" class="form-control" oninput="formatRupiahInput(this)" required style="font-weight: 700; color: #047857;">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Tanggal Bayar *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal_bayar" id="edit_setor_sp_tgl" class="form-control date-dmy-input" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" id="edit_setor_sp_native" class="native-date-hidden" tabindex="-1" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Keterangan Metode *</label>
+            <select name="keterangan" id="edit_setor_sp_ket" class="form-select" required>
+              <option value="Langsung">Langsung (Kasir Tunai)</option>
+              <option value="TF">TF (Transfer Bank)</option>
+              <option value="Gaji">Gaji (Potong Gaji)</option>
+              <option value="TPP">TPP (Potong TPP)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Catatan Tambahan (Opsional)</label>
+          <input type="text" name="catatan" id="edit_setor_sp_catatan" class="form-control">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditSetoranSp')">Batal</button>
         <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
       </div>
     </form>
@@ -1239,7 +1535,116 @@ document.addEventListener('DOMContentLoaded', function() {
   <?php if ($autoOpenDaftar): ?>
     openModal('modalDaftarPeserta');
   <?php endif; ?>
+
+  // Setup searchable dropdown helper for Edit Rekening & Edit Setoran
+  function bindSpEditDropdown(cfg) {
+    const trig = document.getElementById(cfg.triggerId);
+    const menu = document.getElementById(cfg.menuId);
+    const srch = document.getElementById(cfg.searchId);
+    const list = document.getElementById(cfg.listId);
+    const emp = document.getElementById(cfg.emptyId);
+    const opts = document.querySelectorAll('#' + cfg.listId + ' ' + cfg.itemSelector);
+    if (!trig || !menu || !list) return;
+
+    function filter(kw) {
+      let vis = 0;
+      opts.forEach(o => {
+        const t = o.getAttribute('data-text') || '';
+        if (kw === '' || t.includes(kw)) { o.style.display = 'block'; vis++; }
+        else { o.style.display = 'none'; }
+      });
+      if (emp) emp.style.display = (vis === 0 && kw !== '') ? 'block' : 'none';
+    }
+
+    trig.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const open = menu.style.display === 'block';
+      menu.style.display = open ? 'none' : 'block';
+      if (!open && srch) { srch.value = ''; filter(''); setTimeout(() => srch.focus(), 50); }
+    });
+    if (srch) {
+      srch.addEventListener('click', e => e.stopPropagation());
+      srch.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+      srch.addEventListener('input', function() { filter(this.value.trim().toLowerCase()); });
+      if (typeof initSearchDropdownKeyNav === 'function') {
+        initSearchDropdownKeyNav({ input: srch, list: list, itemSelector: cfg.itemSelector, onEscape: () => { menu.style.display = 'none'; } });
+      }
+    }
+    opts.forEach(o => {
+      o.addEventListener('click', function() {
+        opts.forEach(x => x.classList.remove('is-selected'));
+        this.classList.add('is-selected');
+        cfg.onPick(this);
+        menu.style.display = 'none';
+      });
+    });
+    document.addEventListener('click', function(e) {
+      if (!trig.contains(e.target) && !menu.contains(e.target)) menu.style.display = 'none';
+    });
+  }
+
+  bindSpEditDropdown({
+    triggerId: 'editSpAnggotaTrigger',
+    menuId: 'editSpAnggotaMenu',
+    searchId: 'editSpAnggotaSearch',
+    listId: 'editSpAnggotaList',
+    emptyId: 'editSpAnggotaEmpty',
+    itemSelector: '.edit-sp-anggota-opt',
+    onPick: function(opt) {
+      document.getElementById('edit_sp_anggota_id').value = opt.getAttribute('data-id');
+      document.getElementById('editSpAnggotaTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-nama') + '</strong> (' + opt.getAttribute('data-no') + ')';
+    }
+  });
+
+  bindSpEditDropdown({
+    triggerId: 'editSetorRekTrigger',
+    menuId: 'editSetorRekMenu',
+    searchId: 'editSetorRekSearch',
+    listId: 'editSetorRekList',
+    emptyId: 'editSetorRekEmpty',
+    itemSelector: '.edit-setor-rek-opt',
+    onPick: function(opt) {
+      document.getElementById('edit_setor_sp_rek_id').value = opt.getAttribute('data-id');
+      document.getElementById('editSetorRekTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-rekening') + '</strong> - ' + opt.getAttribute('data-nama');
+    }
+  });
 });
+
+function openEditRekeningSp(d) {
+  document.getElementById('edit_sp_id').value = d.id;
+  document.getElementById('edit_sp_rek_badge').textContent = 'No. Rekening: ' + d.no_rekening;
+  document.getElementById('edit_sp_anggota_id').value = d.anggota_id;
+  document.getElementById('editSpAnggotaTriggerText').innerHTML = '<strong>' + d.nama_anggota + '</strong> (' + d.no_anggota + ')';
+  document.getElementById('edit_sp_target').value = d.target_dana;
+  document.getElementById('edit_sp_tenor').value = d.tenor_bulan;
+  document.getElementById('edit_sp_tgl_mulai').value = d.tanggal_mulai;
+  document.getElementById('edit_sp_tgl_mulai_native').value = d.tanggal_mulai_ymd;
+  document.getElementById('edit_sp_status').value = d.status;
+  document.getElementById('edit_sp_keterangan').value = d.keterangan || '';
+  openModal('modalEditRekeningSp');
+}
+
+function openEditSetoranSp(d) {
+  document.getElementById('edit_setor_sp_id').value = d.id;
+  document.getElementById('edit_setor_sp_rek_id').value = d.simpanan_pendidikan_id;
+  document.getElementById('editSetorRekTriggerText').innerHTML = '<strong>' + d.no_rekening + '</strong> - ' + d.nama_anggota;
+  document.getElementById('edit_setor_sp_ke').value = d.setoran_ke;
+  document.getElementById('edit_setor_sp_nominal').value = 'Rp ' + d.nominal_formatted;
+  document.getElementById('edit_setor_sp_tgl').value = d.tanggal_bayar;
+  document.getElementById('edit_setor_sp_native').value = d.tanggal_bayar_ymd;
+
+  const selKet = document.getElementById('edit_setor_sp_ket');
+  let matched = false;
+  for (let i = 0; i < selKet.options.length; i++) {
+    if (selKet.options[i].value === d.keterangan) { selKet.selectedIndex = i; matched = true; break; }
+  }
+  if (!matched && d.keterangan) {
+    selKet.add(new Option(d.keterangan, d.keterangan));
+    selKet.value = d.keterangan;
+  }
+  document.getElementById('edit_setor_sp_catatan').value = d.catatan || '';
+  openModal('modalEditSetoranSp');
+}
 </script>
 
 <?php include 'footer.php'; ?>

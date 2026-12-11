@@ -75,6 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // 2. Handle Edit Data Pinjaman
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_pinjaman') {
     $pinjaman_id = (int)($_POST['pinjaman_id'] ?? 0);
+    $anggota_id = (int)($_POST['anggota_id'] ?? 0);
 
     // Bersihkan nominal plafon pinjaman jika ada Rp dan titik ribuan
     $rawJumlah = str_replace(['Rp', '.', ' '], '', $_POST['jumlah_pinjaman'] ?? '0');
@@ -102,8 +103,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $total_angsuran_bulanan = $angsuran_pokok + $angsuran_bunga;
     $total_harus_dibayar = $total_angsuran_bulanan * $lama_bulan;
 
-    if ($pinjaman_id > 0 && $jumlah_pinjaman > 0 && $lama_bulan > 0) {
+    if ($pinjaman_id > 0 && $anggota_id > 0 && $jumlah_pinjaman > 0 && $lama_bulan > 0) {
         $stmt = $db->prepare("UPDATE pinjaman SET 
+            anggota_id = ?,
             jumlah_pinjaman = ?, 
             bunga_persen = ?, 
             lama_bulan = ?, 
@@ -118,6 +120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             asuransi = ? 
             WHERE id = ?");
         $stmt->execute([
+            $anggota_id,
             $jumlah_pinjaman,
             $bunga_persen,
             $lama_bulan,
@@ -154,6 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // Ambil daftar seluruh anggota
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
+$semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
 
 // Ambil list seluruh pinjaman beserta akumulasi angsuran terbayar
 $listPinjaman = $db->query("
@@ -326,6 +330,7 @@ require_once __DIR__ . '/header.php';
                   <?php endif; ?>
                   <button type="button" class="btn btn-outline btn-sm" style="color: var(--primary); border-color: #a7f3d0; padding: 4px 8px;" onclick='event.stopPropagation(); openEditPinjaman(<?= json_encode([
                     "id" => $p["id"],
+                    "anggota_id" => $p["anggota_id"],
                     "no_pinjaman" => $p["no_pinjaman"],
                     "nama_anggota" => $p["nama_anggota"],
                     "no_anggota" => $p["no_anggota"],
@@ -622,17 +627,34 @@ require_once __DIR__ . '/header.php';
     <form method="POST" action="pinjaman.php">
       <input type="hidden" name="action" value="edit_pinjaman">
       <input type="hidden" name="pinjaman_id" id="edit_pinjaman_id">
+      <input type="hidden" name="anggota_id" id="edit_pinjaman_anggota_id" required>
       <div class="modal-body">
         
-        <!-- Info Anggota & No Pinjaman (Readonly) -->
-        <div class="form-group">
-          <label class="form-label">Data Peminjam</label>
-          <div style="background: #f8fafc; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <div id="edit_display_nama_anggota" style="font-weight: 700; color: var(--secondary); font-size: 0.95rem;">-</div>
-              <div id="edit_display_no_anggota" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: -</div>
+        <!-- Pilih / Ubah Anggota Peminjam (Searchable) -->
+        <div class="form-group" style="position: relative;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label class="form-label" style="margin-bottom: 0;">Pilih / Ubah Anggota Peminjam *</label>
+            <span id="edit_display_no_pinjaman" class="badge badge-info" style="font-size: 0.8rem; font-weight: 700;">-</span>
+          </div>
+          <div id="editPinjAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+            <span id="editPinjAnggotaTriggerText" style="color: var(--secondary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-- Pilih Anggota Peminjam --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="editPinjAnggotaMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <input type="text" id="editPinjAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." autocomplete="off">
             </div>
-            <div id="edit_display_no_pinjaman" class="badge badge-info" style="font-size: 0.85rem; font-weight: 700;">-</div>
+            <div id="editPinjAnggotaList" style="max-height: 220px; overflow-y: auto;">
+              <?php foreach ($semuaAnggotaPinj as $ag):
+                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
+              ?>
+                <div class="edit-pinj-anggota-opt" data-id="<?= $ag['id'] ?>" data-nama="<?= htmlspecialchars($ag['nama']) ?>" data-no="<?= htmlspecialchars($ag['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong></div>
+                </div>
+              <?php endforeach; ?>
+              <div id="editPinjAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok.</div>
+            </div>
           </div>
         </div>
 
@@ -905,6 +927,50 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
+  // Dropdown Pilih / Ubah Anggota pada Modal Edit Pinjaman
+  const epTrig = document.getElementById('editPinjAnggotaTrigger');
+  const epMenu = document.getElementById('editPinjAnggotaMenu');
+  const epSearch = document.getElementById('editPinjAnggotaSearch');
+  const epEmpty = document.getElementById('editPinjAnggotaEmpty');
+  const epOpts = document.querySelectorAll('#editPinjAnggotaList .edit-pinj-anggota-opt');
+  if (epTrig && epMenu) {
+    function filterEp(kw) {
+      let v = 0;
+      epOpts.forEach(o => {
+        const t = o.getAttribute('data-text') || '';
+        if (kw === '' || t.includes(kw)) { o.style.display = 'block'; v++; }
+        else { o.style.display = 'none'; }
+      });
+      if (epEmpty) epEmpty.style.display = (v === 0 && kw !== '') ? 'block' : 'none';
+    }
+    epTrig.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const open = epMenu.style.display === 'block';
+      epMenu.style.display = open ? 'none' : 'block';
+      if (!open && epSearch) { epSearch.value = ''; filterEp(''); setTimeout(() => epSearch.focus(), 50); }
+    });
+    if (epSearch) {
+      epSearch.addEventListener('click', e => e.stopPropagation());
+      epSearch.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+      epSearch.addEventListener('input', function() { filterEp(this.value.trim().toLowerCase()); });
+      if (typeof initSearchDropdownKeyNav === 'function') {
+        initSearchDropdownKeyNav({ input: epSearch, list: document.getElementById('editPinjAnggotaList'), itemSelector: '.edit-pinj-anggota-opt', onEscape: () => { epMenu.style.display = 'none'; } });
+      }
+    }
+    epOpts.forEach(o => {
+      o.addEventListener('click', function() {
+        epOpts.forEach(x => x.classList.remove('is-selected'));
+        this.classList.add('is-selected');
+        document.getElementById('edit_pinjaman_anggota_id').value = this.getAttribute('data-id');
+        document.getElementById('editPinjAnggotaTriggerText').innerHTML = '<strong>' + this.getAttribute('data-no') + '</strong> - ' + this.getAttribute('data-nama');
+        epMenu.style.display = 'none';
+      });
+    });
+    document.addEventListener('click', function(e) {
+      if (!epTrig.contains(e.target) && !epMenu.contains(e.target)) epMenu.style.display = 'none';
+    });
+  }
+
   // Pemicu buka modal otomatis jika URL parameter ?action=tambah
   <?php if (isset($_GET['action']) && $_GET['action'] === 'tambah'): ?>
     openModal('modalTambahPinjaman');
@@ -946,8 +1012,8 @@ window.updateEditLoanEstimasi = function() {
 // Buka Modal Edit Pinjaman dengan Data Terpilih
 function openEditPinjaman(d) {
   document.getElementById('edit_pinjaman_id').value = d.id;
-  document.getElementById('edit_display_nama_anggota').textContent = d.nama_anggota;
-  document.getElementById('edit_display_no_anggota').innerHTML = 'No. Anggota: <strong style="color:var(--primary);">' + d.no_anggota + '</strong>';
+  document.getElementById('edit_pinjaman_anggota_id').value = d.anggota_id;
+  document.getElementById('editPinjAnggotaTriggerText').innerHTML = '<strong>' + d.no_anggota + '</strong> - ' + d.nama_anggota;
   document.getElementById('edit_display_no_pinjaman').textContent = d.no_pinjaman;
 
   document.getElementById('edit_jumlah_pinjaman').value = 'Rp ' + d.jumlah_formatted;
