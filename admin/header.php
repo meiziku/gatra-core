@@ -73,6 +73,11 @@ $activePage = $activePage ?? 'dashboard';
         <span>Laporan Kas SP</span>
       </a>
 
+      <a href="potongan.php" class="nav-link <?= ($activePage === 'potongan') ? 'active' : '' ?>">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z"/></svg>
+        <span>Potongan</span>
+      </a>
+
       <div class="nav-section-title">Buku Kas & Bank</div>
 
       <a href="kas_umum.php" class="nav-link <?= ($activePage === 'kas_umum') ? 'active' : '' ?>">

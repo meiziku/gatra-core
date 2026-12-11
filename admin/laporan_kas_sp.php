@@ -174,138 +174,109 @@ $masterSql = "
     ORDER BY tanggal ASC, created_at ASC
 ";
 
-// 1. Hitung Saldo Awal Kas SP sebelum $tglMulai (Semua Transaksi sebelum periode)
-$sqlSaldoAwal = "
-    SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) as saldo_awal
-    FROM ($masterSql) as master_sp
-    WHERE tanggal < '$tglMulai'
-";
-$saldoAwalPeriode = (float)$db->query($sqlSaldoAwal)->fetchColumn();
+// Ambil Semua Transaksi SP
+$allRowsRaw = $db->query($masterSql)->fetchAll(PDO::FETCH_ASSOC);
 
-// 2. Ambil Semua Transaksi Periode Ini
-$allRows = $db->query($masterSql)->fetchAll(PDO::FETCH_ASSOC);
-
-// Konsolidasi Transaksi Potongan Gaji dan Potongan TPP pada Tanggal yang Sama
+// Konsolidasi Transaksi Potongan (Gaji / TPP) berdasarkan Keterangan yang Sama
 $processedRows = [];
-$groupGaji = [];
-$groupTpp = [];
-$groupGajiTpp = [];
+$groupPotongan = [];
+$potonganDetailStore = [];
 
-foreach ($allRows as $r) {
+foreach ($allRowsRaw as $r) {
     $tgl = $r['tanggal'];
     $modul = $r['modul'];
     $masuk = (float)$r['kas_masuk'];
-    $metodeStr = strtolower(($r['metode_raw'] ?? '') . ' ' . ($r['metode_ket'] ?? ''));
+    $rawKet = trim($r['metode_raw'] ?? '');
+    $ketLower = strtolower($rawKet);
 
     $isEligibleModul = in_array($modul, ['simpanan', 'simpanan_pendidikan', 'angsuran']);
+    $isPotongan = $isEligibleModul && $masuk > 0 && (strpos($ketLower, 'gaji') !== false || strpos($ketLower, 'tpp') !== false);
 
-    if ($isEligibleModul && $masuk > 0) {
-        $hasGaji = (strpos($metodeStr, 'gaji') !== false);
-        $hasTpp = (strpos($metodeStr, 'tpp') !== false);
-
-        if ($hasGaji && $hasTpp) {
-            if (!isset($groupGajiTpp[$tgl])) {
-                $groupGajiTpp[$tgl] = [
-                    'tanggal' => $tgl,
-                    'created_at' => $r['created_at'],
-                    'kas_masuk' => 0,
-                    'count' => 0
-                ];
+    if ($isPotongan) {
+        $groupKey = $ketLower;
+        if (!isset($groupPotongan[$groupKey])) {
+            $groupPotongan[$groupKey] = [
+                'tanggal'    => $tgl,
+                'created_at' => $r['created_at'] ?? ($tgl . ' 00:00:00'),
+                'ket_asli'   => $rawKet,
+                'kas_masuk'  => 0,
+                'count'      => 0,
+                'breakdown'  => [
+                    'simpanan' => 0,
+                    'simpanan_pendidikan' => 0,
+                    'angsuran' => 0
+                ],
+                'items'      => []
+            ];
+        } else {
+            // Pastikan tanggal menggunakan tanggal awal input pertama
+            if (strcmp($tgl, $groupPotongan[$groupKey]['tanggal']) < 0) {
+                $groupPotongan[$groupKey]['tanggal'] = $tgl;
+                $groupPotongan[$groupKey]['created_at'] = $r['created_at'] ?? ($tgl . ' 00:00:00');
             }
-            $groupGajiTpp[$tgl]['kas_masuk'] += $masuk;
-            $groupGajiTpp[$tgl]['count']++;
-            continue;
-        } elseif ($hasGaji) {
-            if (!isset($groupGaji[$tgl])) {
-                $groupGaji[$tgl] = [
-                    'tanggal' => $tgl,
-                    'created_at' => $r['created_at'],
-                    'kas_masuk' => 0,
-                    'count' => 0
-                ];
-            }
-            $groupGaji[$tgl]['kas_masuk'] += $masuk;
-            $groupGaji[$tgl]['count']++;
-            continue;
-        } elseif ($hasTpp) {
-            if (!isset($groupTpp[$tgl])) {
-                $groupTpp[$tgl] = [
-                    'tanggal' => $tgl,
-                    'created_at' => $r['created_at'],
-                    'kas_masuk' => 0,
-                    'count' => 0
-                ];
-            }
-            $groupTpp[$tgl]['kas_masuk'] += $masuk;
-            $groupTpp[$tgl]['count']++;
-            continue;
         }
+
+        $groupPotongan[$groupKey]['kas_masuk'] += $masuk;
+        $groupPotongan[$groupKey]['count']++;
+        $groupPotongan[$groupKey]['breakdown'][$modul] += $masuk;
+        $groupPotongan[$groupKey]['items'][] = [
+            'tanggal'         => tgl_dmy($tgl),
+            'no_transaksi'    => $r['no_transaksi'],
+            'jenis_transaksi' => $r['jenis_transaksi'],
+            'nama_anggota'    => $r['nama_anggota'],
+            'no_anggota'      => $r['no_anggota'],
+            'nominal'         => nominal($masuk),
+            'keterangan'      => $r['metode_ket']
+        ];
+        continue;
     }
 
     $processedRows[] = $r;
 }
 
-// Tambahkan baris konsolidasi Gaji
-foreach ($groupGaji as $tgl => $grp) {
-    $blnName = nama_bulan((int)date('n', strtotime($tgl)));
+// Urutkan kelompok potongan berdasarkan tanggal awal input pertama
+uasort($groupPotongan, function($a, $b) {
+    $cmp = strcmp($a['tanggal'], $b['tanggal']);
+    if ($cmp !== 0) return $cmp;
+    return strcmp($a['created_at'] ?? '', $b['created_at'] ?? '');
+});
+
+// Tambahkan setiap kelompok potongan sebagai satu baris ringkasan di Laporan Kas SP
+$potSeq = 1;
+foreach ($groupPotongan as $grp) {
+    $tglAwal = $grp['tanggal'];
+    $noBuktiPot = 'POT-' . date('Ymd', strtotime($tglAwal)) . '-' . str_pad($potSeq, 2, '0', STR_PAD_LEFT);
+    $potKey = 'pot_' . $potSeq;
+    $potSeq++;
+
     $processedRows[] = [
-        'tanggal' => $tgl,
-        'created_at' => $grp['created_at'],
-        'no_transaksi' => 'POT-GAJI-' . date('Ymd', strtotime($tgl)),
-        'jenis_transaksi' => 'Potongan Gaji',
-        'modul' => 'simpanan',
-        'sub_jenis' => 'gaji',
-        'nama_anggota' => 'Kolektif Anggota',
-        'no_anggota' => 'KOLEKTIF',
-        'metode_raw' => 'Gaji',
-        'metode_ket' => 'Potongan Gaji Bulan ' . $blnName . ' (' . $grp['count'] . ' transaksi)',
-        'petugas' => 'Admin',
-        'kas_masuk' => $grp['kas_masuk'],
-        'kas_keluar' => 0
+        'tanggal'         => $tglAwal,
+        'created_at'      => $grp['created_at'],
+        'no_transaksi'    => $noBuktiPot,
+        'jenis_transaksi' => 'Potongan',
+        'modul'           => 'potongan',
+        'sub_jenis'       => 'potongan',
+        'nama_anggota'    => 'Lihat Rincian',
+        'no_anggota'      => $grp['count'] . ' transaksi',
+        'metode_raw'      => $grp['ket_asli'],
+        'metode_ket'      => $grp['ket_asli'],
+        'petugas'         => 'Admin',
+        'kas_masuk'       => $grp['kas_masuk'],
+        'kas_keluar'      => 0,
+        'potongan_key'    => $potKey,
+        'breakdown'       => $grp['breakdown']
+    ];
+
+    $potonganDetailStore[$potKey] = [
+        'no_bukti'   => $noBuktiPot,
+        'tanggal'    => tgl_dmy($tglAwal),
+        'keterangan' => $grp['ket_asli'],
+        'total'      => rupiah($grp['kas_masuk']),
+        'items'      => $grp['items']
     ];
 }
 
-// Tambahkan baris konsolidasi TPP
-foreach ($groupTpp as $tgl => $grp) {
-    $blnName = nama_bulan((int)date('n', strtotime($tgl)));
-    $processedRows[] = [
-        'tanggal' => $tgl,
-        'created_at' => $grp['created_at'],
-        'no_transaksi' => 'POT-TPP-' . date('Ymd', strtotime($tgl)),
-        'jenis_transaksi' => 'Potongan TPP',
-        'modul' => 'simpanan',
-        'sub_jenis' => 'tpp',
-        'nama_anggota' => 'Kolektif Anggota',
-        'no_anggota' => 'KOLEKTIF',
-        'metode_raw' => 'TPP',
-        'metode_ket' => 'Potongan TPP Bulan ' . $blnName . ' (' . $grp['count'] . ' transaksi)',
-        'petugas' => 'Admin',
-        'kas_masuk' => $grp['kas_masuk'],
-        'kas_keluar' => 0
-    ];
-}
-
-// Tambahkan baris konsolidasi Gaji & TPP jika ada
-foreach ($groupGajiTpp as $tgl => $grp) {
-    $blnName = nama_bulan((int)date('n', strtotime($tgl)));
-    $processedRows[] = [
-        'tanggal' => $tgl,
-        'created_at' => $grp['created_at'],
-        'no_transaksi' => 'POT-G&T-' . date('Ymd', strtotime($tgl)),
-        'jenis_transaksi' => 'Potongan Gaji & TPP',
-        'modul' => 'simpanan',
-        'sub_jenis' => 'gaji_tpp',
-        'nama_anggota' => 'Kolektif Anggota',
-        'no_anggota' => 'KOLEKTIF',
-        'metode_raw' => 'Gaji / TPP',
-        'metode_ket' => 'Potongan Gaji & TPP Bulan ' . $blnName . ' (' . $grp['count'] . ' transaksi)',
-        'petugas' => 'Admin',
-        'kas_masuk' => $grp['kas_masuk'],
-        'kas_keluar' => 0
-    ];
-}
-
-// Urutkan kembali berdasarkan tanggal ASC, created_at ASC
+// Urutkan kembali seluruh baris berdasarkan tanggal ASC, created_at ASC
 usort($processedRows, function($a, $b) {
     $cmp = strcmp($a['tanggal'], $b['tanggal']);
     if ($cmp !== 0) return $cmp;
@@ -313,6 +284,14 @@ usort($processedRows, function($a, $b) {
 });
 
 $allRows = $processedRows;
+
+// Hitung Saldo Awal Kas SP sebelum $tglMulai dari baris yang sudah dikonsolidasi
+$saldoAwalPeriode = 0;
+foreach ($allRows as $r) {
+    if ($r['tanggal'] < $tglMulai) {
+        $saldoAwalPeriode += ((float)$r['kas_masuk'] - (float)$r['kas_keluar']);
+    }
+}
 
 // Filter data di level PHP sesuai parameter
 $filteredData = [];
@@ -367,6 +346,11 @@ foreach ($allRows as $r) {
         $totalKeluarPeriode += $keluar;
 
         // Breakdown stats
+        if ($r['modul'] === 'potongan' && !empty($r['breakdown'])) {
+            $katMasukSimpanan += (float)($r['breakdown']['simpanan'] ?? 0);
+            $katMasukPendidikan += (float)($r['breakdown']['simpanan_pendidikan'] ?? 0);
+            $katMasukAngsuran += (float)($r['breakdown']['angsuran'] ?? 0);
+        }
         if ($r['modul'] === 'simpanan' && $masuk > 0) $katMasukSimpanan += $masuk;
         if ($r['modul'] === 'simpanan_pendidikan') $katMasukPendidikan += $masuk;
         if ($r['modul'] === 'angsuran') $katMasukAngsuran += $masuk;
@@ -547,6 +531,7 @@ include 'header.php';
         <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Sumber Transaksi SP:</label>
         <select name="modul" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
           <option value="semua" <?= $filterModul === 'semua' ? 'selected' : '' ?>>Semua Modul SP</option>
+          <option value="potongan" <?= $filterModul === 'potongan' ? 'selected' : '' ?>>Potongan (Gaji & TPP)</option>
           <option value="simpanan" <?= $filterModul === 'simpanan' ? 'selected' : '' ?>>Simpanan Anggota</option>
           <option value="simpanan_pendidikan" <?= $filterModul === 'simpanan_pendidikan' ? 'selected' : '' ?>>Simpanan Pendidikan</option>
           <option value="pinjaman" <?= $filterModul === 'pinjaman' ? 'selected' : '' ?>>Pencairan Pinjaman</option>
@@ -645,7 +630,9 @@ include 'header.php';
 
             // Tentukan style badge berdasarkan sumber transaksi
             $badgeColor = 'badge-neutral';
-            if ($row['modul'] === 'simpanan') {
+            if ($row['modul'] === 'potongan') {
+                $badgeColor = 'badge-purple';
+            } elseif ($row['modul'] === 'simpanan') {
                 $badgeColor = ($row['sub_jenis'] === 'sukarela' && $keluar > 0) ? 'badge-danger' : 'badge-success';
             } elseif ($row['modul'] === 'simpanan_pendidikan') {
                 $badgeColor = 'badge-purple';
@@ -668,25 +655,48 @@ include 'header.php';
                 </span>
               </td>
               <td>
-                <strong style="font-size: 0.88rem;"><?= htmlspecialchars($row['nama_anggota']) ?></strong>
-                <div style="font-size: 0.74rem; color: var(--text-muted);"><?= htmlspecialchars($row['no_anggota']) ?></div>
+                <?php if ($row['modul'] === 'potongan' && !empty($row['potongan_key'])): ?>
+                  <button type="button"
+                          onclick="openRincianPotonganKasSp('<?= htmlspecialchars($row['potongan_key']) ?>')"
+                          class="btn btn-outline btn-sm"
+                          style="padding: 4px 10px; font-size: 0.8rem; font-weight: 700; color: #1e40af; border-color: #bfdbfe; background: #eff6ff; display: inline-flex; align-items: center; gap: 5px;"
+                          title="Klik untuk melihat rincian anggota & transaksi (<?= htmlspecialchars($row['no_anggota']) ?>)">
+                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                    Lihat Rincian
+                  </button>
+                <?php else: ?>
+                  <strong style="font-size: 0.88rem;"><?= htmlspecialchars($row['nama_anggota']) ?></strong>
+                  <div style="font-size: 0.74rem; color: var(--text-muted);"><?= htmlspecialchars($row['no_anggota']) ?></div>
+                <?php endif; ?>
               </td>
               <td>
                 <div>
-                  <?php 
-                    $metode = trim($row['metode_raw'] ?? '');
-                    if ($metode === 'Langsung' || strpos($metode, 'Langsung') !== false): ?>
-                      <span class="badge badge-success" style="font-size: 0.7rem; padding: 2px 6px;">Langsung</span>
-                  <?php elseif ($metode === 'TF' || strpos($metode, 'TF') !== false): ?>
-                      <span class="badge badge-info" style="font-size: 0.7rem; padding: 2px 6px;">TF</span>
-                  <?php elseif ($metode === 'Gaji' || strpos($metode, 'Gaji') !== false): ?>
-                      <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Gaji</span>
-                  <?php elseif ($metode === 'TPP' || strpos($metode, 'TPP') !== false): ?>
-                      <span class="badge" style="font-size: 0.7rem; padding: 2px 6px; background:#f3e8ff; color:#7e22ce;">TPP</span>
+                  <?php if ($row['modul'] === 'potongan'): ?>
+                    <?php
+                      $metode = trim($row['metode_raw'] ?? '');
+                      $isTpp = (stripos($metode, 'tpp') !== false);
+                      $pillBg = $isTpp ? '#fef3c7' : '#f3e8ff';
+                      $pillColor = $isTpp ? '#92400e' : '#6b21a8';
+                    ?>
+                    <span class="badge" style="font-size: 0.78rem; padding: 3px 9px; font-weight: 700; background: <?= $pillBg ?>; color: <?= $pillColor ?>;">
+                      <?= htmlspecialchars($row['metode_ket']) ?>
+                    </span>
+                  <?php else: ?>
+                    <?php 
+                      $metode = trim($row['metode_raw'] ?? '');
+                      if ($metode === 'Langsung' || strpos($metode, 'Langsung') !== false): ?>
+                        <span class="badge badge-success" style="font-size: 0.7rem; padding: 2px 6px;">Langsung</span>
+                    <?php elseif ($metode === 'TF' || strpos($metode, 'TF') !== false): ?>
+                        <span class="badge badge-info" style="font-size: 0.7rem; padding: 2px 6px;">TF</span>
+                    <?php elseif ($metode === 'Gaji' || strpos($metode, 'Gaji') !== false): ?>
+                        <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Gaji</span>
+                    <?php elseif ($metode === 'TPP' || strpos($metode, 'TPP') !== false): ?>
+                        <span class="badge" style="font-size: 0.7rem; padding: 2px 6px; background:#f3e8ff; color:#7e22ce;">TPP</span>
+                    <?php endif; ?>
+                    <span style="font-size: 0.82rem; color: var(--text-main); margin-left: 4px;">
+                      <?= htmlspecialchars($row['metode_ket']) ?>
+                    </span>
                   <?php endif; ?>
-                  <span style="font-size: 0.82rem; color: var(--text-main); margin-left: 4px;">
-                    <?= htmlspecialchars($row['metode_ket']) ?>
-                  </span>
                 </div>
               </td>
               
@@ -729,6 +739,129 @@ include 'header.php';
     </table>
   </div>
 </div>
+
+<!-- Modal Rincian Transaksi Potongan -->
+<div class="modal-overlay" id="modalRincianPotonganKasSp">
+  <div class="modal-card" style="max-width: 880px; width: 95%;">
+    <div class="modal-header">
+      <div>
+        <h3 style="margin: 0;">Rincian Potongan Kas SP</h3>
+        <div style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">
+          No. Bukti: <strong id="rincian_pot_nobukti">-</strong> &bull;
+          Tanggal Awal: <strong id="rincian_pot_tgl">-</strong> &bull;
+          Keterangan: <strong id="rincian_pot_ket">-</strong>
+        </div>
+      </div>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalRincianPotonganKasSp')">&times;</button>
+    </div>
+    <div class="modal-body" style="padding: 18px 22px;">
+      <div style="background: #ecfdf5; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div>
+          <div style="font-size: 0.74rem; text-transform: uppercase; font-weight: 700; color: #166534;">Total Potongan Masuk Kas SP</div>
+          <div id="rincian_pot_total" style="font-size: 1.3rem; font-weight: 800; color: #047857;">Rp 0</div>
+        </div>
+        <span id="rincian_pot_count" class="badge badge-info" style="font-size: 0.8rem; font-weight: 700;">0 Transaksi</span>
+      </div>
+
+      <div class="table-freeze-container" style="max-height: 360px; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+        <table class="table" style="margin-bottom: 0; font-size: 0.84rem; width: 100%;">
+          <thead>
+            <tr>
+              <th style="width: 45px; text-align: center;">No</th>
+              <th style="width: 100px;">Tanggal</th>
+              <th style="width: 145px;">No. Ref / Jenis</th>
+              <th>Anggota</th>
+              <th>Rincian</th>
+              <th style="text-align: right; width: 135px;">Nominal (Rp)</th>
+            </tr>
+          </thead>
+          <tbody id="rincian_pot_tbody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="modal-footer" style="justify-content: space-between;">
+      <a href="potongan.php" class="btn btn-secondary" style="color: #1e40af; border-color: #bfdbfe; background: #eff6ff;">
+        Kelola di Halaman Potongan &rarr;
+      </a>
+      <button type="button" class="btn btn-primary" onclick="closeModal('modalRincianPotonganKasSp')">Tutup</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const potonganDetailStore = <?= json_encode($potonganDetailStore ?? [], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+
+function openRincianPotonganKasSp(key) {
+  const data = potonganDetailStore[key];
+  if (!data) return;
+
+  document.getElementById('rincian_pot_nobukti').textContent = data.no_bukti;
+  document.getElementById('rincian_pot_tgl').textContent = data.tanggal;
+  document.getElementById('rincian_pot_ket').textContent = data.keterangan;
+  document.getElementById('rincian_pot_total').textContent = data.total;
+  document.getElementById('rincian_pot_count').textContent = (data.items ? data.items.length : 0) + ' Transaksi';
+
+  const tbody = document.getElementById('rincian_pot_tbody');
+  tbody.innerHTML = '';
+
+  if (data.items && data.items.length > 0) {
+    data.items.forEach((it, idx) => {
+      const tr = document.createElement('tr');
+
+      const tdNo = document.createElement('td');
+      tdNo.style.textAlign = 'center';
+      tdNo.textContent = idx + 1;
+
+      const tdTgl = document.createElement('td');
+      tdTgl.style.whiteSpace = 'nowrap';
+      tdTgl.textContent = it.tanggal;
+
+      const tdJenis = document.createElement('td');
+      const strongRef = document.createElement('strong');
+      strongRef.style.fontSize = '0.82rem';
+      strongRef.textContent = it.no_transaksi;
+      const divJns = document.createElement('div');
+      divJns.style.fontSize = '0.74rem';
+      divJns.style.color = 'var(--text-muted)';
+      divJns.textContent = it.jenis_transaksi;
+      tdJenis.appendChild(strongRef);
+      tdJenis.appendChild(divJns);
+
+      const tdAnggota = document.createElement('td');
+      const strongNama = document.createElement('strong');
+      strongNama.textContent = it.nama_anggota;
+      const divNo = document.createElement('div');
+      divNo.style.fontSize = '0.74rem';
+      divNo.style.color = 'var(--text-muted)';
+      divNo.textContent = it.no_anggota;
+      tdAnggota.appendChild(strongNama);
+      tdAnggota.appendChild(divNo);
+
+      const tdKet = document.createElement('td');
+      tdKet.style.fontSize = '0.8rem';
+      tdKet.style.color = 'var(--text-muted)';
+      tdKet.textContent = it.keterangan;
+
+      const tdNom = document.createElement('td');
+      tdNom.className = 'table-amount text-green';
+      tdNom.style.fontWeight = '700';
+      tdNom.textContent = it.nominal;
+
+      tr.appendChild(tdNo);
+      tr.appendChild(tdTgl);
+      tr.appendChild(tdJenis);
+      tr.appendChild(tdAnggota);
+      tr.appendChild(tdKet);
+      tr.appendChild(tdNom);
+      tbody.appendChild(tr);
+    });
+  } else {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-subtle);">Tidak ada rincian transaksi.</td></tr>';
+  }
+
+  openModal('modalRincianPotonganKasSp');
+}
+</script>
 
 <?php include 'footer.php'; ?>
 
