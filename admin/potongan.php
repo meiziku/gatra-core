@@ -5,6 +5,7 @@
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
+require_once __DIR__ . '/../config/xlsx_helper.php';
 require_admin();
 
 $currentUser = current_user();
@@ -22,6 +23,156 @@ function parse_potongan_nominal($val) {
     $raw = str_replace(['Rp', '.', ' ', "\xc2\xa0"], '', $val ?? '0');
     $raw = str_replace(',', '.', $raw);
     return (float)$raw;
+}
+
+/**
+ * Helper parsing nominal dari sel Excel (mendukung angka mentah Excel maupun format ribuan Indonesia)
+ */
+function parse_excel_number($val) {
+    if ($val === null || $val === '') return 0.0;
+    $str = trim((string)$val);
+    if ($str === '' || $str === '-') return 0.0;
+    // Jika langsung numerik (mis. 100000 atau 200000.00 dari sel numerik Excel)
+    if (is_numeric($str)) {
+        return (float)$str;
+    }
+    // Format teks Indonesia mis. "Rp 200.000,00" atau "1.000.000"
+    $clean = str_replace(['Rp', 'rp', ' ', "\xc2\xa0"], '', $str);
+    if (strpos($clean, '.') !== false && strpos($clean, ',') !== false) {
+        $clean = str_replace('.', '', $clean);
+        $clean = str_replace(',', '.', $clean);
+    } elseif (preg_match('/^\d{1,3}(\.\d{3})+$/', $clean)) {
+        $clean = str_replace('.', '', $clean);
+    } elseif (strpos($clean, ',') !== false && strpos($clean, '.') === false) {
+        $clean = str_replace(',', '.', $clean);
+    }
+    $clean = preg_replace('/[^0-9.\-]/', '', $clean);
+    return is_numeric($clean) ? (float)$clean : 0.0;
+}
+
+/**
+ * Helper parsing tanggal dari sel Excel (Excel serial date number, dd/mm/yyyy, atau yyyy-mm-dd)
+ */
+function parse_excel_date($val) {
+    $str = trim((string)($val ?? ''));
+    if ($str === '') return date('Y-m-d');
+    if (is_numeric($str)) {
+        $num = (float)$str;
+        if ($num >= 20000 && $num <= 90000) {
+            return gmdate('Y-m-d', (int)round(($num - 25569) * 86400));
+        }
+    }
+    return parse_dmy_to_ymd($str);
+}
+
+/**
+ * Normalisasi nama anggota (menghilangkan gelar akademik & tanda baca agar pencocokan Excel akurat)
+ */
+function normalize_nama_anggota($name) {
+    $s = trim((string)$name);
+    // Hilangkan gelar di belakang koma pertama (mis. ", S.Pd", ", Hj.Dr,S.Pd., M.M")
+    if (($commaPos = strpos($s, ',')) !== false) {
+        $s = substr($s, 0, $commaPos);
+    }
+    // Hilangkan gelar awalan umum
+    $s = preg_replace('/\b(prof|drs|dra|dr|ir|hj|h|kh|ust|ny|tn)\b\.?/i', ' ', $s);
+    // Hilangkan karakter non-alfanumerik
+    $s = preg_replace('/[^a-zA-Z0-9\s]/', ' ', $s);
+    $s = preg_replace('/\s+/', ' ', $s);
+    return strtolower(trim($s));
+}
+
+/**
+ * Cocokkan nama/no_anggota dari Excel ke daftar anggota di database
+ */
+function match_anggota_excel($excelName, array $anggotaIndex) {
+    $raw = strtolower(trim((string)$excelName));
+    if ($raw === '') return null;
+
+    // 1. Cocok persis pada no_anggota atau nama
+    if (isset($anggotaIndex['exact'][$raw])) {
+        return $anggotaIndex['exact'][$raw];
+    }
+
+    // 2. Cocok pada nama ternormalisasi (tanpa gelar)
+    $norm = normalize_nama_anggota($excelName);
+    if ($norm !== '' && isset($anggotaIndex['norm'][$norm])) {
+        return $anggotaIndex['norm'][$norm];
+    }
+
+    // 3. Cocok parsial unik (mis. singkatan "MUH." vs "MUHAMMAD" atau nama depan)
+    if ($norm !== '' && strlen($norm) >= 4) {
+        $matches = [];
+        foreach ($anggotaIndex['norm'] as $dbNorm => $ag) {
+            if ($dbNorm !== '' && (strpos($dbNorm, $norm) === 0 || strpos($norm, $dbNorm) === 0)) {
+                $matches[$ag['id']] = $ag;
+            }
+        }
+        if (count($matches) === 1) {
+            return reset($matches);
+        }
+    }
+
+    return null;
+}
+
+// =========================================================================
+// DOWNLOAD TEMPLATE EXCEL (.XLSX)
+// =========================================================================
+if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') {
+    if (ob_get_level()) {
+        ob_end_clean();
+    }
+    ini_set('display_errors', '0');
+
+    $tglHariIni = date('d/m/Y');
+    $rowsTemplate = [
+        [
+            'Tanggal',
+            'Nama',
+            'Simpanan Pokok',
+            'Simpanan Wajib',
+            'Simpanan Manasuka',
+            'Simpanan Pendidikan',
+            'Pokok Pinjaman',
+            'Jasa Pinjaman',
+            'Keterangan',
+            'Bulan',
+            'Tahun'
+        ]
+    ];
+
+    $anggotaAktifTpl = $db->query("SELECT nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
+    if (!empty($anggotaAktifTpl)) {
+        foreach ($anggotaAktifTpl as $ag) {
+            $rowsTemplate[] = [
+                $tglHariIni,
+                $ag['nama'],
+                '',
+                '',
+                '',
+                '',
+                '',
+                '',
+                'Gaji',
+                $bulanDefault,
+                $tahunBukuDefault
+            ];
+        }
+    } else {
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 1', 0, 100000, 500000, 0, 500000, 40000, 'Gaji', $bulanDefault, $tahunBukuDefault];
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 2', 0, 100000, 0, 248700, 0, 0, 'TPP', $bulanDefault, $tahunBukuDefault];
+    }
+
+    $colWidths = [14, 34, 18, 18, 20, 22, 18, 18, 14, 10, 10];
+    $xlsxBin = xlsx_generate_binary($rowsTemplate, $colWidths);
+
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    header('Content-Disposition: attachment; filename="Template_Potongan_Kas_SP.xlsx"');
+    header('Content-Length: ' . strlen($xlsxBin));
+    header('Cache-Control: max-age=0');
+    echo $xlsxBin;
+    exit;
 }
 
 /**
@@ -349,6 +500,213 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         redirect('potongan.php');
     }
+
+    // 8. Import Massal dari File Excel (.xlsx / .csv)
+    if ($action === 'import_potongan_excel') {
+        if (!isset($_FILES['file_excel']) || $_FILES['file_excel']['error'] !== UPLOAD_ERR_OK) {
+            set_flash('error', 'Silakan pilih file Excel (.xlsx) atau CSV (.csv) yang valid untuk diunggah.');
+            redirect('potongan.php');
+        }
+
+        $tmpPath = $_FILES['file_excel']['tmp_name'];
+        $origName = $_FILES['file_excel']['name'] ?? '';
+        $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+
+        if (!in_array($ext, ['xlsx', 'csv'])) {
+            set_flash('error', 'Format file tidak didukung. Gunakan file Excel (.xlsx) atau (.csv).');
+            redirect('potongan.php');
+        }
+
+        $rawRows = ($ext === 'xlsx') ? xlsx_read_rows($tmpPath) : csv_read_rows($tmpPath);
+        if (empty($rawRows)) {
+            set_flash('error', 'File kosong atau tidak dapat dibaca. Pastikan menggunakan template Excel (.xlsx) resmi.');
+            redirect('potongan.php');
+        }
+
+        // Default fallback Keterangan, Bulan, Tahun dari form modal jika kolom di Excel kosong
+        $fallbackMetode = (strtoupper(trim($_POST['default_keterangan'] ?? 'Gaji')) === 'TPP') ? 'TPP' : 'Gaji';
+        $fallbackBulan = max(1, min(12, (int)($_POST['default_bulan'] ?? $bulanDefault)));
+        $fallbackTahun = (int)($_POST['default_tahun'] ?? $tahunBukuDefault);
+        if ($fallbackTahun < 1900 || $fallbackTahun > 2100) $fallbackTahun = $tahunBukuDefault;
+
+        // Bangun indeks seluruh anggota untuk pencocokan cepat & akurat (termasuk nama bergelar)
+        $allAnggotaDb = $db->query("SELECT id, no_anggota, nama FROM anggota")->fetchAll(PDO::FETCH_ASSOC);
+        $anggotaIndex = ['exact' => [], 'norm' => []];
+        foreach ($allAnggotaDb as $ag) {
+            $anggotaIndex['exact'][strtolower(trim($ag['nama']))] = $ag;
+            $anggotaIndex['exact'][strtolower(trim($ag['no_anggota']))] = $ag;
+            $normNama = normalize_nama_anggota($ag['nama']);
+            if ($normNama !== '' && !isset($anggotaIndex['norm'][$normNama])) {
+                $anggotaIndex['norm'][$normNama] = $ag;
+            }
+        }
+
+        $stmtInsSimp = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas) VALUES (?, ?, 'setor', ?, ?, ?, ?)");
+        $stmtFindSp = $db->prepare("SELECT * FROM simpanan_pendidikan WHERE anggota_id = ? AND status = 'aktif' ORDER BY id ASC LIMIT 1");
+        $stmtCountSp = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+        $stmtInsSp = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, '')");
+        $stmtDoneSp = $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?");
+
+        $stmtFindPinj = $db->prepare("SELECT * FROM pinjaman WHERE anggota_id = ? AND status = 'berjalan' ORDER BY id ASC LIMIT 1");
+        $stmtCountAngs = $db->prepare("SELECT COUNT(*) FROM angsuran WHERE pinjaman_id = ?");
+        $stmtInsAngs = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)");
+        $stmtCheckLunas = $db->prepare("SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) AS total_dibayar FROM pinjaman p LEFT JOIN angsuran a ON p.id = a.pinjaman_id WHERE p.id = ? GROUP BY p.id");
+        $stmtMarkLunas = $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?");
+
+        $cntSimp = 0;
+        $cntPend = 0;
+        $cntAngs = 0;
+        $processedRowCount = 0;
+        $warnings = [];
+        $firstImportedFilter = null;
+
+        $db->beginTransaction();
+        try {
+            foreach ($rawRows as $idx => $cols) {
+                $excelRowNum = $idx + 1;
+                $colTgl  = trim((string)($cols[0] ?? ''));
+                $colNama = trim((string)($cols[1] ?? ''));
+
+                // Lewati baris kosong
+                if ($colTgl === '' && $colNama === '') {
+                    continue;
+                }
+
+                // Deteksi otomatis baris header pada baris 1 (mis. "Tanggal", "Nama")
+                if ($idx === 0 && (stripos($colTgl, 'tanggal') !== false || stripos($colTgl, 'tgl') !== false || stripos($colNama, 'nama') !== false)) {
+                    continue;
+                }
+
+                if ($colNama === '') {
+                    continue;
+                }
+
+                $nomPokok    = parse_excel_number($cols[2] ?? '');
+                $nomWajib    = parse_excel_number($cols[3] ?? '');
+                $nomManasuka = parse_excel_number($cols[4] ?? '');
+                $nomPend     = parse_excel_number($cols[5] ?? '');
+                $nomPinjPkk  = parse_excel_number($cols[6] ?? '');
+                $nomPinjJasa = parse_excel_number($cols[7] ?? '');
+
+                // Jika semua kolom nominal 0 / kosong pada baris ini, lewati tanpa error
+                if ($nomPokok <= 0 && $nomWajib <= 0 && $nomManasuka <= 0 && $nomPend <= 0 && $nomPinjPkk <= 0 && $nomPinjJasa <= 0) {
+                    continue;
+                }
+
+                $anggota = match_anggota_excel($colNama, $anggotaIndex);
+                if (!$anggota) {
+                    $warnings[] = "Baris {$excelRowNum}: Anggota \"{$colNama}\" tidak ditemukan di Data Anggota.";
+                    continue;
+                }
+
+                $tanggal = parse_excel_date($colTgl);
+                $ketCol = trim((string)($cols[8] ?? ''));
+                $blnCol = trim((string)($cols[9] ?? ''));
+                $thnCol = trim((string)($cols[10] ?? ''));
+
+                $metodeRow = ($ketCol !== '') ? ((stripos($ketCol, 'tpp') !== false) ? 'TPP' : 'Gaji') : $fallbackMetode;
+                $bulanRow = ($blnCol !== '' && is_numeric($blnCol)) ? (int)$blnCol : $fallbackBulan;
+                $tahunRow = ($thnCol !== '' && is_numeric($thnCol)) ? (int)$thnCol : $fallbackTahun;
+
+                $keteranganDb = format_potongan_keterangan($metodeRow, $bulanRow, $tahunRow, $fallbackTahun);
+                $anggotaId = (int)$anggota['id'];
+                $rowInserted = false;
+
+                if ($firstImportedFilter === null) {
+                    $firstImportedFilter = ['metode' => $metodeRow, 'bulan' => max(1, min(12, $bulanRow)), 'tahun' => $tahunRow];
+                }
+
+                // 1. Simpanan Pokok
+                if ($nomPokok > 0) {
+                    $stmtInsSimp->execute([$anggotaId, 'pokok', $nomPokok, $tanggal, $keteranganDb, $petugas]);
+                    $cntSimp++;
+                    $rowInserted = true;
+                }
+                // 2. Simpanan Wajib
+                if ($nomWajib > 0) {
+                    $stmtInsSimp->execute([$anggotaId, 'wajib', $nomWajib, $tanggal, $keteranganDb, $petugas]);
+                    $cntSimp++;
+                    $rowInserted = true;
+                }
+                // 3. Simpanan Manasuka (sukarela)
+                if ($nomManasuka > 0) {
+                    $stmtInsSimp->execute([$anggotaId, 'sukarela', $nomManasuka, $tanggal, $keteranganDb, $petugas]);
+                    $cntSimp++;
+                    $rowInserted = true;
+                }
+                // 4. Simpanan Pendidikan
+                if ($nomPend > 0) {
+                    $stmtFindSp->execute([$anggotaId]);
+                    $spRek = $stmtFindSp->fetch(PDO::FETCH_ASSOC);
+                    if ($spRek) {
+                        $stmtCountSp->execute([$spRek['id']]);
+                        $setorKe = (int)$stmtCountSp->fetchColumn() + 1;
+                        $stmtInsSp->execute([$spRek['id'], $setorKe, $nomPend, $tanggal, $keteranganDb, $petugas]);
+                        if ($setorKe >= (int)$spRek['tenor_bulan']) {
+                            $stmtDoneSp->execute([$spRek['id']]);
+                        }
+                        $cntPend++;
+                        $rowInserted = true;
+                    } else {
+                        $warnings[] = "Baris {$excelRowNum} ({$anggota['nama']}): Tidak memiliki rekening Simpanan Pendidikan aktif untuk nominal " . rupiah($nomPend) . ".";
+                    }
+                }
+                // 5. Angsuran Pinjaman (Pokok + Jasa)
+                if ($nomPinjPkk > 0 || $nomPinjJasa > 0) {
+                    $stmtFindPinj->execute([$anggotaId]);
+                    $pinj = $stmtFindPinj->fetch(PDO::FETCH_ASSOC);
+                    if ($pinj) {
+                        $stmtCountAngs->execute([$pinj['id']]);
+                        $angsKe = (int)$stmtCountAngs->fetchColumn() + 1;
+                        $totBayar = $nomPinjPkk + $nomPinjJasa;
+                        $stmtInsAngs->execute([$pinj['id'], $angsKe, $totBayar, $nomPinjPkk, $nomPinjJasa, $tanggal, $petugas, $keteranganDb]);
+
+                        $stmtCheckLunas->execute([$pinj['id']]);
+                        $chk = $stmtCheckLunas->fetch(PDO::FETCH_ASSOC);
+                        if ($chk && (float)$chk['total_dibayar'] >= (float)$chk['total_harus_dibayar']) {
+                            $stmtMarkLunas->execute([$pinj['id']]);
+                        }
+                        $cntAngs++;
+                        $rowInserted = true;
+                    } else {
+                        $warnings[] = "Baris {$excelRowNum} ({$anggota['nama']}): Tidak memiliki pinjaman berjalan untuk angsuran " . rupiah($nomPinjPkk + $nomPinjJasa) . ".";
+                    }
+                }
+
+                if ($rowInserted) {
+                    $processedRowCount++;
+                }
+            }
+
+            $db->commit();
+        } catch (Exception $e) {
+            $db->rollBack();
+            set_flash('error', 'Terjadi kesalahan saat mengimpor Excel: ' . htmlspecialchars($e->getMessage()));
+            redirect('potongan.php');
+        }
+
+        $totalTx = $cntSimp + $cntPend + $cntAngs;
+        if ($totalTx > 0) {
+            $msg = "Import Excel berhasil! Tercatat <strong>{$totalTx} transaksi</strong> dari <strong>{$processedRowCount} baris anggota</strong> (Simpanan: <strong>{$cntSimp}</strong>, Simp. Pendidikan: <strong>{$cntPend}</strong>, Angsuran Pinjaman: <strong>{$cntAngs}</strong>).";
+            if (!empty($warnings)) {
+                $previewWarn = array_slice($warnings, 0, 5);
+                $moreCnt = count($warnings) - count($previewWarn);
+                $msg .= '<br><small>Catatan (' . count($warnings) . ' dilewati): ' . htmlspecialchars(implode(' | ', $previewWarn)) . ($moreCnt > 0 ? " (+{$moreCnt} lainnya)" : '') . '</small>';
+            }
+            set_flash('success', $msg);
+        } else {
+            $errMsg = 'Tidak ada transaksi yang berhasil diimpor dari file Excel.';
+            if (!empty($warnings)) {
+                $errMsg .= '<br><small>' . htmlspecialchars(implode(' | ', array_slice($warnings, 0, 5))) . '</small>';
+            }
+            set_flash('warning', $errMsg);
+        }
+
+        if ($firstImportedFilter !== null) {
+            redirect('potongan.php?filter_metode=' . urlencode($firstImportedFilter['metode']) . '&filter_bulan=' . (int)$firstImportedFilter['bulan'] . '&filter_tahun=' . (int)$firstImportedFilter['tahun']);
+        }
+        redirect('potongan.php');
+    }
 }
 
 // =========================================================================
@@ -417,15 +775,10 @@ $rowsAngsuran = $db->query("
     ORDER BY ag.tanggal_bayar DESC, ag.id DESC
 ")->fetchAll();
 
-$listPotongan = [];
-$totalPotSimpanan = 0;
-$totalPotPendidikan = 0;
-$totalPotAngsuran = 0;
+$allPotongan = [];
 
 foreach ($rowsSimpanan as $s) {
     $nominalVal = (float)$s['nominal'];
-    $totalPotSimpanan += $nominalVal;
-
     $jenisLabel = match($s['jenis_simpanan']) {
         'pokok' => 'Pokok',
         'wajib' => 'Wajib',
@@ -435,7 +788,7 @@ foreach ($rowsSimpanan as $s) {
 
     $parsedKet = parse_potongan_keterangan($s['keterangan'] ?? '', $s['tanggal']);
 
-    $listPotongan[] = [
+    $allPotongan[] = [
         'modul'          => 'simpanan',
         'id'             => (int)$s['id'],
         'tanggal'        => $s['tanggal'],
@@ -458,10 +811,9 @@ foreach ($rowsSimpanan as $s) {
 
 foreach ($rowsPendidikan as $sp) {
     $nominalVal = (float)$sp['nominal'];
-    $totalPotPendidikan += $nominalVal;
     $parsedKet = parse_potongan_keterangan($sp['keterangan'] ?? '', $sp['tanggal_bayar']);
 
-    $listPotongan[] = [
+    $allPotongan[] = [
         'modul'          => 'simpanan_pendidikan',
         'id'             => (int)$sp['id'],
         'tanggal'        => $sp['tanggal_bayar'],
@@ -485,10 +837,9 @@ foreach ($rowsPendidikan as $sp) {
 
 foreach ($rowsAngsuran as $ag) {
     $nominalVal = (float)$ag['jumlah_bayar'];
-    $totalPotAngsuran += $nominalVal;
     $parsedKet = parse_potongan_keterangan($ag['keterangan'] ?? '', $ag['tanggal_bayar']);
 
-    $listPotongan[] = [
+    $allPotongan[] = [
         'modul'          => 'angsuran',
         'id'             => (int)$ag['id'],
         'tanggal'        => $ag['tanggal_bayar'],
@@ -511,7 +862,7 @@ foreach ($rowsAngsuran as $ag) {
 }
 
 // Urutkan terbaru di paling atas
-usort($listPotongan, function($a, $b) {
+usort($allPotongan, function($a, $b) {
     $cmpTgl = strcmp($b['tanggal'], $a['tanggal']);
     if ($cmpTgl !== 0) return $cmpTgl;
     $cmpCreated = strcmp($b['created_at'], $a['created_at']);
@@ -519,7 +870,88 @@ usort($listPotongan, function($a, $b) {
     return $b['id'] <=> $a['id'];
 });
 
+// Kumpulkan daftar Tahun & Kombinasi Keterangan/Bulan/Tahun yang tersedia untuk filter
+$availableYears = [$tahunBukuDefault => true, (int)date('Y') => true];
+$availableBatches = [];
+foreach ($allPotongan as $item) {
+    $availableYears[(int)$item['tahun']] = true;
+    $batchKey = $item['metode'] . '|' . $item['bulan'] . '|' . $item['tahun'];
+    if (!isset($availableBatches[$batchKey])) {
+        $availableBatches[$batchKey] = [
+            'metode' => $item['metode'],
+            'bulan'  => (int)$item['bulan'],
+            'tahun'  => (int)$item['tahun'],
+            'label'  => $item['metode'] . ' - ' . nama_bulan($item['bulan']) . ' ' . $item['tahun'],
+            'count'  => 0
+        ];
+    }
+    $availableBatches[$batchKey]['count']++;
+}
+krsort($availableYears);
+uasort($availableBatches, function($a, $b) {
+    if ($a['tahun'] !== $b['tahun']) return $b['tahun'] <=> $a['tahun'];
+    if ($a['bulan'] !== $b['bulan']) return $b['bulan'] <=> $a['bulan'];
+    return strcmp($a['metode'], $b['metode']);
+});
+
+// Baca Filter GET: Keterangan (Gaji / TPP), Bulan (1-12), Tahun
+$filterMetode = $_GET['filter_metode'] ?? 'semua';
+if (!in_array($filterMetode, ['semua', 'Gaji', 'TPP'])) {
+    $filterMetode = 'semua';
+}
+$filterBulanRaw = $_GET['filter_bulan'] ?? 'semua';
+$filterBulan = ($filterBulanRaw !== 'semua' && is_numeric($filterBulanRaw) && (int)$filterBulanRaw >= 1 && (int)$filterBulanRaw <= 12)
+    ? (int)$filterBulanRaw
+    : 'semua';
+$filterTahunRaw = $_GET['filter_tahun'] ?? 'semua';
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw))
+    ? (int)$filterTahunRaw
+    : 'semua';
+
+// Terapkan Filter & Hitung Rincian Total Masing-Masing Jenis Potongan
+$listPotongan = [];
+$totalPotPokok = 0;
+$totalPotWajib = 0;
+$totalPotManasuka = 0;
+$totalPotPendidikan = 0;
+$totalPotAngsuran = 0;
+$totalPotAngsuranPokok = 0;
+$totalPotAngsuranJasa = 0;
+
+foreach ($allPotongan as $row) {
+    if ($filterMetode !== 'semua' && $row['metode'] !== $filterMetode) continue;
+    if ($filterBulan !== 'semua' && (int)$row['bulan'] !== $filterBulan) continue;
+    if ($filterTahun !== 'semua' && (int)$row['tahun'] !== $filterTahun) continue;
+
+    $listPotongan[] = $row;
+
+    if ($row['modul'] === 'simpanan') {
+        if ($row['jenis_simpanan'] === 'pokok') {
+            $totalPotPokok += $row['nominal'];
+        } elseif ($row['jenis_simpanan'] === 'wajib') {
+            $totalPotWajib += $row['nominal'];
+        } else {
+            $totalPotManasuka += $row['nominal'];
+        }
+    } elseif ($row['modul'] === 'simpanan_pendidikan') {
+        $totalPotPendidikan += $row['nominal'];
+    } elseif ($row['modul'] === 'angsuran') {
+        $totalPotAngsuran += $row['nominal'];
+        $totalPotAngsuranPokok += $row['pokok'];
+        $totalPotAngsuranJasa += $row['jasa'];
+    }
+}
+
+$totalPotSimpanan = $totalPotPokok + $totalPotWajib + $totalPotManasuka;
 $totalPotSemua = $totalPotSimpanan + $totalPotPendidikan + $totalPotAngsuran;
+
+// Label filter aktif untuk info ringkasan
+$filterLabelParts = [];
+$filterLabelParts[] = ($filterMetode === 'semua') ? 'Semua (Gaji & TPP)' : $filterMetode;
+$filterLabelParts[] = ($filterBulan === 'semua') ? 'Semua Bulan' : nama_bulan($filterBulan);
+$filterLabelParts[] = ($filterTahun === 'semua') ? 'Semua Tahun' : (string)$filterTahun;
+$activeFilterLabel = implode(' • ', $filterLabelParts);
+$isFilterActive = ($filterMetode !== 'semua' || $filterBulan !== 'semua' || $filterTahun !== 'semua');
 
 $pageTitle = 'Potongan Gaji & TPP';
 $pageSubtitle = 'Input transaksi Kas SP dari potongan langsung oleh bendahara tempat kerja';
@@ -528,22 +960,132 @@ $activePage = 'potongan';
 require_once __DIR__ . '/header.php';
 ?>
 
-<!-- Ringkasan Potongan Kas SP -->
-<div class="stats-grid">
+<!-- Filter Tampilan per Keterangan (Gaji / TPP), Bulan, dan Tahun -->
+<div class="card" style="margin-bottom: 20px;">
+  <div class="card-header" style="padding: 12px 20px; flex-wrap: wrap; gap: 10px;">
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--primary);"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
+      <h3 style="margin: 0; font-size: 0.96rem; font-weight: 700;">Filter Keterangan, Bulan & Tahun</h3>
+      <span class="badge badge-info" style="font-size: 0.76rem; font-weight: 700;"><?= htmlspecialchars($activeFilterLabel) ?></span>
+    </div>
+    <?php if ($isFilterActive): ?>
+      <a href="potongan.php" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Reset Filter</a>
+    <?php endif; ?>
+  </div>
+  <div style="padding: 14px 20px;">
+    <form method="GET" action="potongan.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; align-items: end;">
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Keterangan:</label>
+        <select name="filter_metode" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
+          <option value="semua" <?= $filterMetode === 'semua' ? 'selected' : '' ?>>Semua (Gaji & TPP)</option>
+          <option value="Gaji" <?= $filterMetode === 'Gaji' ? 'selected' : '' ?>>Gaji</option>
+          <option value="TPP" <?= $filterMetode === 'TPP' ? 'selected' : '' ?>>TPP</option>
+        </select>
+      </div>
+
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Bulan:</label>
+        <select name="filter_bulan" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
+          <option value="semua" <?= $filterBulan === 'semua' ? 'selected' : '' ?>>Semua Bulan</option>
+          <?php for ($m = 1; $m <= 12; $m++): ?>
+            <option value="<?= $m ?>" <?= ($filterBulan === $m) ? 'selected' : '' ?>><?= $m ?> - <?= nama_bulan($m) ?></option>
+          <?php endfor; ?>
+        </select>
+      </div>
+
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Tahun:</label>
+        <select name="filter_tahun" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
+          <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua Tahun</option>
+          <?php foreach (array_keys($availableYears) as $yr): ?>
+            <option value="<?= $yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= $yr ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+
+      <div style="margin: 0;">
+        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 9px 16px; font-size: 0.86rem;">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          Tampilkan
+        </button>
+      </div>
+    </form>
+
+    <?php if (!empty($availableBatches)): ?>
+      <div style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-color); display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+        <span style="font-size: 0.76rem; font-weight: 700; color: var(--text-muted); margin-right: 4px;">Pilih Cepat:</span>
+        <a href="potongan.php" class="btn btn-sm <?= !$isFilterActive ? 'btn-primary' : 'btn-secondary' ?>" style="font-size: 0.76rem; padding: 4px 10px;">
+          Semua (<?= count($allPotongan) ?>)
+        </a>
+        <?php foreach ($availableBatches as $b):
+          $isBatchActive = ($filterMetode === $b['metode'] && $filterBulan === $b['bulan'] && $filterTahun === $b['tahun']);
+          $batchUrl = 'potongan.php?filter_metode=' . urlencode($b['metode']) . '&filter_bulan=' . $b['bulan'] . '&filter_tahun=' . $b['tahun'];
+        ?>
+          <a href="<?= $batchUrl ?>" class="btn btn-sm <?= $isBatchActive ? 'btn-primary' : 'btn-secondary' ?>" style="font-size: 0.76rem; padding: 4px 10px;">
+            <?= htmlspecialchars($b['label']) ?> (<?= $b['count'] ?>)
+          </a>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </div>
+</div>
+
+<!-- Ringkasan Potongan Kas SP (Rincian Masing-Masing Jenis) -->
+<style>
+.stats-grid-potongan {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+@media (max-width: 1024px) {
+  .stats-grid-potongan {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .stats-grid-potongan {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+<div class="stats-grid-potongan">
   <div class="stat-card">
     <div>
-      <div class="stat-title">Potongan Simpanan</div>
-      <div class="stat-value text-green"><?= rupiah($totalPotSimpanan) ?></div>
-      <div class="stat-hint">Pokok, Wajib, & Manasuka</div>
+      <div class="stat-title">Simpanan Pokok</div>
+      <div class="stat-value text-green"><?= rupiah($totalPotPokok) ?></div>
+      <div class="stat-hint">Total potongan simpanan pokok</div>
     </div>
     <div class="stat-icon green">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
     </div>
   </div>
 
   <div class="stat-card">
     <div>
-      <div class="stat-title">Potongan Simp. Pendidikan</div>
+      <div class="stat-title">Simpanan Wajib</div>
+      <div class="stat-value text-blue"><?= rupiah($totalPotWajib) ?></div>
+      <div class="stat-hint">Total potongan simpanan wajib</div>
+    </div>
+    <div class="stat-icon blue">
+      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <div class="stat-title">Simpanan Manasuka</div>
+      <div class="stat-value text-green"><?= rupiah($totalPotManasuka) ?></div>
+      <div class="stat-hint">Total potongan simpanan manasuka</div>
+    </div>
+    <div class="stat-icon green">
+      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div>
+      <div class="stat-title">Simpanan Pendidikan</div>
       <div class="stat-value text-blue"><?= rupiah($totalPotPendidikan) ?></div>
       <div class="stat-hint">Setoran rekening berjangka</div>
     </div>
@@ -554,20 +1096,20 @@ require_once __DIR__ . '/header.php';
 
   <div class="stat-card">
     <div>
-      <div class="stat-title">Potongan Angsuran Pinjaman</div>
+      <div class="stat-title">Angsuran Pinjaman</div>
       <div class="stat-value text-green"><?= rupiah($totalPotAngsuran) ?></div>
-      <div class="stat-hint">Total pokok & jasa masuk</div>
+      <div class="stat-hint">Pokok: <strong><?= nominal($totalPotAngsuranPokok) ?></strong> &bull; Jasa: <strong><?= nominal($totalPotAngsuranJasa) ?></strong></div>
     </div>
     <div class="stat-icon amber">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
     </div>
   </div>
 
-  <div class="stat-card">
+  <div class="stat-card" style="border: 1.5px solid #a7f3d0; background: #f0fdf4;">
     <div>
-      <div class="stat-title">Total Potongan Kas SP</div>
-      <div class="stat-value"><?= rupiah($totalPotSemua) ?></div>
-      <div class="stat-hint">Akumulasi potongan Gaji & TPP</div>
+      <div class="stat-title" style="color: #065f46;">Total Potongan Kas SP</div>
+      <div class="stat-value" style="color: #047857;"><?= rupiah($totalPotSemua) ?></div>
+      <div class="stat-hint" style="color: #065f46;"><?= count($listPotongan) ?> transaksi &bull; <?= htmlspecialchars($activeFilterLabel) ?></div>
     </div>
     <div class="stat-icon green">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z"/></svg>
@@ -578,19 +1120,32 @@ require_once __DIR__ . '/header.php';
 <!-- Main Table Card -->
 <div class="card">
   <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
-    <h3>Daftar Riwayat Potongan Kas SP</h3>
+    <div>
+      <h3 style="margin: 0;">Daftar Riwayat Potongan Kas SP</h3>
+      <p style="margin: 2px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">
+        Menampilkan <strong><?= count($listPotongan) ?></strong> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)
+      </p>
+    </div>
     <div class="card-header-actions" style="flex-wrap: wrap; gap: 8px;">
-      <input type="text" class="form-control" style="width: 220px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, jenis, keterangan..." data-table-search="tablePotongan">
+      <input type="text" class="form-control" style="width: 210px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, jenis, keterangan..." data-table-search="tablePotongan">
+      <a href="potongan.php?download_template=xlsx" class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff; color: var(--secondary);" title="Unduh Template Excel (.xlsx)">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        Template Excel
+      </a>
+      <button type="button" class="btn btn-secondary" style="border: 1px solid #6ee7b7; background: #ecfdf5; color: #047857; font-weight: 700;" onclick="openModal('modalUploadExcelPotongan')">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+        Upload Excel
+      </button>
       <button type="button" class="btn btn-primary" onclick="openModal('modalPotonganSimpanan')">
-        <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Simpanan
       </button>
       <button type="button" class="btn btn-secondary" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" onclick="openModal('modalPotonganPendidikan')">
-        <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Simp. Pendidikan
       </button>
       <button type="button" class="btn btn-secondary" style="border: 1px solid #ddd6fe; background: #f5f3ff; color: #5b21b6;" onclick="openModal('modalPotonganPinjaman')">
-        <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Pembayaran Pinjaman
       </button>
     </div>
@@ -700,6 +1255,90 @@ require_once __DIR__ . '/header.php';
         <?php endif; ?>
       </tbody>
     </table>
+  </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- MODAL UPLOAD EXCEL MASSAL POTONGAN KAS SP                                 -->
+<!-- ========================================================================= -->
+<div class="modal-overlay" id="modalUploadExcelPotongan">
+  <div class="modal-card" style="max-width: 640px;">
+    <div class="modal-header">
+      <div>
+        <h3 style="margin: 0;">Upload File Excel Potongan Massal</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">
+          Input seluruh potongan simpanan, simpanan pendidikan, dan angsuran pinjaman sekaligus
+        </p>
+      </div>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalUploadExcelPotongan')">&times;</button>
+    </div>
+    <form method="POST" action="potongan.php" enctype="multipart/form-data">
+      <input type="hidden" name="action" value="import_potongan_excel">
+      <div class="modal-body">
+
+        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 14px 16px; margin-bottom: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
+            <strong style="color: #065f46; font-size: 0.88rem;">Format Kolom Excel (A s/d K):</strong>
+            <a href="potongan.php?download_template=xlsx" class="btn btn-primary btn-sm" style="font-size: 0.78rem; padding: 5px 12px;">
+              <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              Unduh Template (.xlsx)
+            </a>
+          </div>
+          <div style="font-size: 0.78rem; color: #166534; line-height: 1.55;">
+            <code>A: Tanggal</code> &bull;
+            <code>B: Nama</code> &bull;
+            <code>C: Simp. Pokok</code> &bull;
+            <code>D: Simp. Wajib</code> &bull;
+            <code>E: Simp. Manasuka</code> &bull;
+            <code>F: Simp. Pendidikan</code> &bull;
+            <code>G: Pokok Pinjaman</code> &bull;
+            <code>H: Jasa Pinjaman</code> &bull;
+            <code>I: Keterangan (Gaji/TPP)</code> &bull;
+            <code>J: Bulan (1-12)</code> &bull;
+            <code>K: Tahun</code>
+          </div>
+          <div style="font-size: 0.76rem; color: #15803d; margin-top: 6px;">
+            ℹ️ Nama anggota dengan gelar (mis. <em>S.Pd, M.Pd, Hj.</em>) otomatis dicocokkan ke Data Anggota. Kolom yang kosong / 0 dilewati otomatis.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Pilih File Excel (.xlsx atau .csv) *</label>
+          <input type="file" name="file_excel" class="form-control" accept=".xlsx,.csv" required style="padding: 9px 12px;">
+        </div>
+
+        <div style="background: #f8fafc; border: 1px dashed var(--border-color); border-radius: 8px; padding: 12px 14px; margin-top: 12px;">
+          <div style="font-size: 0.8rem; font-weight: 700; color: var(--secondary); margin-bottom: 8px;">
+            Default Cadangan (digunakan jika kolom I, J, atau K di Excel kosong):
+          </div>
+          <div class="form-row">
+            <div class="form-col form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 0.78rem;">Keterangan Default</label>
+              <select name="default_keterangan" class="form-select" style="font-size: 0.84rem;">
+                <option value="Gaji" selected>Gaji</option>
+                <option value="TPP">TPP</option>
+              </select>
+            </div>
+            <div class="form-col form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 0.78rem;">Bulan (1-12)</label>
+              <input type="number" name="default_bulan" class="form-control" min="1" max="12" value="<?= $bulanDefault ?>" style="font-size: 0.84rem; font-weight: 700;">
+            </div>
+            <div class="form-col form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="font-size: 0.78rem;">Tahun</label>
+              <input type="number" name="default_tahun" class="form-control" min="2000" max="2099" value="<?= $tahunBukuDefault ?>" style="font-size: 0.84rem; font-weight: 700;">
+            </div>
+          </div>
+        </div>
+
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalUploadExcelPotongan')">Batal</button>
+        <button type="submit" class="btn btn-primary">
+          <svg width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+          Upload & Import Data
+        </button>
+      </div>
+    </form>
   </div>
 </div>
 
