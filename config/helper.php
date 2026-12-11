@@ -422,3 +422,16 @@ function get_saldo_awal_neraca_kas($tipeKas) {
     return 0;
 }
 
+/**
+ * Mengambil nomor urutan_input berikutnya secara global lintas tabel simpanan, simpanan_pendidikan_setoran, dan angsuran
+ */
+function get_next_urutan_input($pdo = null) {
+    global $db;
+    $conn = $pdo ?: $db;
+    $m1 = (int)$conn->query("SELECT COALESCE(MAX(urutan_input), 0) FROM simpanan")->fetchColumn();
+    $m2 = (int)$conn->query("SELECT COALESCE(MAX(urutan_input), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
+    $m3 = (int)$conn->query("SELECT COALESCE(MAX(urutan_input), 0) FROM angsuran")->fetchColumn();
+    return max($m1, $m2, $m3) + 1;
+}
+
+

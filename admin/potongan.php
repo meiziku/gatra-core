@@ -247,8 +247,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
 
         if ($anggota_id > 0 && $nominal > 0) {
-            $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas) VALUES (?, ?, 'setor', ?, ?, ?, ?)");
-            $stmt->execute([$anggota_id, $jenis_simpanan, $nominal, $tanggal, $keterangan, $petugas]);
+            $urutanInput = get_next_urutan_input($db);
+            $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas, urutan_input) VALUES (?, ?, 'setor', ?, ?, ?, ?, ?)");
+            $stmt->execute([$anggota_id, $jenis_simpanan, $nominal, $tanggal, $keterangan, $petugas, $urutanInput]);
             set_flash('success', 'Potongan simpanan sebesar <strong>' . rupiah($nominal) . '</strong> (' . htmlspecialchars($keterangan) . ') berhasil disimpan!');
         } else {
             set_flash('error', 'Silakan pilih anggota dan masukkan nominal potongan simpanan yang valid.');
@@ -279,8 +280,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtCekSetor->execute([$spId]);
                 $setoranKe = (int)$stmtCekSetor->fetchColumn() + 1;
 
-                $stmtInsSetor = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmtInsSetor->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan]);
+                $urutanInput = get_next_urutan_input($db);
+                $stmtInsSetor = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmtInsSetor->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan, $urutanInput]);
 
                 if ($setoranKe >= (int)$sp['tenor_bulan']) {
                     $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
@@ -318,8 +320,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
 
         if ($pinjaman_id > 0 && $jumlah_bayar > 0) {
-            $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)");
-            $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $petugas, $keterangan]);
+            $urutanInput = get_next_urutan_input($db);
+            $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan, urutan_input) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)");
+            $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $petugas, $keterangan, $urutanInput]);
 
             // Cek status pelunasan pinjaman
             $stmtCheck = $db->prepare("
@@ -564,15 +567,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        $stmtInsSimp = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas) VALUES (?, ?, 'setor', ?, ?, ?, ?)");
+        $stmtInsSimp = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas, urutan_input) VALUES (?, ?, 'setor', ?, ?, ?, ?, ?)");
         $stmtFindSp = $db->prepare("SELECT * FROM simpanan_pendidikan WHERE anggota_id = ? AND status = 'aktif' ORDER BY id ASC LIMIT 1");
         $stmtCountSp = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
-        $stmtInsSp = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, '')");
+        $stmtInsSp = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) VALUES (?, ?, ?, ?, ?, ?, '', ?)");
         $stmtDoneSp = $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?");
 
         $stmtFindPinj = $db->prepare("SELECT * FROM pinjaman WHERE anggota_id = ? AND status = 'berjalan' ORDER BY id ASC LIMIT 1");
         $stmtCountAngs = $db->prepare("SELECT COUNT(*) FROM angsuran WHERE pinjaman_id = ?");
-        $stmtInsAngs = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)");
+        $stmtInsAngs = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan, urutan_input) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)");
         $stmtCheckLunas = $db->prepare("SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) AS total_dibayar FROM pinjaman p LEFT JOIN angsuran a ON p.id = a.pinjaman_id WHERE p.id = ? GROUP BY p.id");
         $stmtMarkLunas = $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?");
 
@@ -585,6 +588,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $db->beginTransaction();
         try {
+            $nextUrutan = get_next_urutan_input($db);
             foreach ($rawRows as $idx => $cols) {
                 $excelRowNum = $idx + 1;
                 $colTgl  = trim((string)($cols[0] ?? ''));
@@ -639,21 +643,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $firstImportedFilter = ['metode' => $metodeRow, 'bulan' => max(1, min(12, $bulanRow)), 'tahun' => $tahunRow];
                 }
 
+                // Habiskan seluruh transaksi pada baris orang ini terlebih dahulu secara berurutan,
+                // baru lanjut ke baris orang berikutnya.
                 // 1. Simpanan Pokok
                 if ($nomPokok > 0) {
-                    $stmtInsSimp->execute([$anggotaId, 'pokok', $nomPokok, $tanggal, $keteranganDb, $petugas]);
+                    $stmtInsSimp->execute([$anggotaId, 'pokok', $nomPokok, $tanggal, $keteranganDb, $petugas, $nextUrutan++]);
                     $cntSimp++;
                     $rowInserted = true;
                 }
                 // 2. Simpanan Wajib
                 if ($nomWajib > 0) {
-                    $stmtInsSimp->execute([$anggotaId, 'wajib', $nomWajib, $tanggal, $keteranganDb, $petugas]);
+                    $stmtInsSimp->execute([$anggotaId, 'wajib', $nomWajib, $tanggal, $keteranganDb, $petugas, $nextUrutan++]);
                     $cntSimp++;
                     $rowInserted = true;
                 }
                 // 3. Simpanan Manasuka (sukarela)
                 if ($nomManasuka > 0) {
-                    $stmtInsSimp->execute([$anggotaId, 'sukarela', $nomManasuka, $tanggal, $keteranganDb, $petugas]);
+                    $stmtInsSimp->execute([$anggotaId, 'sukarela', $nomManasuka, $tanggal, $keteranganDb, $petugas, $nextUrutan++]);
                     $cntSimp++;
                     $rowInserted = true;
                 }
@@ -664,7 +670,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($spRek) {
                         $stmtCountSp->execute([$spRek['id']]);
                         $setorKe = (int)$stmtCountSp->fetchColumn() + 1;
-                        $stmtInsSp->execute([$spRek['id'], $setorKe, $nomPend, $tanggal, $keteranganDb, $petugas]);
+                        $stmtInsSp->execute([$spRek['id'], $setorKe, $nomPend, $tanggal, $keteranganDb, $petugas, $nextUrutan++]);
                         if ($setorKe >= (int)$spRek['tenor_bulan']) {
                             $stmtDoneSp->execute([$spRek['id']]);
                         }
@@ -682,7 +688,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $stmtCountAngs->execute([$pinj['id']]);
                         $angsKe = (int)$stmtCountAngs->fetchColumn() + 1;
                         $totBayar = $nomPinjPkk + $nomPinjJasa;
-                        $stmtInsAngs->execute([$pinj['id'], $angsKe, $totBayar, $nomPinjPkk, $nomPinjJasa, $tanggal, $petugas, $keteranganDb]);
+                        $stmtInsAngs->execute([$pinj['id'], $angsKe, $totBayar, $nomPinjPkk, $nomPinjJasa, $tanggal, $petugas, $keteranganDb, $nextUrutan++]);
 
                         $stmtCheckLunas->execute([$pinj['id']]);
                         $chk = $stmtCheckLunas->fetch(PDO::FETCH_ASSOC);
@@ -788,7 +794,7 @@ $rowsSimpanan = $db->query("
     JOIN anggota a ON s.anggota_id = a.id
     WHERE s.tipe_transaksi = 'setor'
       AND (LOWER(COALESCE(s.keterangan, '')) LIKE '%gaji%' OR LOWER(COALESCE(s.keterangan, '')) LIKE '%tpp%')
-    ORDER BY s.tanggal DESC, s.id DESC
+    ORDER BY COALESCE(s.urutan_input, 0) ASC, s.id ASC
 ")->fetchAll();
 
 $rowsPendidikan = $db->query("
@@ -799,7 +805,7 @@ $rowsPendidikan = $db->query("
     JOIN anggota a ON sp.anggota_id = a.id
     WHERE LOWER(COALESCE(sps.keterangan, '')) LIKE '%gaji%'
        OR LOWER(COALESCE(sps.keterangan, '')) LIKE '%tpp%'
-    ORDER BY sps.tanggal_bayar DESC, sps.id DESC
+    ORDER BY COALESCE(sps.urutan_input, 0) ASC, sps.id ASC
 ")->fetchAll();
 
 $rowsAngsuran = $db->query("
@@ -810,7 +816,7 @@ $rowsAngsuran = $db->query("
     JOIN anggota a ON p.anggota_id = a.id
     WHERE LOWER(COALESCE(ag.keterangan, '')) LIKE '%gaji%'
        OR LOWER(COALESCE(ag.keterangan, '')) LIKE '%tpp%'
-    ORDER BY ag.tanggal_bayar DESC, ag.id DESC
+    ORDER BY COALESCE(ag.urutan_input, 0) ASC, ag.id ASC
 ")->fetchAll();
 
 $allPotongan = [];
@@ -829,6 +835,7 @@ foreach ($rowsSimpanan as $s) {
     $allPotongan[] = [
         'modul'          => 'simpanan',
         'id'             => (int)$s['id'],
+        'urutan_input'   => (int)($s['urutan_input'] ?? 0),
         'anggota_id'     => (int)$s['anggota_id'],
         'tanggal'        => $s['tanggal'],
         'created_at'     => $s['created_at'] ?? ($s['tanggal'] . ' 00:00:00'),
@@ -855,6 +862,7 @@ foreach ($rowsPendidikan as $sp) {
     $allPotongan[] = [
         'modul'                  => 'simpanan_pendidikan',
         'id'                     => (int)$sp['id'],
+        'urutan_input'           => (int)($sp['urutan_input'] ?? 0),
         'anggota_id'             => (int)$sp['anggota_id'],
         'simpanan_pendidikan_id' => (int)$sp['simpanan_pendidikan_id'],
         'tanggal'                => $sp['tanggal_bayar'],
@@ -883,6 +891,7 @@ foreach ($rowsAngsuran as $ag) {
     $allPotongan[] = [
         'modul'          => 'angsuran',
         'id'             => (int)$ag['id'],
+        'urutan_input'   => (int)($ag['urutan_input'] ?? 0),
         'anggota_id'     => (int)$ag['anggota_id'],
         'pinjaman_id'    => (int)$ag['pinjaman_id'],
         'tanggal'        => $ag['tanggal_bayar'],
@@ -904,13 +913,21 @@ foreach ($rowsAngsuran as $ag) {
     ];
 }
 
-// Urutkan terbaru di paling atas
+// Urutkan berdasarkan urutan input transaksi (semakin baru semakin ke bawah)
 usort($allPotongan, function($a, $b) {
-    $cmpTgl = strcmp($b['tanggal'], $a['tanggal']);
-    if ($cmpTgl !== 0) return $cmpTgl;
-    $cmpCreated = strcmp($b['created_at'], $a['created_at']);
+    $ua = (int)($a['urutan_input'] ?? 0);
+    $ub = (int)($b['urutan_input'] ?? 0);
+    if ($ua > 0 && $ub > 0 && $ua !== $ub) {
+        return $ua <=> $ub;
+    }
+    if ($ua !== $ub) {
+        return ($ua === 0 ? PHP_INT_MAX : $ua) <=> ($ub === 0 ? PHP_INT_MAX : $ub);
+    }
+    $cmpCreated = strcmp($a['created_at'], $b['created_at']);
     if ($cmpCreated !== 0) return $cmpCreated;
-    return $b['id'] <=> $a['id'];
+    $cmpTgl = strcmp($a['tanggal'], $b['tanggal']);
+    if ($cmpTgl !== 0) return $cmpTgl;
+    return $a['id'] <=> $b['id'];
 });
 
 // Kumpulkan daftar Tahun & Kombinasi Keterangan/Bulan/Tahun yang tersedia untuk filter
@@ -961,11 +978,13 @@ $totalPotAngsuran = 0;
 $totalPotAngsuranPokok = 0;
 $totalPotAngsuranJasa = 0;
 
+$noUrutInput = 1;
 foreach ($allPotongan as $row) {
     if ($filterMetode !== 'semua' && $row['metode'] !== $filterMetode) continue;
     if ($filterBulan !== 'semua' && (int)$row['bulan'] !== $filterBulan) continue;
     if ($filterTahun !== 'semua' && (int)$row['tahun'] !== $filterTahun) continue;
 
+    $row['no_urut'] = $noUrutInput++;
     $listPotongan[] = $row;
 
     if ($row['modul'] === 'simpanan') {
@@ -1091,6 +1110,209 @@ require_once __DIR__ . '/header.php';
     grid-template-columns: 1fr;
   }
 }
+
+/* Excel-Style Table Header Sort & AutoFilter */
+.th-excel-filter {
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease;
+}
+.th-excel-filter:hover {
+  background-color: #eef2f6 !important;
+}
+.th-excel-filter.is-filtered,
+.th-excel-filter.is-sorted {
+  background-color: #ecfdf5 !important;
+  color: #065f46 !important;
+}
+.th-excel-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+.excel-th-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  color: #475569;
+  cursor: pointer;
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.05);
+  transition: all 0.15s ease;
+}
+.th-excel-filter:hover .excel-th-btn {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+.th-excel-filter.is-filtered .excel-th-btn,
+.th-excel-filter.is-sorted .excel-th-btn {
+  border-color: #10b981;
+  background: #d1fae5;
+  color: #047857;
+}
+
+/* Popover Dropdown ala Excel AutoFilter */
+.excel-filter-popover {
+  position: fixed;
+  z-index: 9999;
+  width: 275px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+  font-size: 0.82rem;
+  color: #1e293b;
+  display: none;
+  overflow: hidden;
+}
+.excel-filter-popover.open {
+  display: block;
+}
+.excel-pop-section {
+  padding: 6px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.excel-pop-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #1e293b;
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.excel-pop-action:hover:not(:disabled) {
+  background-color: #f1f5f9;
+}
+.excel-pop-action.active {
+  background-color: #ecfdf5;
+  color: #047857;
+  font-weight: 700;
+}
+.excel-pop-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.excel-sort-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 20px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #0f172a;
+  flex-shrink: 0;
+  letter-spacing: -0.5px;
+}
+.excel-pop-action.active .excel-sort-badge {
+  background: #d1fae5;
+  border-color: #10b981;
+  color: #047857;
+}
+.excel-pop-body {
+  padding: 8px 10px;
+}
+.excel-search-box {
+  position: relative;
+  margin-bottom: 8px;
+}
+.excel-search-box input {
+  width: 100%;
+  padding: 6px 10px 6px 28px;
+  font-size: 0.81rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  outline: none;
+  background: #fff;
+  color: #0f172a;
+}
+.excel-search-box input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.15);
+}
+.excel-search-box svg {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94a3b8;
+  pointer-events: none;
+}
+.excel-value-box {
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  background: #ffffff;
+  max-height: 205px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+.excel-chk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+  font-size: 0.81rem;
+  color: #1e293b;
+  user-select: none;
+}
+.excel-chk-row:hover {
+  background-color: #f8fafc;
+}
+.excel-chk-all {
+  font-weight: 700;
+  border-bottom: 1px solid #f1f5f9;
+  position: sticky;
+  top: 0;
+  background: #ffffff;
+  z-index: 1;
+}
+.excel-chk-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #059669;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: 0;
+}
+.excel-chk-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.excel-chk-count {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+.excel-pop-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
 </style>
 <div class="stats-grid-potongan">
   <div class="stat-card">
@@ -1166,11 +1388,14 @@ require_once __DIR__ . '/header.php';
     <div>
       <h3 style="margin: 0;">Daftar Riwayat Potongan Kas SP</h3>
       <p style="margin: 2px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">
-        Menampilkan <strong><?= count($listPotongan) ?></strong> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)
+        Menampilkan <strong id="potonganVisibleCount"><?= count($listPotongan) ?></strong><span id="potonganTotalCountSuffix"></span> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)
       </p>
     </div>
     <div class="card-header-actions" style="flex-wrap: wrap; gap: 8px;">
-      <input type="text" class="form-control" style="width: 210px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, jenis, keterangan..." data-table-search="tablePotongan">
+      <button type="button" id="btnResetExcelTable" class="btn btn-secondary btn-sm" style="display: none; border: 1px solid #fca5a5; background: #fef2f2; color: #b91c1c; font-weight: 600; padding: 7px 11px;" onclick="resetAllPotonganExcelFilters()">
+        Reset Sort/Filter Tabel
+      </button>
+      <input type="text" id="potonganQuickSearch" class="form-control" style="width: 210px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, jenis, keterangan...">
       <a href="potongan.php?download_template=xlsx" class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff; color: var(--secondary);" title="Unduh Template Excel (.xlsx)">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
         Template Excel
@@ -1194,24 +1419,59 @@ require_once __DIR__ . '/header.php';
     </div>
   </div>
 
-  <div class="table-freeze-container">
+  <div class="table-freeze-container" id="potonganFreezeContainer">
     <table class="table" id="tablePotongan">
       <thead>
         <tr>
-          <th style="width: 115px;">Tanggal</th>
-          <th style="width: 170px;">Jenis</th>
-          <th>Nama</th>
+          <th class="th-excel-filter" data-excel-col="no" data-excel-label="No." style="width: 82px;">
+            <div class="th-excel-wrap">
+              <span>No.</span>
+              <button type="button" class="excel-th-btn" title="Sort & Filter No." aria-label="Sort & Filter No.">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 132px;">
+            <div class="th-excel-wrap">
+              <span>Tanggal</span>
+              <button type="button" class="excel-th-btn" title="Sort & Filter Tanggal" aria-label="Sort & Filter Tanggal">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 185px;">
+            <div class="th-excel-wrap">
+              <span>Jenis</span>
+              <button type="button" class="excel-th-btn" title="Sort & Filter Jenis" aria-label="Sort & Filter Jenis">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama">
+            <div class="th-excel-wrap">
+              <span>Nama</span>
+              <button type="button" class="excel-th-btn" title="Sort & Filter Nama" aria-label="Sort & Filter Nama">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
           <th style="text-align: right; width: 175px;">Nominal (Rp)</th>
-          <th style="width: 200px;">Keterangan</th>
+          <th style="width: 195px;">Keterangan</th>
           <th style="width: 90px; text-align: center;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listPotongan)): ?>
-          <tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
+          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
         <?php else: ?>
           <?php foreach ($listPotongan as $row): ?>
-            <tr>
+            <tr class="potongan-data-row"
+                data-no="<?= (int)$row['no_urut'] ?>"
+                data-tanggal="<?= htmlspecialchars(tgl_dmy($row['tanggal'])) ?>"
+                data-tanggal-ymd="<?= htmlspecialchars($row['tanggal']) ?>"
+                data-jenis="<?= htmlspecialchars($row['jenis']) ?>"
+                data-nama="<?= htmlspecialchars($row['nama_anggota']) ?>">
+              <td style="text-align: center; font-weight: 600; color: var(--text-muted); white-space: nowrap;"><?= (int)$row['no_urut'] ?></td>
               <td style="white-space: nowrap;"><?= tgl_dmy($row['tanggal']) ?></td>
               <td>
                 <?php if ($row['modul'] === 'simpanan'): ?>
@@ -1299,9 +1559,54 @@ require_once __DIR__ . '/header.php';
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="potonganFilterEmptyRow" style="display: none;">
+            <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+              Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
+            </td>
+          </tr>
         <?php endif; ?>
       </tbody>
     </table>
+  </div>
+</div>
+
+<!-- Popover Sort & Filter Tabel ala Microsoft Excel -->
+<div id="excelFilterPopover" class="excel-filter-popover" role="dialog" aria-label="Sort dan Filter Kolom">
+  <div class="excel-pop-section">
+    <button type="button" class="excel-pop-action" id="btnExcelSortAsc">
+      <span class="excel-sort-badge" id="badgeExcelSortAsc">A↓Z</span>
+      <span id="lblExcelSortAsc">Urutkan A ke Z</span>
+    </button>
+    <button type="button" class="excel-pop-action" id="btnExcelSortDesc">
+      <span class="excel-sort-badge" id="badgeExcelSortDesc">Z↓A</span>
+      <span id="lblExcelSortDesc">Urutkan Z ke A</span>
+    </button>
+  </div>
+  <div class="excel-pop-section">
+    <button type="button" class="excel-pop-action" id="btnExcelClearCol" disabled>
+      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0; color:#dc2626;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13l5 5m0-5l-5 5"/></svg>
+      <span id="lblExcelClearCol">Hapus Filter</span>
+    </button>
+  </div>
+  <div class="excel-pop-body">
+    <div class="excel-search-box">
+      <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+      <input type="text" id="excelFilterSearchInput" placeholder="Cari..." autocomplete="off">
+    </div>
+    <div class="excel-value-box" id="excelFilterValueBox">
+      <label class="excel-chk-row excel-chk-all">
+        <input type="checkbox" id="excelChkSelectAll" checked>
+        <span class="excel-chk-label" id="excelChkSelectAllLabel">(Pilih Semua)</span>
+      </label>
+      <div id="excelFilterCheckboxList"></div>
+    </div>
+    <div id="excelFilterNoMatch" style="display:none; padding: 10px 4px 2px; text-align:center; font-size:0.78rem; color:#94a3b8;">
+      Tidak ada item yang cocok.
+    </div>
+  </div>
+  <div class="excel-pop-footer">
+    <button type="button" class="btn btn-secondary btn-sm" id="btnExcelCancel" style="padding: 5px 14px; font-size: 0.8rem;">Batal</button>
+    <button type="button" class="btn btn-primary btn-sm" id="btnExcelApply" style="padding: 5px 18px; font-size: 0.8rem;">OK</button>
   </div>
 </div>
 
@@ -2601,6 +2906,514 @@ function openHapusPotongan(modul, id, nama, jenis, nominal) {
   document.getElementById('hapus_pot_nominal').textContent = nominal;
   openModal('modalHapusPotongan');
 }
+
+// =========================================================================
+// EXCEL-STYLE SORT & AUTOFILTER UNTUK TABEL RIWAYAT POTONGAN
+// (Kolom: No., Tanggal, Jenis, Nama)
+// =========================================================================
+(function() {
+  const table = document.getElementById('tablePotongan');
+  const popover = document.getElementById('excelFilterPopover');
+  if (!table || !popover) return;
+
+  const tbody = table.querySelector('tbody');
+  const allRows = Array.from(tbody.querySelectorAll('tr.potongan-data-row'));
+  const totalRowsCount = allRows.length;
+  const emptyRow = document.getElementById('potonganFilterEmptyRow');
+  const quickSearchInput = document.getElementById('potonganQuickSearch');
+  const btnResetTable = document.getElementById('btnResetExcelTable');
+  const elVisibleCount = document.getElementById('potonganVisibleCount');
+  const elTotalSuffix = document.getElementById('potonganTotalCountSuffix');
+  const freezeContainer = document.getElementById('potonganFreezeContainer');
+
+  const btnSortAsc = document.getElementById('btnExcelSortAsc');
+  const btnSortDesc = document.getElementById('btnExcelSortDesc');
+  const badgeSortAsc = document.getElementById('badgeExcelSortAsc');
+  const badgeSortDesc = document.getElementById('badgeExcelSortDesc');
+  const lblSortAsc = document.getElementById('lblExcelSortAsc');
+  const lblSortDesc = document.getElementById('lblExcelSortDesc');
+  const btnClearCol = document.getElementById('btnExcelClearCol');
+  const lblClearCol = document.getElementById('lblExcelClearCol');
+  const searchInput = document.getElementById('excelFilterSearchInput');
+  const chkSelectAll = document.getElementById('excelChkSelectAll');
+  const lblSelectAll = document.getElementById('excelChkSelectAllLabel');
+  const checkboxList = document.getElementById('excelFilterCheckboxList');
+  const noMatchNotice = document.getElementById('excelFilterNoMatch');
+  const btnApply = document.getElementById('btnExcelApply');
+  const btnCancel = document.getElementById('btnExcelCancel');
+
+  const colMeta = {
+    no: {
+      label: 'No.',
+      type: 'number',
+      ascBadge: '1↓9',
+      descBadge: '9↓1',
+      ascLabel: 'Urutkan Terkecil ke Terbesar',
+      descLabel: 'Urutkan Terbesar ke Terkecil'
+    },
+    tanggal: {
+      label: 'Tanggal',
+      type: 'date',
+      ascBadge: 'A↓Z',
+      descBadge: 'Z↓A',
+      ascLabel: 'Urutkan Terlama ke Terbaru',
+      descLabel: 'Urutkan Terbaru ke Terlama'
+    },
+    jenis: {
+      label: 'Jenis',
+      type: 'text',
+      ascBadge: 'A↓Z',
+      descBadge: 'Z↓A',
+      ascLabel: 'Urutkan A ke Z',
+      descLabel: 'Urutkan Z ke A'
+    },
+    nama: {
+      label: 'Nama',
+      type: 'text',
+      ascBadge: 'A↓Z',
+      descBadge: 'Z↓A',
+      ascLabel: 'Urutkan A ke Z',
+      descLabel: 'Urutkan Z ke A'
+    }
+  };
+
+  // State aktif: activeFilters[col] = Set of allowed string values (null = tidak difilter)
+  const state = {
+    activeFilters: { no: null, tanggal: null, jenis: null, nama: null },
+    sortCol: null,
+    sortDir: 'asc',
+    quickSearch: ''
+  };
+
+  // State sementara saat popover terbuka
+  let openCol = null;
+  let openTh = null;
+  let candidateItems = []; // [{ val, sortVal, count }]
+  let tempChecked = new Set();
+  let initialCheckedSnapshot = new Set();
+  let hadSearchTyping = false;
+
+  const ICON_CARET = '<svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>';
+  const ICON_SORT_ASC = '<svg class="excel-th-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 13V3m0 0L4.5 6.5M8 3l3.5 3.5"/></svg>';
+  const ICON_SORT_DESC = '<svg class="excel-th-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 3v10m0 0l-3.5-3.5M8 13l3.5-3.5"/></svg>';
+  const ICON_FUNNEL = '<svg class="excel-th-icon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 2.5A.5.5 0 012 2h12a.5.5 0 01.39.812L9.5 8.925V13.5a.5.5 0 01-.724.447l-2-1A.5.5 0 016.5 12.5V8.925L1.61 2.812A.5.5 0 011.5 2.5z"/></svg>';
+
+  function getRowVal(row, col) {
+    return row.getAttribute('data-' + col) || '';
+  }
+
+  function rowPassesFilters(row, ignoreCol) {
+    if (state.quickSearch !== '') {
+      const txt = (row._cachedSearchText || (row._cachedSearchText = row.textContent.toLowerCase()));
+      if (!txt.includes(state.quickSearch)) return false;
+    }
+    for (const col of ['no', 'tanggal', 'jenis', 'nama']) {
+      if (col === ignoreCol) continue;
+      const allowed = state.activeFilters[col];
+      if (allowed !== null && !allowed.has(getRowVal(row, col))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function compareRows(a, b, col, dir) {
+    const mult = (dir === 'desc') ? -1 : 1;
+    const noA = parseInt(a.getAttribute('data-no'), 10) || 0;
+    const noB = parseInt(b.getAttribute('data-no'), 10) || 0;
+
+    if (!col || col === 'no') {
+      return (noA - noB) * mult;
+    }
+    if (col === 'tanggal') {
+      const dA = a.getAttribute('data-tanggal-ymd') || '';
+      const dB = b.getAttribute('data-tanggal-ymd') || '';
+      if (dA !== dB) return dA.localeCompare(dB) * mult;
+      return (noA - noB) * mult;
+    }
+    const vA = getRowVal(a, col);
+    const vB = getRowVal(b, col);
+    const cmp = vA.localeCompare(vB, 'id', { numeric: true, sensitivity: 'base' });
+    if (cmp !== 0) return cmp * mult;
+    return noA - noB;
+  }
+
+  function updateHeaderIndicators() {
+    let anyActive = (state.sortCol !== null) || (state.quickSearch !== '');
+    table.querySelectorAll('th.th-excel-filter').forEach(th => {
+      const col = th.getAttribute('data-excel-col');
+      const isFiltered = state.activeFilters[col] !== null;
+      const isSorted = state.sortCol === col;
+      if (isFiltered) anyActive = true;
+
+      th.classList.toggle('is-filtered', isFiltered);
+      th.classList.toggle('is-sorted', isSorted);
+
+      const btn = th.querySelector('.excel-th-btn');
+      if (btn) {
+        if (isFiltered) {
+          btn.innerHTML = ICON_FUNNEL;
+        } else if (isSorted) {
+          btn.innerHTML = (state.sortDir === 'desc') ? ICON_SORT_DESC : ICON_SORT_ASC;
+        } else {
+          btn.innerHTML = ICON_CARET;
+        }
+      }
+    });
+
+    if (btnResetTable) {
+      btnResetTable.style.display = anyActive ? 'inline-flex' : 'none';
+    }
+  }
+
+  function applyTableState(shouldReorderDom) {
+    if (totalRowsCount === 0) return;
+
+    if (shouldReorderDom) {
+      const sortCol = state.sortCol || 'no';
+      const sortDir = state.sortCol ? state.sortDir : 'asc';
+      allRows.sort((a, b) => compareRows(a, b, sortCol, sortDir));
+      const frag = document.createDocumentFragment();
+      allRows.forEach(r => frag.appendChild(r));
+      if (emptyRow) frag.appendChild(emptyRow);
+      tbody.appendChild(frag);
+    }
+
+    let visibleCount = 0;
+    allRows.forEach(row => {
+      const pass = rowPassesFilters(row, null);
+      row.style.display = pass ? '' : 'none';
+      if (pass) visibleCount++;
+    });
+
+    if (emptyRow) {
+      emptyRow.style.display = (visibleCount === 0) ? '' : 'none';
+    }
+    if (elVisibleCount) {
+      elVisibleCount.textContent = visibleCount;
+    }
+    if (elTotalSuffix) {
+      elTotalSuffix.textContent = (visibleCount !== totalRowsCount) ? (' dari ' + totalRowsCount) : '';
+    }
+
+    updateHeaderIndicators();
+  }
+
+  function positionPopover(th) {
+    const rect = th.getBoundingClientRect();
+    const popWidth = 275;
+    let left = rect.left;
+    if (left + popWidth > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - popWidth - 12);
+    }
+    let top = rect.bottom + 4;
+    const popHeight = popover.offsetHeight || 370;
+    if (top + popHeight > window.innerHeight - 12 && rect.top > popHeight + 12) {
+      top = rect.top - popHeight - 4;
+    }
+    popover.style.left = left + 'px';
+    popover.style.top = top + 'px';
+  }
+
+  function closePopover() {
+    popover.classList.remove('open');
+    openCol = null;
+    openTh = null;
+  }
+
+  function updateSelectAllAndOkState() {
+    const keyword = searchInput.value.trim().toLowerCase();
+    const visibleItems = keyword === ''
+      ? candidateItems
+      : candidateItems.filter(it => it.val.toLowerCase().includes(keyword));
+
+    let checkedVisible = 0;
+    visibleItems.forEach(it => {
+      if (tempChecked.has(it.val)) checkedVisible++;
+    });
+
+    lblSelectAll.textContent = keyword === '' ? '(Pilih Semua)' : '(Pilih Semua Hasil Pencarian)';
+    if (visibleItems.length === 0) {
+      chkSelectAll.checked = false;
+      chkSelectAll.indeterminate = false;
+    } else if (checkedVisible === visibleItems.length) {
+      chkSelectAll.checked = true;
+      chkSelectAll.indeterminate = false;
+    } else if (checkedVisible === 0) {
+      chkSelectAll.checked = false;
+      chkSelectAll.indeterminate = false;
+    } else {
+      chkSelectAll.checked = false;
+      chkSelectAll.indeterminate = true;
+    }
+
+    btnApply.disabled = (tempChecked.size === 0);
+  }
+
+  function renderCheckboxList() {
+    const keyword = searchInput.value.trim().toLowerCase();
+    const visibleItems = keyword === ''
+      ? candidateItems
+      : candidateItems.filter(it => it.val.toLowerCase().includes(keyword));
+
+    checkboxList.innerHTML = '';
+    if (visibleItems.length === 0) {
+      noMatchNotice.style.display = 'block';
+    } else {
+      noMatchNotice.style.display = 'none';
+      const frag = document.createDocumentFragment();
+      visibleItems.forEach(it => {
+        const lbl = document.createElement('label');
+        lbl.className = 'excel-chk-row';
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = tempChecked.has(it.val);
+        chk.addEventListener('change', function() {
+          if (this.checked) {
+            tempChecked.add(it.val);
+          } else {
+            tempChecked.delete(it.val);
+          }
+          updateSelectAllAndOkState();
+        });
+
+        const spanTxt = document.createElement('span');
+        spanTxt.className = 'excel-chk-label';
+        spanTxt.textContent = it.val === '' ? '(Kosong)' : it.val;
+        spanTxt.title = spanTxt.textContent;
+
+        const spanCnt = document.createElement('span');
+        spanCnt.className = 'excel-chk-count';
+        spanCnt.textContent = '(' + it.count + ')';
+
+        lbl.appendChild(chk);
+        lbl.appendChild(spanTxt);
+        lbl.appendChild(spanCnt);
+        frag.appendChild(lbl);
+      });
+      checkboxList.appendChild(frag);
+    }
+
+    updateSelectAllAndOkState();
+  }
+
+  function openPopoverForHeader(th) {
+    if (totalRowsCount === 0) return;
+    const col = th.getAttribute('data-excel-col');
+    if (openCol === col && popover.classList.contains('open')) {
+      closePopover();
+      return;
+    }
+
+    openCol = col;
+    openTh = th;
+    const meta = colMeta[col];
+
+    // Update label & status sort
+    badgeSortAsc.textContent = meta.ascBadge;
+    badgeSortDesc.textContent = meta.descBadge;
+    lblSortAsc.textContent = meta.ascLabel;
+    lblSortDesc.textContent = meta.descLabel;
+    btnSortAsc.classList.toggle('active', state.sortCol === col && state.sortDir === 'asc');
+    btnSortDesc.classList.toggle('active', state.sortCol === col && state.sortDir === 'desc');
+
+    // Update tombol hapus filter kolom
+    const currentFilter = state.activeFilters[col];
+    lblClearCol.textContent = 'Hapus Filter dari "' + meta.label + '"';
+    btnClearCol.disabled = (currentFilter === null);
+
+    // Kumpulkan nilai unik berdasarkan baris yang lolos filter kolom LAIN (persis seperti AutoFilter Excel)
+    const mapCounts = new Map();
+    const mapSortVal = new Map();
+    allRows.forEach(row => {
+      if (!rowPassesFilters(row, col)) return;
+      const v = getRowVal(row, col);
+      mapCounts.set(v, (mapCounts.get(v) || 0) + 1);
+      if (!mapSortVal.has(v)) {
+        if (col === 'no') {
+          mapSortVal.set(v, parseInt(v, 10) || 0);
+        } else if (col === 'tanggal') {
+          mapSortVal.set(v, row.getAttribute('data-tanggal-ymd') || v);
+        } else {
+          mapSortVal.set(v, v);
+        }
+      }
+    });
+
+    // Pastikan nilai yang sedang tercentang sebelumnya tetap muncul walaupun count=0
+    if (currentFilter !== null) {
+      currentFilter.forEach(v => {
+        if (!mapCounts.has(v)) {
+          mapCounts.set(v, 0);
+          mapSortVal.set(v, col === 'no' ? (parseInt(v, 10) || 0) : v);
+        }
+      });
+    }
+
+    candidateItems = Array.from(mapCounts.entries()).map(([val, count]) => ({
+      val,
+      count,
+      sortVal: mapSortVal.get(val)
+    }));
+
+    candidateItems.sort((a, b) => {
+      if (col === 'no') return a.sortVal - b.sortVal;
+      if (col === 'tanggal') return String(a.sortVal).localeCompare(String(b.sortVal));
+      return a.val.localeCompare(b.val, 'id', { numeric: true, sensitivity: 'base' });
+    });
+
+    if (currentFilter === null) {
+      tempChecked = new Set(candidateItems.map(it => it.val));
+    } else {
+      tempChecked = new Set();
+      candidateItems.forEach(it => {
+        if (currentFilter.has(it.val)) tempChecked.add(it.val);
+      });
+    }
+    initialCheckedSnapshot = new Set(tempChecked);
+    hadSearchTyping = false;
+
+    searchInput.value = '';
+    searchInput.placeholder = 'Cari ' + meta.label + '...';
+    renderCheckboxList();
+
+    popover.classList.add('open');
+    positionPopover(th);
+    setTimeout(() => searchInput.focus(), 30);
+  }
+
+  // Event klik header kolom Excel
+  table.querySelectorAll('th.th-excel-filter').forEach(th => {
+    th.addEventListener('click', function(e) {
+      e.stopPropagation();
+      openPopoverForHeader(this);
+    });
+  });
+
+  // Sort Ascending / Descending
+  btnSortAsc.addEventListener('click', function() {
+    if (!openCol) return;
+    state.sortCol = openCol;
+    state.sortDir = 'asc';
+    applyTableState(true);
+    closePopover();
+  });
+
+  btnSortDesc.addEventListener('click', function() {
+    if (!openCol) return;
+    state.sortCol = openCol;
+    state.sortDir = 'desc';
+    applyTableState(true);
+    closePopover();
+  });
+
+  // Hapus Filter pada kolom ini
+  btnClearCol.addEventListener('click', function() {
+    if (!openCol) return;
+    state.activeFilters[openCol] = null;
+    applyTableState(false);
+    closePopover();
+  });
+
+  // Pencarian cepat di dalam Popover Filter (gaya Excel: mengetik langsung mencentang hasil yang cocok)
+  searchInput.addEventListener('input', function() {
+    const kw = this.value.trim().toLowerCase();
+    if (kw !== '') {
+      hadSearchTyping = true;
+      tempChecked = new Set(
+        candidateItems.filter(it => it.val.toLowerCase().includes(kw)).map(it => it.val)
+      );
+    } else if (hadSearchTyping) {
+      tempChecked = new Set(initialCheckedSnapshot);
+      hadSearchTyping = false;
+    }
+    renderCheckboxList();
+  });
+
+  searchInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!btnApply.disabled) btnApply.click();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closePopover();
+    }
+  });
+
+  // Master checkbox (Pilih Semua / Pilih Semua Hasil Pencarian)
+  chkSelectAll.addEventListener('change', function() {
+    const kw = searchInput.value.trim().toLowerCase();
+    const targetItems = kw === ''
+      ? candidateItems
+      : candidateItems.filter(it => it.val.toLowerCase().includes(kw));
+
+    if (this.checked) {
+      targetItems.forEach(it => tempChecked.add(it.val));
+    } else {
+      targetItems.forEach(it => tempChecked.delete(it.val));
+    }
+    renderCheckboxList();
+  });
+
+  // Tombol OK (Terapkan Filter)
+  btnApply.addEventListener('click', function() {
+    if (!openCol || tempChecked.size === 0) return;
+    if (tempChecked.size === candidateItems.length && searchInput.value.trim() === '') {
+      state.activeFilters[openCol] = null;
+    } else {
+      state.activeFilters[openCol] = new Set(tempChecked);
+    }
+    applyTableState(false);
+    closePopover();
+  });
+
+  // Tombol Batal
+  btnCancel.addEventListener('click', function() {
+    closePopover();
+  });
+
+  // Klik di luar popover untuk menutup
+  document.addEventListener('click', function(e) {
+    if (!popover.classList.contains('open')) return;
+    if (!popover.contains(e.target) && (!openTh || !openTh.contains(e.target))) {
+      closePopover();
+    }
+  });
+
+  // Reposisi / tutup saat scroll tabel atau resize layar
+  if (freezeContainer) {
+    freezeContainer.addEventListener('scroll', function() {
+      if (popover.classList.contains('open') && openTh) {
+        positionPopover(openTh);
+      }
+    });
+  }
+  window.addEventListener('resize', function() {
+    if (popover.classList.contains('open') && openTh) {
+      positionPopover(openTh);
+    }
+  });
+
+  // Integrasi dengan kotak pencarian cepat di header tabel
+  if (quickSearchInput) {
+    quickSearchInput.addEventListener('input', function() {
+      state.quickSearch = this.value.trim().toLowerCase();
+      applyTableState(false);
+    });
+  }
+
+  // Fungsi global untuk reset seluruh sort & filter tabel sekaligus
+  window.resetAllPotonganExcelFilters = function() {
+    state.activeFilters = { no: null, tanggal: null, jenis: null, nama: null };
+    state.sortCol = null;
+    state.sortDir = 'asc';
+    state.quickSearch = '';
+    if (quickSearchInput) quickSearchInput.value = '';
+    closePopover();
+    applyTableState(true);
+  };
+})();
 </script>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

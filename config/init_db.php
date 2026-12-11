@@ -25,6 +25,9 @@ function initialize_database($pdo) {
             // Pastikan tabel simpanan pendidikan tersedia
             ensure_simpanan_pendidikan_tables($pdo);
 
+            // Pastikan kolom urutan_input tersedia dan terisi pada tabel transaksi SP
+            ensure_urutan_input_columns($pdo);
+
             // Pastikan tabel buku kas (Kas Umum, Kas Bank, Kas Toko) tersedia
             ensure_buku_kas_table($pdo);
 
@@ -72,6 +75,7 @@ function initialize_database($pdo) {
                 tanggal DATE NOT NULL,
                 keterangan VARCHAR(255),
                 petugas VARCHAR(100),
+                urutan_input BIGINT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (anggota_id) REFERENCES anggota(id) ON DELETE CASCADE
             );
@@ -107,6 +111,7 @@ function initialize_database($pdo) {
                 tanggal_bayar DATE NOT NULL,
                 petugas VARCHAR(100),
                 keterangan VARCHAR(255),
+                urutan_input BIGINT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (pinjaman_id) REFERENCES pinjaman(id) ON DELETE CASCADE
             );
@@ -158,6 +163,7 @@ function initialize_database($pdo) {
                 `tanggal` DATE NOT NULL,
                 `keterangan` VARCHAR(255) NULL,
                 `petugas` VARCHAR(100) NULL,
+                `urutan_input` BIGINT NULL,
                 `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (`anggota_id`) REFERENCES `anggota`(`id`) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -193,6 +199,7 @@ function initialize_database($pdo) {
                 `tanggal_bayar` DATE NOT NULL,
                 `petugas` VARCHAR(100) NULL,
                 `keterangan` VARCHAR(255) NULL,
+                `urutan_input` BIGINT NULL,
                 `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (`pinjaman_id`) REFERENCES `pinjaman`(`id`) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -214,6 +221,7 @@ function initialize_database($pdo) {
     seed_initial_data($pdo);
     ensure_pengaturan_table($pdo);
     ensure_simpanan_pendidikan_tables($pdo);
+    ensure_urutan_input_columns($pdo);
     ensure_buku_kas_table($pdo);
 }
 
@@ -415,6 +423,7 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                     keterangan VARCHAR(50) DEFAULT 'Langsung',
                     petugas VARCHAR(100),
                     catatan VARCHAR(255),
+                    urutan_input BIGINT NULL,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (simpanan_pendidikan_id) REFERENCES simpanan_pendidikan(id) ON DELETE CASCADE
                 );
@@ -445,6 +454,7 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                     `keterangan` VARCHAR(50) DEFAULT 'Langsung',
                     `petugas` VARCHAR(100) NULL,
                     `catatan` VARCHAR(255) NULL,
+                    `urutan_input` BIGINT NULL,
                     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (`simpanan_pendidikan_id`) REFERENCES `simpanan_pendidikan`(`id`) ON DELETE CASCADE
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -497,4 +507,130 @@ function ensure_buku_kas_table($pdo) {
             ");
         }
     } catch (Exception $e) {}
+}
+
+/**
+ * Memastikan kolom urutan_input tersedia pada simpanan, simpanan_pendidikan_setoran, dan angsuran
+ * serta melakukan backfill urutan kronologis bagi data lama yang masih NULL.
+ */
+function ensure_urutan_input_columns($pdo) {
+    try {
+        $pdo->query("SELECT urutan_input FROM simpanan LIMIT 1");
+        $pdo->query("SELECT urutan_input FROM simpanan_pendidikan_setoran LIMIT 1");
+        $pdo->query("SELECT urutan_input FROM angsuran LIMIT 1");
+    } catch (Exception $e) {
+        try { $pdo->exec("ALTER TABLE simpanan ADD COLUMN urutan_input BIGINT NULL"); } catch (Exception $e2) {}
+        try { $pdo->exec("ALTER TABLE simpanan_pendidikan_setoran ADD COLUMN urutan_input BIGINT NULL"); } catch (Exception $e2) {}
+        try { $pdo->exec("ALTER TABLE angsuran ADD COLUMN urutan_input BIGINT NULL"); } catch (Exception $e2) {}
+    }
+
+    try {
+        $hasNull = false;
+        if ($pdo->query("SELECT 1 FROM simpanan WHERE urutan_input IS NULL LIMIT 1")->fetchColumn()) {
+            $hasNull = true;
+        } elseif ($pdo->query("SELECT 1 FROM simpanan_pendidikan_setoran WHERE urutan_input IS NULL LIMIT 1")->fetchColumn()) {
+            $hasNull = true;
+        } elseif ($pdo->query("SELECT 1 FROM angsuran WHERE urutan_input IS NULL LIMIT 1")->fetchColumn()) {
+            $hasNull = true;
+        }
+
+        if (!$hasNull) {
+            return;
+        }
+
+        $m1 = (int)$pdo->query("SELECT COALESCE(MAX(urutan_input), 0) FROM simpanan")->fetchColumn();
+        $m2 = (int)$pdo->query("SELECT COALESCE(MAX(urutan_input), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
+        $m3 = (int)$pdo->query("SELECT COALESCE(MAX(urutan_input), 0) FROM angsuran")->fetchColumn();
+        $seq = max($m1, $m2, $m3);
+
+        $pending = [];
+        $personFirstOrder = [];
+        $personCounter = 0;
+
+        $rows1 = $pdo->query("SELECT id, anggota_id, tanggal, COALESCE(keterangan, '') AS ket, COALESCE(created_at, '') AS created_at FROM simpanan WHERE urutan_input IS NULL ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows1 as $r) {
+            $batchKey = $r['created_at'] . '|' . $r['tanggal'] . '|' . $r['ket'] . '|' . $r['anggota_id'];
+            if (!isset($personFirstOrder[$batchKey])) {
+                $personFirstOrder[$batchKey] = ++$personCounter;
+            }
+            $pending[] = [
+                'table'      => 'simpanan',
+                'id'         => (int)$r['id'],
+                'created_at' => $r['created_at'] !== '' ? $r['created_at'] : ($r['tanggal'] . ' 00:00:00'),
+                'tanggal'    => $r['tanggal'],
+                'person_seq' => $personFirstOrder[$batchKey],
+                'tbl_order'  => 1
+            ];
+        }
+
+        $rows2 = $pdo->query("SELECT sps.id, COALESCE(sp.anggota_id, 0) AS anggota_id, sps.tanggal_bayar AS tanggal, COALESCE(sps.keterangan, '') AS ket, COALESCE(sps.created_at, '') AS created_at FROM simpanan_pendidikan_setoran sps LEFT JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id WHERE sps.urutan_input IS NULL ORDER BY sps.id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows2 as $r) {
+            $batchKey = $r['created_at'] . '|' . $r['tanggal'] . '|' . $r['ket'] . '|' . $r['anggota_id'];
+            if (!isset($personFirstOrder[$batchKey])) {
+                $personFirstOrder[$batchKey] = ++$personCounter;
+            }
+            $pending[] = [
+                'table'      => 'simpanan_pendidikan_setoran',
+                'id'         => (int)$r['id'],
+                'created_at' => $r['created_at'] !== '' ? $r['created_at'] : ($r['tanggal'] . ' 00:00:00'),
+                'tanggal'    => $r['tanggal'],
+                'person_seq' => $personFirstOrder[$batchKey],
+                'tbl_order'  => 2
+            ];
+        }
+
+        $rows3 = $pdo->query("SELECT ag.id, COALESCE(p.anggota_id, 0) AS anggota_id, ag.tanggal_bayar AS tanggal, COALESCE(ag.keterangan, '') AS ket, COALESCE(ag.created_at, '') AS created_at FROM angsuran ag LEFT JOIN pinjaman p ON ag.pinjaman_id = p.id WHERE ag.urutan_input IS NULL ORDER BY ag.id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows3 as $r) {
+            $batchKey = $r['created_at'] . '|' . $r['tanggal'] . '|' . $r['ket'] . '|' . $r['anggota_id'];
+            if (!isset($personFirstOrder[$batchKey])) {
+                $personFirstOrder[$batchKey] = ++$personCounter;
+            }
+            $pending[] = [
+                'table'      => 'angsuran',
+                'id'         => (int)$r['id'],
+                'created_at' => $r['created_at'] !== '' ? $r['created_at'] : ($r['tanggal'] . ' 00:00:00'),
+                'tanggal'    => $r['tanggal'],
+                'person_seq' => $personFirstOrder[$batchKey],
+                'tbl_order'  => 3
+            ];
+        }
+
+        usort($pending, function($a, $b) {
+            $cmpCreated = strcmp($a['created_at'], $b['created_at']);
+            if ($cmpCreated !== 0) return $cmpCreated;
+            $cmpTgl = strcmp($a['tanggal'], $b['tanggal']);
+            if ($cmpTgl !== 0) return $cmpTgl;
+            if ($a['person_seq'] !== $b['person_seq']) return $a['person_seq'] <=> $b['person_seq'];
+            if ($a['tbl_order'] !== $b['tbl_order']) return $a['tbl_order'] <=> $b['tbl_order'];
+            return $a['id'] <=> $b['id'];
+        });
+
+        $ownTx = !$pdo->inTransaction();
+        if ($ownTx) {
+            $pdo->beginTransaction();
+        }
+
+        $upSimp = $pdo->prepare("UPDATE simpanan SET urutan_input = ? WHERE id = ?");
+        $upPend = $pdo->prepare("UPDATE simpanan_pendidikan_setoran SET urutan_input = ? WHERE id = ?");
+        $upAngs = $pdo->prepare("UPDATE angsuran SET urutan_input = ? WHERE id = ?");
+
+        foreach ($pending as $item) {
+            $seq++;
+            if ($item['table'] === 'simpanan') {
+                $upSimp->execute([$seq, $item['id']]);
+            } elseif ($item['table'] === 'simpanan_pendidikan_setoran') {
+                $upPend->execute([$seq, $item['id']]);
+            } else {
+                $upAngs->execute([$seq, $item['id']]);
+            }
+        }
+
+        if ($ownTx) {
+            $pdo->commit();
+        }
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            try { $pdo->rollBack(); } catch (Exception $e2) {}
+        }
+    }
 }
