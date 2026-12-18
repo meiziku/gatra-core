@@ -159,8 +159,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
 $semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
 
+// Filter & Sort Portofolio Pinjaman
+$filterStatus = $_GET['status'] ?? 'semua';
+if (!in_array($filterStatus, ['semua', 'berjalan', 'lunas'])) {
+    $filterStatus = 'semua';
+}
+$sortBy = $_GET['sort'] ?? 'id';
+if (!in_array($sortBy, ['id', 'no_pinjaman', 'tanggal', 'nama'])) {
+    $sortBy = 'id';
+}
+$sortDir = strtolower($_GET['dir'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
+$dirSql = strtoupper($sortDir);
+
+$orderMapPinj = [
+    'no_pinjaman' => "p.no_pinjaman $dirSql, p.id DESC",
+    'tanggal'     => "COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) $dirSql, p.id DESC",
+    'nama'        => "a.nama $dirSql, p.id DESC",
+    'id'          => "p.id DESC",
+];
+$orderByPinjSql = $orderMapPinj[$sortBy];
+
 // Ambil list seluruh pinjaman beserta akumulasi angsuran terbayar
-$listPinjaman = $db->query("
+$allPinjaman = $db->query("
     SELECT p.*, a.nama as nama_anggota, a.no_anggota,
             COALESCE(SUM(ag.jumlah_bayar), 0) as total_dibayar,
             COALESCE(SUM(ag.angsuran_pokok), 0) as pokok_dibayar,
@@ -169,8 +189,59 @@ $listPinjaman = $db->query("
     JOIN anggota a ON p.anggota_id = a.id
     LEFT JOIN angsuran ag ON p.id = ag.pinjaman_id
     GROUP BY p.id
-    ORDER BY p.id DESC
+    ORDER BY $orderByPinjSql
 ")->fetchAll();
+
+// Terapkan filter status konsisten dengan status efektif (lunas jika sisaPokok <= 0 atau status === 'lunas')
+$listPinjaman = [];
+foreach ($allPinjaman as $pRow) {
+    $sisaP = max(0, (float)$pRow['jumlah_pinjaman'] - (float)$pRow['pokok_dibayar']);
+    $isLun = ($sisaP <= 0) || ($pRow['status'] === 'lunas');
+    if ($filterStatus === 'lunas' && !$isLun) continue;
+    if ($filterStatus === 'berjalan' && $isLun) continue;
+    $listPinjaman[] = $pRow;
+}
+
+// Handle Export Excel (CSV)
+if (isset($_GET['export']) && $_GET['export'] === 'csv') {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename=Data_Portofolio_Pinjaman_' . date('Ymd_His') . '.csv');
+    $out = fopen('php://output', 'w');
+    fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
+    fputcsv($out, ['No. Pinjaman', 'No. Anggota', 'Nama Anggota', 'Tgl Pencairan', 'Plafon Pinjaman (Rp)', 'Tenor (Bulan)', 'Bunga (%/bln)', 'Cicilan/Bulan (Rp)', 'Total Dibayar (Rp)', 'Sisa Pinjaman (Rp)', 'Status']);
+    foreach ($listPinjaman as $p) {
+        $sisaPokok = max(0, (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar']);
+        $isLunas = ($sisaPokok <= 0) || ($p['status'] === 'lunas');
+        fputcsv($out, [
+            $p['no_pinjaman'],
+            $p['no_anggota'],
+            $p['nama_anggota'],
+            date('d/m/Y', strtotime($p['tanggal_pencairan'] ?? $p['tanggal_pengajuan'])),
+            (float)$p['jumlah_pinjaman'],
+            (int)$p['lama_bulan'],
+            (float)$p['bunga_persen'],
+            (float)$p['total_angsuran_bulanan'],
+            (float)$p['total_dibayar'],
+            $sisaPokok,
+            $isLunas ? 'Lunas' : 'Berjalan'
+        ]);
+    }
+    fclose($out);
+    exit;
+}
+
+function pinj_sort_url($col, $currentSort, $currentDir, $currentStatus) {
+    $nextDir = ($currentSort === $col && $currentDir === 'asc') ? 'desc' : 'asc';
+    return 'pinjaman.php?' . http_build_query([
+        'status' => $currentStatus,
+        'sort' => $col,
+        'dir' => $nextDir,
+    ]);
+}
+function pinj_sort_icon($col, $currentSort, $currentDir) {
+    if ($currentSort !== $col) return '<span style="opacity:0.4; font-size:0.75rem;">&#8645;</span>';
+    return $currentDir === 'asc' ? '<span style="color:var(--primary); font-size:0.8rem;">&#9650;</span>' : '<span style="color:var(--primary); font-size:0.8rem;">&#9660;</span>';
+}
 
 // Ambil seluruh riwayat angsuran untuk modal detail rincian pembayaran
 $riwayatAngsuran = $db->query("
@@ -241,14 +312,43 @@ require_once __DIR__ . '/header.php';
 .loan-row-clickable:hover {
   background-color: #f1f5f9 !important;
 }
+.th-sort-link {
+  color: inherit;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.th-sort-link:hover {
+  color: var(--primary);
+}
 </style>
+
+<!-- Print-Only Header Resmi -->
+<div class="print-header">
+  <h2><?= htmlspecialchars($koperasi['nama_koperasi'] ?? 'Koperasi Simpan Pinjam Gatra Teknika') ?></h2>
+  <p>Data Portofolio Pinjaman Anggota &bull; Status: <?= $filterStatus === 'semua' ? 'Semua' : ucfirst($filterStatus) ?> &bull; Dicetak: <?= date('d/m/Y H:i') ?></p>
+</div>
 
 <!-- Action Bar -->
 <div class="card" style="margin-bottom: 24px;">
-  <div class="card-header">
+  <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
     <h3>Data Portofolio Pinjaman</h3>
-    <div class="card-header-actions">
-      <input type="text" class="form-control" style="width: 240px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nomor/nama..." data-table-search="tablePinjaman">
+    <div class="card-header-actions" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+      <select class="form-select" style="width: auto; min-width: 150px; padding: 7px 12px; font-size: 0.85rem;" onchange="window.location.href='pinjaman.php?status=' + encodeURIComponent(this.value) + '&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>'">
+        <option value="semua" <?= $filterStatus === 'semua' ? 'selected' : '' ?>>Semua Status</option>
+        <option value="berjalan" <?= $filterStatus === 'berjalan' ? 'selected' : '' ?>>Berjalan</option>
+        <option value="lunas" <?= $filterStatus === 'lunas' ? 'selected' : '' ?>>Lunas</option>
+      </select>
+      <input type="text" class="form-control" style="width: 210px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nomor/nama..." data-table-search="tablePinjaman">
+      <a href="pinjaman.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=csv" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+        Unduh Excel (CSV)
+      </a>
+      <button type="button" class="btn btn-secondary" onclick="window.print()" style="padding: 7px 12px; font-size: 0.85rem;">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+        Cetak / PDF
+      </button>
       <button type="button" class="btn btn-primary" onclick="openModal('modalTambahPinjaman'); updateLoanEstimasi();">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Pinjaman Baru
@@ -260,16 +360,16 @@ require_once __DIR__ . '/header.php';
     <table class="table" id="tablePinjaman">
       <thead>
         <tr>
-          <th>No. Pinjaman</th>
-          <th>Anggota</th>
-          <th>Tgl Pencairan</th>
+          <th><a class="th-sort-link" href="<?= pinj_sort_url('no_pinjaman', $sortBy, $sortDir, $filterStatus) ?>">No. Pinjaman <?= pinj_sort_icon('no_pinjaman', $sortBy, $sortDir) ?></a></th>
+          <th><a class="th-sort-link" href="<?= pinj_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Anggota <?= pinj_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
+          <th><a class="th-sort-link" href="<?= pinj_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tgl Pencairan <?= pinj_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
           <th style="text-align: right;">Plafon Pinjaman (Rp)</th>
           <th>Tenor / Bunga</th>
           <th style="text-align: right;">Cicilan/Bulan (Rp)</th>
           <th style="text-align: right;">Total Dibayar (Rp)</th>
           <th style="text-align: right;">Sisa Pinjaman (Rp)</th>
           <th>Status</th>
-          <th style="text-align: center;">Aksi</th>
+          <th class="no-print" style="text-align: center;">Aksi</th>
         </tr>
       </thead>
       <tbody>
@@ -320,7 +420,7 @@ require_once __DIR__ . '/header.php';
                   <span class="badge badge-warning">Berjalan</span>
                 <?php endif; ?>
               </td>
-              <td style="white-space: nowrap; text-align: center;">
+              <td class="no-print" style="white-space: nowrap; text-align: center;">
                 <div style="display: inline-flex; gap: 4px; align-items: center; justify-content: center;">
                   <?php if (!$isLunas): ?>
                     <a href="angsuran.php?pinjaman_id=<?= $p['id'] ?>" class="btn btn-secondary btn-sm" style="padding: 4px 8px; font-size: 0.78rem;" title="Catat Angsuran" onclick="event.stopPropagation();">

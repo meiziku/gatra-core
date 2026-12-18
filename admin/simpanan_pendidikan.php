@@ -9,6 +9,18 @@ $pageSubtitle = 'Pengelolaan kepesertaan dan setoran simpanan berjangka pendidik
 $activePage = 'simpanan_pendidikan';
 
 $matriks = get_matriks_simpanan_pendidikan();
+
+// Pastikan kolom status di MySQL mendukung 'lunas'
+if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+    try {
+        $colInfo = $db->query("SHOW COLUMNS FROM simpanan_pendidikan LIKE 'status'")->fetch(PDO::FETCH_ASSOC);
+        if ($colInfo && strpos($colInfo['Type'], "'lunas'") === false) {
+            $db->exec("ALTER TABLE simpanan_pendidikan MODIFY COLUMN status ENUM('aktif', 'lunas', 'selesai', 'batal') DEFAULT 'aktif'");
+        }
+    } catch (Exception $e) {
+        // Abaikan jika tidak memiliki izin ALTER
+    }
+}
 $kolomTenor = [
     ['tahun' => 6, 'bulan' => 72],
     ['tahun' => 5, 'bulan' => 60],
@@ -101,8 +113,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('simpanan_pendidikan.php');
         }
 
-        // Hitung setoran ke-berapa
-        $stmtCekSetor = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+        // Hitung setoran ke-berapa (hanya hitung setoran masuk positif)
+        $stmtCekSetor = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
         $stmtCekSetor->execute([$spId]);
         $setoranKe = $stmtCekSetor->fetchColumn() + 1;
 
@@ -120,10 +132,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $catatan
             ]);
 
-            // Cek apakah sudah lunas mencapai tenor
+            // Cek apakah sudah lunas mencapai tenor (Lunas = penuh, menunggu diambil)
             if ($setoranKe >= $sp['tenor_bulan']) {
-                $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
-                set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Program simpanan pendidikan untuk rekening {$sp['no_rekening']} telah mencapai target tenor (Selesai).");
+                $db->prepare("UPDATE simpanan_pendidikan SET status = 'lunas' WHERE id = ?")->execute([$spId]);
+                set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Rekening {$sp['no_rekening']} telah mencapai target tenor (Status: Lunas - siap diambil).");
             } else {
                 set_flash('success', "Setoran ke-{$setoranKe} sebesar " . rupiah($nominal) . " untuk rekening {$sp['no_rekening']} berhasil dicatat.");
             }
@@ -134,15 +146,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('simpanan_pendidikan.php');
     }
 
-    // 3. Ubah Status Rekening
-    if ($action === 'ubah_status') {
+    // 3. Pengembalian Simpanan Pendidikan (Masuk ke Laporan Kas SP & Neraca)
+    if ($action === 'pengembalian_simpanan') {
         $spId = (int)($_POST['id'] ?? 0);
-        $statusBaru = $_POST['status'] ?? 'aktif';
+        $nominalRaw = preg_replace('/[^0-9]/', '', $_POST['nominal'] ?? '0');
+        $nominal = (float)$nominalRaw;
+        $tglKembali = parse_dmy_to_ymd($_POST['tanggal_kembali'] ?? date('d/m/Y'));
+        $keterangan = trim($_POST['keterangan'] ?? 'Tunai');
+        $catatan = trim($_POST['catatan'] ?? '');
+        $petugas = current_user()['nama_lengkap'] ?? 'Admin';
 
-        if (in_array($statusBaru, ['aktif', 'selesai', 'batal'])) {
-            $stmtUp = $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?");
-            $stmtUp->execute([$statusBaru, $spId]);
-            set_flash('success', "Status simpanan pendidikan berhasil diperbarui menjadi: " . ucfirst($statusBaru));
+        if ($spId <= 0 || $nominal <= 0) {
+            set_flash('error', 'Masukkan nominal pengembalian simpanan yang valid.');
+            redirect('simpanan_pendidikan.php');
+        }
+
+        $stmtSp = $db->prepare("SELECT * FROM simpanan_pendidikan WHERE id = ?");
+        $stmtSp->execute([$spId]);
+        $sp = $stmtSp->fetch(PDO::FETCH_ASSOC);
+
+        if (!$sp) {
+            set_flash('error', 'Data rekening simpanan pendidikan tidak ditemukan.');
+            redirect('simpanan_pendidikan.php');
+        }
+
+        try {
+            $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
+            $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
+                (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) 
+                VALUES (?, 0, ?, ?, ?, ?, ?)");
+            $stmtIns->execute([
+                $spId,
+                -$nominal,
+                $tglKembali,
+                $keterangan,
+                $petugas,
+                $catatanFinal
+            ]);
+
+            $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
+            set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah($nominal) . " berhasil dicatat ke Laporan Kas SP & Neraca (Status: Selesai).");
+        } catch (Exception $e) {
+            set_flash('error', 'Gagal mencatat pengembalian simpanan: ' . $e->getMessage());
         }
         redirect('simpanan_pendidikan.php');
     }
@@ -162,11 +207,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtSp = $db->prepare("SELECT tenor_bulan, status FROM simpanan_pendidikan WHERE id = ?");
                 $stmtSp->execute([$oldSpId]);
                 $spRow = $stmtSp->fetch(PDO::FETCH_ASSOC);
-                $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
-                $stmtCnt->execute([$oldSpId]);
-                $cnt = (int)$stmtCnt->fetchColumn();
-                if ($spRow && $spRow['status'] === 'selesai' && $cnt < (int)$spRow['tenor_bulan']) {
-                    $db->prepare("UPDATE simpanan_pendidikan SET status = 'aktif' WHERE id = ?")->execute([$oldSpId]);
+                if ($spRow && $spRow['status'] !== 'batal') {
+                    $stmtNeg = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal < 0");
+                    $stmtNeg->execute([$oldSpId]);
+                    $hasReturn = (int)$stmtNeg->fetchColumn() > 0;
+                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
+                    $stmtCnt->execute([$oldSpId]);
+                    $cnt = (int)$stmtCnt->fetchColumn();
+                    $newSt = $hasReturn ? 'selesai' : (($cnt >= (int)$spRow['tenor_bulan']) ? 'lunas' : 'aktif');
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$newSt, $oldSpId]);
                 }
             }
             set_flash('success', 'Transaksi setoran simpanan pendidikan berhasil dihapus.');
@@ -183,7 +232,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $targetDana = (float)($_POST['target_dana'] ?? 0);
         $tenorBulan = (int)($_POST['tenor_bulan'] ?? 0);
         $tglMulai = parse_dmy_to_ymd($_POST['tanggal_mulai'] ?? date('d/m/Y'));
-        $status = in_array($_POST['status'] ?? '', ['aktif', 'selesai', 'batal']) ? $_POST['status'] : 'aktif';
+        $status = in_array($_POST['status'] ?? '', ['aktif', 'lunas', 'selesai', 'batal']) ? $_POST['status'] : 'aktif';
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         $setoranBulanan = get_setoran_simpanan_pendidikan($targetDana, $tenorBulan);
@@ -222,10 +271,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtSp->execute([$chkSpId]);
                 $spRow = $stmtSp->fetch(PDO::FETCH_ASSOC);
                 if ($spRow && $spRow['status'] !== 'batal') {
-                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                    $stmtNeg = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal < 0");
+                    $stmtNeg->execute([$chkSpId]);
+                    $hasReturn = (int)$stmtNeg->fetchColumn() > 0;
+                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
                     $stmtCnt->execute([$chkSpId]);
                     $cnt = (int)$stmtCnt->fetchColumn();
-                    $newSt = ($cnt >= (int)$spRow['tenor_bulan']) ? 'selesai' : 'aktif';
+                    $newSt = $hasReturn ? 'selesai' : (($cnt >= (int)$spRow['tenor_bulan']) ? 'lunas' : 'aktif');
                     $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$newSt, $chkSpId]);
                 }
             }
@@ -244,24 +296,116 @@ $semuaAnggotaSp = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggot
 
 // Ambil data statistik ringkasan
 $totalPesertaAktif = $db->query("SELECT COUNT(*) FROM simpanan_pendidikan WHERE status = 'aktif'")->fetchColumn();
-$totalTargetDana = $db->query("SELECT COALESCE(SUM(target_dana), 0) FROM simpanan_pendidikan WHERE status = 'aktif'")->fetchColumn();
-$totalSimpananTerkumpul = $db->query("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
+$totalTargetDana = $db->query("SELECT COALESCE(SUM(target_dana), 0) FROM simpanan_pendidikan WHERE status IN ('aktif', 'lunas')")->fetchColumn();
+$totalSimpananTerkumpul = $db->query("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
 
 $blnIni = date('Y-m');
-$stmtSetorBlnIni = $db->prepare("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar LIKE ?");
+$stmtSetorBlnIni = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar LIKE ?");
 $stmtSetorBlnIni->execute([$blnIni . '%']);
 $setoranBulanIni = $stmtSetorBlnIni->fetchColumn();
 
+// Filter & Sort Daftar Rekening Simpanan Pendidikan
+$filterStatus = $_GET['status'] ?? 'semua';
+if (!in_array($filterStatus, ['semua', 'aktif', 'lunas', 'selesai', 'batal'])) {
+    $filterStatus = 'semua';
+}
+$sortBy = $_GET['sort'] ?? 'id';
+if (!in_array($sortBy, ['id', 'no_rekening', 'tanggal', 'nama'])) {
+    $sortBy = 'id';
+}
+$sortDir = strtolower($_GET['dir'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
+$dirSql = strtoupper($sortDir);
+
+$orderMap = [
+    'no_rekening' => "sp.no_rekening $dirSql, sp.id DESC",
+    'tanggal'     => "sp.tanggal_mulai $dirSql, sp.id DESC",
+    'nama'        => "a.nama $dirSql, sp.id DESC",
+    'id'          => "sp.id DESC",
+];
+$orderBySql = $orderMap[$sortBy];
+
+$whereSql = '';
+$whereParams = [];
+if ($filterStatus !== 'semua') {
+    $whereSql = "WHERE sp.status = ?";
+    $whereParams[] = $filterStatus;
+}
+
 // Ambil daftar rekening simpanan pendidikan beserta agregat setorannya
 $sqlSp = "SELECT sp.*, a.nama as nama_anggota, a.no_anggota, a.no_telp,
-                 COUNT(sps.id) as total_setoran_kali,
-                 COALESCE(SUM(sps.nominal), 0) as total_setoran_nominal
+                 COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) as total_setoran_kali,
+                 COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN sps.nominal ELSE 0 END), 0) as total_setoran_nominal,
+                 COALESCE(SUM(CASE WHEN sps.nominal < 0 THEN ABS(sps.nominal) ELSE 0 END), 0) as total_pengembalian_nominal
           FROM simpanan_pendidikan sp
           JOIN anggota a ON sp.anggota_id = a.id
           LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
+          $whereSql
           GROUP BY sp.id
-          ORDER BY sp.id DESC";
-$listSp = $db->query($sqlSp)->fetchAll(PDO::FETCH_ASSOC);
+          ORDER BY $orderBySql";
+$stmtSpList = $db->prepare($sqlSp);
+$stmtSpList->execute($whereParams);
+$listSp = $stmtSpList->fetchAll(PDO::FETCH_ASSOC);
+
+// Export Excel (CSV) untuk Daftar Rekening Simpanan Pendidikan
+if (isset($_GET['export']) && $_GET['export'] === 'csv') {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename=Daftar_Simpanan_Pendidikan_' . date('Ymd_His') . '.csv');
+    $out = fopen('php://output', 'w');
+    fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
+    fputcsv($out, ['No. Rekening', 'Tgl Mulai', 'No. Anggota', 'Nama Anggota', 'Target Dana (Rp)', 'Tenor (Bulan)', 'Setoran/Bln (Rp)', 'Setoran Masuk (Kali)', 'Total Masuk (Rp)', 'Jatuh Tempo', 'Status']);
+    foreach ($listSp as $row) {
+        fputcsv($out, [
+            $row['no_rekening'],
+            tgl_dmy($row['tanggal_mulai']),
+            $row['no_anggota'],
+            $row['nama_anggota'],
+            (float)$row['target_dana'],
+            (int)$row['tenor_bulan'],
+            (float)$row['setoran_bulanan'],
+            (int)$row['total_setoran_kali'],
+            (float)$row['total_setoran_nominal'],
+            tgl_dmy($row['tanggal_jatuh_tempo']),
+            ucfirst($row['status'])
+        ]);
+    }
+    fclose($out);
+    exit;
+}
+
+// Ambil seluruh riwayat setoran & pengembalian per rekening untuk Kartu Simpanan
+$allSetoranRows = $db->query("SELECT * FROM simpanan_pendidikan_setoran ORDER BY tanggal_bayar DESC, id DESC")->fetchAll(PDO::FETCH_ASSOC);
+$setoranBySp = [];
+foreach ($allSetoranRows as $sr) {
+    $setoranBySp[$sr['simpanan_pendidikan_id']][] = [
+        'id' => (int)$sr['id'],
+        'setoran_ke' => (int)$sr['setoran_ke'],
+        'nominal' => (float)$sr['nominal'],
+        'tanggal_bayar' => tgl_dmy($sr['tanggal_bayar']),
+        'keterangan' => $sr['keterangan'] ?? '-',
+        'catatan' => $sr['catatan'] ?? '-',
+        'petugas' => $sr['petugas'] ?? '-',
+    ];
+}
+$spDetailsMap = [];
+foreach ($listSp as $spRowItem) {
+    $spRowItem['tanggal_mulai_dmy'] = tgl_dmy($spRowItem['tanggal_mulai']);
+    $spRowItem['tanggal_jatuh_tempo_dmy'] = tgl_dmy($spRowItem['tanggal_jatuh_tempo']);
+    $spRowItem['riwayat_setoran'] = $setoranBySp[$spRowItem['id']] ?? [];
+    $spDetailsMap[$spRowItem['id']] = $spRowItem;
+}
+
+function sp_sort_url($col, $currentSort, $currentDir, $currentStatus) {
+    $nextDir = ($currentSort === $col && $currentDir === 'asc') ? 'desc' : 'asc';
+    return 'simpanan_pendidikan.php?' . http_build_query([
+        'status' => $currentStatus,
+        'sort' => $col,
+        'dir' => $nextDir,
+    ]);
+}
+function sp_sort_icon($col, $currentSort, $currentDir) {
+    if ($currentSort !== $col) return '<span style="opacity:0.4; font-size:0.75rem;">&#8645;</span>';
+    return $currentDir === 'asc' ? '<span style="color:var(--primary); font-size:0.8rem;">&#9650;</span>' : '<span style="color:var(--primary); font-size:0.8rem;">&#9660;</span>';
+}
 
 // Ambil riwayat setoran masuk terbaru
 $sqlSetoran = "SELECT sps.*, sp.no_rekening, sp.target_dana, sp.tenor_bulan, sp.setoran_bulanan,
@@ -282,7 +426,7 @@ include 'header.php';
 ?>
 
 <!-- Header Actions -->
-<div class="row" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+<div class="row no-print" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
   <div>
     <h2 style="font-size: 1.4rem; font-weight: 800; color: var(--secondary); margin-bottom: 4px;">Simpanan Pendidikan</h2>
     <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0;">Khusus anggota terdaftar &bull; Setoran terencana dengan jaminan pencairan target dana</p>
@@ -326,8 +470,24 @@ include 'header.php';
     grid-template-columns: 1fr;
   }
 }
+.sp-row-clickable {
+  transition: background-color 0.15s ease;
+}
+.sp-row-clickable:hover {
+  background-color: #f1f5f9 !important;
+}
+.th-sort-link {
+  color: inherit;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.th-sort-link:hover {
+  color: var(--primary);
+}
 </style>
-<div class="stats-grid stats-grid-sp">
+<div class="stats-grid stats-grid-sp no-print">
   <div class="stat-card">
     <div>
       <div class="stat-title">Peserta Aktif</div>
@@ -373,17 +533,38 @@ include 'header.php';
   </div>
 </div>
 
+<!-- Print-Only Header Resmi -->
+<div class="print-header">
+  <h2><?= htmlspecialchars($koperasi['nama_koperasi'] ?? 'Koperasi Simpan Pinjam Gatra Teknika') ?></h2>
+  <p>Daftar Rekening Simpanan Pendidikan Anggota &bull; Status: <?= $filterStatus === 'semua' ? 'Semua' : ucfirst($filterStatus) ?> &bull; Dicetak: <?= date('d/m/Y H:i') ?></p>
+</div>
+
 <!-- Main Table Card: Daftar Anggota Terdaftar -->
 <div class="card" style="margin-bottom: 24px;">
-  <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
+  <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
     <div>
       <h3 style="margin: 0; font-weight: 800;">Daftar Rekening Simpanan Pendidikan</h3>
       <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-        Hanya untuk anggota terdaftar. Setiap rekening memiliki target dana dan setoran bulanan tetap.
+        Klik baris anggota untuk melihat Kartu Simpanan &amp; riwayat pembayarannya.
       </p>
     </div>
-    <div class="card-header-actions" style="display: flex; gap: 8px;">
-      <input type="text" class="form-control" style="width: 250px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no rekening, no anggota..." data-table-search="tableSimpananPendidikan">
+    <div class="card-header-actions" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+      <select class="form-select" style="width: auto; min-width: 170px; padding: 7px 12px; font-size: 0.85rem;" onchange="window.location.href='simpanan_pendidikan.php?status=' + encodeURIComponent(this.value) + '&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>'">
+        <option value="semua" <?= $filterStatus === 'semua' ? 'selected' : '' ?>>Semua Status</option>
+        <option value="aktif" <?= $filterStatus === 'aktif' ? 'selected' : '' ?>>Aktif (Masih Berjalan)</option>
+        <option value="lunas" <?= $filterStatus === 'lunas' ? 'selected' : '' ?>>Lunas (Belum Diambil)</option>
+        <option value="selesai" <?= $filterStatus === 'selesai' ? 'selected' : '' ?>>Selesai (Sudah Diambil)</option>
+        <option value="batal" <?= $filterStatus === 'batal' ? 'selected' : '' ?>>Batal</option>
+      </select>
+      <input type="text" class="form-control" style="width: 220px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no rekening..." data-table-search="tableSimpananPendidikan">
+      <a href="simpanan_pendidikan.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=csv" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+        Unduh Excel (CSV)
+      </a>
+      <button type="button" class="btn btn-secondary" onclick="window.print()" style="padding: 7px 12px; font-size: 0.85rem;">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+        Cetak / PDF
+      </button>
     </div>
   </div>
 
@@ -391,23 +572,24 @@ include 'header.php';
     <table class="table" id="tableSimpananPendidikan">
       <thead>
         <tr>
-          <th>No. Rekening</th>
-          <th>Anggota</th>
+          <th><a class="th-sort-link" href="<?= sp_sort_url('no_rekening', $sortBy, $sortDir, $filterStatus) ?>">No. Rekening <?= sp_sort_icon('no_rekening', $sortBy, $sortDir) ?></a></th>
+          <th><a class="th-sort-link" href="<?= sp_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tanggal <?= sp_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
+          <th><a class="th-sort-link" href="<?= sp_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Anggota <?= sp_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
           <th style="text-align: right;">Target Dana (Rp)</th>
           <th>Tenor</th>
           <th style="text-align: right;">Setoran / Bln (Rp)</th>
           <th style="min-width: 180px;">Progres Tabungan (Rp)</th>
           <th>Jatuh Tempo</th>
           <th>Status</th>
-          <th style="text-align: right; width: 140px;">Aksi</th>
+          <th class="no-print" style="text-align: right; width: 140px;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSp)): ?>
           <tr>
-            <td colspan="9" style="text-align:center; padding: 36px; color: var(--text-subtle);">
-              Belum ada anggota yang mendaftar simpanan pendidikan.<br>
-              <button type="button" class="btn btn-primary" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
+            <td colspan="10" style="text-align:center; padding: 36px; color: var(--text-subtle);">
+              Belum ada data rekening simpanan pendidikan untuk filter ini.<br>
+              <button type="button" class="btn btn-primary no-print" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
                 + Daftarkan Anggota Sekarang
               </button>
             </td>
@@ -416,15 +598,24 @@ include 'header.php';
           <?php foreach ($listSp as $item): 
             $progressPersen = $item['tenor_bulan'] > 0 ? min(100, round(($item['total_setoran_kali'] / $item['tenor_bulan']) * 100)) : 0;
             $statusBadgeClass = [
-                'aktif' => 'badge-success',
-                'selesai' => 'badge-info',
+                'aktif' => 'badge-info',
+                'lunas' => 'badge-warning',
+                'selesai' => 'badge-success',
                 'batal' => 'badge-danger'
             ][$item['status']] ?? 'badge-secondary';
+            $statusLabel = [
+                'aktif' => 'Aktif',
+                'lunas' => 'Lunas (Belum Diambil)',
+                'selesai' => 'Selesai (Diambil)',
+                'batal' => 'Batal'
+            ][$item['status']] ?? ucfirst($item['status']);
           ?>
-            <tr>
+            <tr class="sp-row-clickable" onclick="lihatDetailSp(<?= (int)$item['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat Kartu Simpanan & Riwayat Pembayaran">
               <td>
                 <strong style="color: var(--secondary);"><?= htmlspecialchars($item['no_rekening']) ?></strong>
-                <div style="font-size: 0.75rem; color: var(--text-muted);"><?= tgl_dmy($item['tanggal_mulai']) ?></div>
+              </td>
+              <td style="font-size: 0.85rem; white-space: nowrap;">
+                <?= tgl_dmy($item['tanggal_mulai']) ?>
               </td>
               <td>
                 <strong><?= htmlspecialchars($item['nama_anggota']) ?></strong>
@@ -454,30 +645,23 @@ include 'header.php';
                 <?= tgl_dmy($item['tanggal_jatuh_tempo']) ?>
               </td>
               <td>
-                <span class="badge <?= $statusBadgeClass ?>" style="text-transform: capitalize;">
-                  <?= htmlspecialchars($item['status']) ?>
+                <span class="badge <?= $statusBadgeClass ?>">
+                  <?= htmlspecialchars($statusLabel) ?>
                 </span>
               </td>
-              <td style="text-align: right;">
+              <td class="no-print" style="text-align: right;">
                 <div style="display: inline-flex; gap: 6px; align-items: center;">
                   <!-- Tombol 1: Input Bayar Setoran Bulanan (Icon Plus) -->
                   <?php if ($item['status'] === 'aktif'): ?>
                     <button type="button" class="btn btn-secondary btn-icon" style="color: #047857; background: #ecfdf5; border-color: #a7f3d0;" 
-                            onclick="bukaModalBayarLangsung(<?= $item['id'] ?>)" title="Bayar Setoran Bulanan">
+                            onclick="event.stopPropagation(); bukaModalBayarLangsung(<?= $item['id'] ?>)" title="Bayar Setoran Bulanan">
                       <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                     </button>
                   <?php endif; ?>
 
-                  <!-- Tombol 2: Lihat Kartu Riwayat Simpanan (Icon Mata) -->
-                  <button type="button" class="btn btn-secondary btn-icon" style="color: #1e40af; background: #eff6ff; border-color: #bfdbfe;" 
-                          data-sp='<?= htmlspecialchars(json_encode($item), ENT_QUOTES, 'UTF-8') ?>'
-                          onclick="lihatDetailSp(this)" title="Lihat Kartu Riwayat Simpanan">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                  </button>
-
                   <!-- Tombol Edit Rekening & Anggota -->
                   <button type="button" class="btn btn-secondary btn-icon" style="color: var(--primary); background: #ecfdf5; border-color: #a7f3d0;"
-                          onclick='openEditRekeningSp(<?= json_encode([
+                          onclick='event.stopPropagation(); openEditRekeningSp(<?= json_encode([
                             "id" => $item["id"],
                             "no_rekening" => $item["no_rekening"],
                             "anggota_id" => $item["anggota_id"],
@@ -494,12 +678,13 @@ include 'header.php';
                     <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
 
-                  <!-- Tombol 3: Ubah Status Rekening (Icon Gear) -->
-                  <button type="button" class="btn btn-secondary btn-icon" style="color: #475569; background: #f1f5f9; border-color: #cbd5e1;" 
-                          data-sp='<?= htmlspecialchars(json_encode($item), ENT_QUOTES, 'UTF-8') ?>'
-                          onclick="bukaModalUbahStatus(this)" title="Ubah Status">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-                  </button>
+                  <!-- Tombol 3: Pengembalian Simpanan -->
+                  <?php if ($item['status'] !== 'selesai' && $item['status'] !== 'batal'): ?>
+                    <button type="button" class="btn btn-secondary btn-icon" style="color: #b45309; background: #fef3c7; border-color: #fcd34d;" 
+                            onclick="event.stopPropagation(); bukaModalPengembalian(<?= (int)$item['id'] ?>)" title="Pengembalian Simpanan">
+                      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
+                    </button>
+                  <?php endif; ?>
                 </div>
               </td>
             </tr>
@@ -511,7 +696,7 @@ include 'header.php';
 </div>
 
 <!-- Riwayat Setoran Simpanan Pendidikan Masuk -->
-<div class="card">
+<div class="card no-print">
   <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
     <div>
       <h3 style="margin: 0; font-weight: 800;">Riwayat Setoran Simpanan Pendidikan</h3>
@@ -862,37 +1047,67 @@ include 'header.php';
 </div>
 
 <!-- ========================================================================= -->
-<!-- MODAL: UBAH STATUS SIMPANAN PENDIDIKAN                                     -->
+<!-- MODAL: PENGEMBALIAN SIMPANAN PENDIDIKAN                                    -->
 <!-- ========================================================================= -->
-<div class="modal-overlay" id="modalUbahStatusSp">
-  <div class="modal-card" style="max-width: 440px;">
+<div class="modal-overlay" id="modalPengembalianSp">
+  <div class="modal-card" style="max-width: 500px;">
     <div class="modal-header">
-      <h3 style="margin: 0;">Ubah Status Rekening</h3>
-      <button type="button" class="modal-close-btn" onclick="closeModal('modalUbahStatusSp')">&times;</button>
+      <div>
+        <h3 style="margin: 0;">Pengembalian Simpanan Pendidikan</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">Pencatatan pencairan / pengembalian dana ke anggota (masuk Laporan Kas SP &amp; Neraca)</p>
+      </div>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalPengembalianSp')">&times;</button>
     </div>
 
     <form action="simpanan_pendidikan.php" method="POST">
-      <input type="hidden" name="action" value="ubah_status">
-      <input type="hidden" name="id" id="ubahStatusId">
+      <input type="hidden" name="action" value="pengembalian_simpanan">
+      <input type="hidden" name="id" id="pengembalianSpId">
 
       <div class="modal-body">
-        <p style="font-size: 0.9rem; color: var(--text-main); margin-bottom: 12px;">
-          Ubah status kepesertaan simpanan pendidikan untuk rekening <strong id="ubahStatusNoRekening">-</strong>:
-        </p>
+        <div style="background: #fef3c7; border: 1px solid #fcd34d; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.86rem;">
+          <div style="font-weight: 700; color: #92400e;" id="pengembalianSpInfo">-</div>
+          <div style="color: #78350f; margin-top: 4px;">
+            Target Simpanan: <strong id="pengembalianSpTarget">Rp 0</strong> &bull;
+            Terkumpul: <strong id="pengembalianSpTerkumpul">Rp 0</strong>
+          </div>
+        </div>
 
-        <div class="form-group">
-          <label class="form-label">Pilih Status Baru:</label>
-          <select name="status" id="ubahStatusSelect" class="form-select" required>
-            <option value="aktif">Aktif (Sedang Berjalan)</option>
-            <option value="selesai">Selesai (Sudah Penuh / Lunas)</option>
-            <option value="batal">Batal / Nonaktif</option>
-          </select>
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Nominal Dikembalikan (Rp) *</label>
+            <input type="text" name="nominal" id="pengembalianSpNominal" class="form-control" oninput="formatRupiahInput(this)" required style="font-weight: 800; color: #b45309;">
+            <small class="form-text text-muted">Default sesuai target simpanan, dapat diubah manual.</small>
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Tanggal Pengembalian *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal_kembali" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Metode Pengembalian *</label>
+            <select name="keterangan" class="form-select" required>
+              <option value="Tunai">Tunai (Kasir)</option>
+              <option value="TF">TF (Transfer Bank)</option>
+            </select>
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Catatan (Opsional)</label>
+            <input type="text" name="catatan" class="form-control" placeholder="Contoh: Pengembalian simpanan lunas">
+          </div>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="closeModal('modalUbahStatusSp')">Batal</button>
-        <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalPengembalianSp')">Batal</button>
+        <button type="submit" class="btn btn-primary" style="background: #d97706; border-color: #d97706;">Konfirmasi Pengembalian</button>
       </div>
     </form>
   </div>
@@ -975,8 +1190,9 @@ include 'header.php';
           <div class="form-col form-group">
             <label class="form-label">Status Rekening *</label>
             <select name="status" id="edit_sp_status" class="form-select" required>
-              <option value="aktif">Aktif</option>
-              <option value="selesai">Selesai</option>
+              <option value="aktif">Aktif (Masih Berjalan)</option>
+              <option value="lunas">Lunas (Belum Diambil)</option>
+              <option value="selesai">Selesai (Sudah Diambil)</option>
               <option value="batal">Batal</option>
             </select>
           </div>
@@ -1317,18 +1533,22 @@ function onSelectRekeningSp(el) {
   inputNominal.value = formatRpJs(setoran);
 }
 
-// Buka modal ubah status
-function bukaModalUbahStatus(el) {
-  let sp;
-  if (typeof el === 'object' && el.dataset && el.dataset.sp) {
-    sp = JSON.parse(el.dataset.sp);
-  } else {
-    sp = el;
-  }
-  document.getElementById('ubahStatusId').value = sp.id;
-  document.getElementById('ubahStatusNoRekening').innerText = sp.no_rekening + ' (' + sp.nama_anggota + ')';
-  document.getElementById('ubahStatusSelect').value = sp.status;
-  openModal('modalUbahStatusSp');
+const spDetailsMap = <?= json_encode($spDetailsMap, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+
+function escHtmlSp(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Buka modal pengembalian simpanan
+function bukaModalPengembalian(spId) {
+  const sp = spDetailsMap[spId];
+  if (!sp) return;
+  document.getElementById('pengembalianSpId').value = sp.id;
+  document.getElementById('pengembalianSpInfo').innerText = sp.no_rekening + ' - ' + sp.nama_anggota + ' (' + sp.no_anggota + ')';
+  document.getElementById('pengembalianSpTarget').innerText = formatRpJs(sp.target_dana);
+  document.getElementById('pengembalianSpTerkumpul').innerText = formatRpJs(sp.total_setoran_nominal);
+  document.getElementById('pengembalianSpNominal').value = formatRpJs(sp.target_dana);
+  openModal('modalPengembalianSp');
 }
 
 // Konfirmasi hapus setoran
@@ -1340,13 +1560,14 @@ function konfirmasiHapusSetoran(id, noRekening, nominal) {
 }
 
 // Lihat Detail / Kartu Simpanan Pendidikan
-function lihatDetailSp(el) {
-  let sp;
-  if (typeof el === 'object' && el.dataset && el.dataset.sp) {
-    sp = JSON.parse(el.dataset.sp);
-  } else {
-    sp = el;
+function lihatDetailSp(spIdOrEl) {
+  let sp = null;
+  if (typeof spIdOrEl === 'number' || typeof spIdOrEl === 'string') {
+    sp = spDetailsMap[spIdOrEl];
+  } else if (typeof spIdOrEl === 'object' && spIdOrEl !== null) {
+    sp = spIdOrEl.dataset && spIdOrEl.dataset.sp ? JSON.parse(spIdOrEl.dataset.sp) : spIdOrEl;
   }
+  if (!sp) return;
 
   document.getElementById('detTitleRekening').innerText = 'Kartu Simpanan: ' + sp.no_rekening;
   document.getElementById('detSubtitleAnggota').innerText = sp.nama_anggota + ' (' + sp.no_anggota + ')';
@@ -1357,12 +1578,35 @@ function lihatDetailSp(el) {
   const totalRencanaDisetor = sp.setoran_bulanan * sp.tenor_bulan;
   const estimasiBonus = sp.target_dana - totalRencanaDisetor;
 
+  const riwayat = Array.isArray(sp.riwayat_setoran) ? sp.riwayat_setoran : [];
+  let riwayatRowsHtml = '';
+  if (riwayat.length === 0) {
+    riwayatRowsHtml = '<tr><td colspan="5" style="text-align:center; padding: 16px; color: var(--text-muted);">Belum ada riwayat pembayaran simpanan.</td></tr>';
+  } else {
+    riwayatRowsHtml = riwayat.map(r => {
+      const isReturn = Number(r.nominal) < 0;
+      const keLabel = isReturn ? '<span class="badge badge-warning">Pengembalian</span>' : '<span class="badge badge-info">Ke-' + r.setoran_ke + '</span>';
+      const nomLabel = isReturn
+        ? '<span style="color: #dc2626; font-weight: 700;">-' + formatRpJs(Math.abs(r.nominal)) + '</span>'
+        : '<span style="color: #047857; font-weight: 700;">' + formatRpJs(r.nominal) + '</span>';
+      return `
+        <tr>
+          <td>${escHtmlSp(r.tanggal_bayar)}</td>
+          <td>${keLabel}</td>
+          <td style="text-align: right;">${nomLabel}</td>
+          <td><span class="badge badge-secondary">${escHtmlSp(r.keterangan)}</span>${r.catatan && r.catatan !== '-' ? '<div style="font-size:0.75rem; color:var(--text-muted);">' + escHtmlSp(r.catatan) + '</div>' : ''}</td>
+          <td style="font-size: 0.8rem; color: var(--text-muted);">${escHtmlSp(r.petugas)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
   body.innerHTML = `
     <div style="background: linear-gradient(135deg, #059669 0%, #047857 100%); color: #fff; padding: 20px; border-radius: 12px; margin-bottom: 20px;">
       <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
         <div>
           <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; opacity: 0.85;">No. Rekening Simpanan</span>
-          <h2 style="margin: 2px 0 0 0; font-size: 1.4rem; font-weight: 800;">${sp.no_rekening}</h2>
+          <h2 style="margin: 2px 0 0 0; font-size: 1.4rem; font-weight: 800;">${escHtmlSp(sp.no_rekening)}</h2>
         </div>
         <div style="text-align: right;">
           <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; opacity: 0.85;">Target Dana Diterima</span>
@@ -1373,7 +1617,7 @@ function lihatDetailSp(el) {
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.2); font-size: 0.85rem;">
         <div>
           <div style="opacity: 0.8; font-size: 0.75rem;">Nama Anggota:</div>
-          <strong>${sp.nama_anggota}</strong>
+          <strong>${escHtmlSp(sp.nama_anggota)}</strong>
         </div>
         <div>
           <div style="opacity: 0.8; font-size: 0.75rem;">Setoran Bulanan:</div>
@@ -1385,7 +1629,7 @@ function lihatDetailSp(el) {
         </div>
         <div>
           <div style="opacity: 0.8; font-size: 0.75rem;">Jatuh Tempo:</div>
-          <strong>${sp.tanggal_jatuh_tempo || '-'}</strong>
+          <strong>${escHtmlSp(sp.tanggal_jatuh_tempo_dmy || sp.tanggal_jatuh_tempo || '-')}</strong>
         </div>
       </div>
     </div>
@@ -1407,9 +1651,27 @@ function lihatDetailSp(el) {
     </div>
 
     <div style="font-size: 0.9rem; font-weight: 700; margin-bottom: 8px;">Keterangan / Catatan Pendaftaran:</div>
-    <p style="font-size: 0.85rem; color: var(--text-muted); background: #fff; border: 1px solid #e2e8f0; padding: 10px 12px; border-radius: 6px; margin-bottom: 16px;">
-      ${sp.keterangan || 'Tidak ada catatan pendaftaran.'}
+    <p style="font-size: 0.85rem; color: var(--text-muted); background: #fff; border: 1px solid #e2e8f0; padding: 10px 12px; border-radius: 6px; margin-bottom: 18px;">
+      ${escHtmlSp(sp.keterangan || 'Tidak ada catatan pendaftaran.')}
     </p>
+
+    <div style="font-size: 0.95rem; font-weight: 800; color: var(--secondary); margin-bottom: 8px;">Riwayat Pembayaran Simpanan</div>
+    <div style="max-height: 260px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px;">
+      <table class="table" style="margin-bottom: 0; font-size: 0.84rem;">
+        <thead>
+          <tr>
+            <th>Tanggal</th>
+            <th>Setoran</th>
+            <th style="text-align: right;">Nominal</th>
+            <th>Metode / Catatan</th>
+            <th>Petugas</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${riwayatRowsHtml}
+        </tbody>
+      </table>
+    </div>
   `;
 
   openModal('modalDetailSp');

@@ -65,7 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         redirect($redirectTarget);
     }
 
-    // 2. Input Setoran Simpanan Pendidikan
+    // 2. Input Setoran / Pengembalian Simpanan Pendidikan
     if ($action === 'bayar_setoran_sp') {
         $spId = (int)($_POST['simpanan_pendidikan_id'] ?? 0);
         $nominal = parse_kas_sp_nominal($_POST['nominal'] ?? '0');
@@ -73,30 +73,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $keterangan = trim($_POST['keterangan'] ?? 'Langsung');
         $catatan = trim($_POST['catatan'] ?? '');
 
-        if ($spId > 0 && $nominal > 0) {
+        if ($spId > 0 && $nominal != 0) {
             $stmtSp = $db->prepare("SELECT * FROM simpanan_pendidikan WHERE id = ?");
             $stmtSp->execute([$spId]);
             $sp = $stmtSp->fetch(PDO::FETCH_ASSOC);
 
             if ($sp) {
-                $stmtCek = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
-                $stmtCek->execute([$spId]);
-                $setoranKe = (int)$stmtCek->fetchColumn() + 1;
-
-                $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmtIns->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan]);
-
-                if ($setoranKe >= (int)$sp['tenor_bulan']) {
+                if ($nominal < 0) {
+                    $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
+                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, 0, ?, ?, ?, ?, ?)");
+                    $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal]);
                     $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
-                    set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Rekening {$sp['no_rekening']} dinyatakan Selesai.");
+                    set_flash('success', "Pengembalian / penarikan Simpanan Pendidikan sebesar <strong>" . rupiah(abs($nominal)) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat (Status: Selesai).");
                 } else {
-                    set_flash('success', "Setoran ke-{$setoranKe} sebesar <strong>" . rupiah($nominal) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat.");
+                    $stmtCek = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
+                    $stmtCek->execute([$spId]);
+                    $setoranKe = (int)$stmtCek->fetchColumn() + 1;
+
+                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                    $stmtIns->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan]);
+
+                    if ($setoranKe >= (int)$sp['tenor_bulan']) {
+                        $db->prepare("UPDATE simpanan_pendidikan SET status = 'lunas' WHERE id = ?")->execute([$spId]);
+                        set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Rekening {$sp['no_rekening']} telah mencapai tenor (Status: Lunas - siap diambil).");
+                    } else {
+                        set_flash('success', "Setoran ke-{$setoranKe} sebesar <strong>" . rupiah($nominal) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat.");
+                    }
                 }
             } else {
                 set_flash('error', 'Rekening simpanan pendidikan tidak ditemukan.');
             }
         } else {
-            set_flash('error', 'Pilih rekening simpanan pendidikan dan masukkan nominal setoran yang valid.');
+            set_flash('error', 'Pilih rekening simpanan pendidikan dan masukkan nominal transaksi yang valid (positif untuk setoran, negatif untuk pengambilan).');
         }
         redirect($redirectTarget);
     }
@@ -206,11 +214,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 $daftarSpAktif = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota,
-           COUNT(sps.id) AS total_setoran_kali
+           COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) AS total_setoran_kali
     FROM simpanan_pendidikan sp
     JOIN anggota a ON sp.anggota_id = a.id
     LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
-    WHERE sp.status = 'aktif'
+    WHERE sp.status IN ('aktif', 'lunas')
     GROUP BY sp.id
     ORDER BY a.nama ASC, sp.id DESC
 ")->fetchAll(PDO::FETCH_ASSOC);
@@ -280,7 +288,7 @@ $masterSql = "
         sps.tanggal_bayar as tanggal,
         sps.created_at as created_at,
         COALESCE(sp.no_rekening, 'SP-PEND') as no_transaksi,
-        $cSpBln as jenis_transaksi,
+        CASE WHEN sps.nominal < 0 THEN 'Pengembalian Simpanan Pendidikan' ELSE $cSpBln END as jenis_transaksi,
         'simpanan_pendidikan' as modul,
         'pendidikan' as sub_jenis,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
@@ -288,8 +296,8 @@ $masterSql = "
         sps.keterangan as metode_raw,
         $cSpKet as metode_ket,
         sps.petugas as petugas,
-        sps.nominal as kas_masuk,
-        0 as kas_keluar
+        CASE WHEN sps.nominal >= 0 THEN sps.nominal ELSE 0 END as kas_masuk,
+        CASE WHEN sps.nominal < 0 THEN ABS(sps.nominal) ELSE 0 END as kas_keluar
     FROM simpanan_pendidikan_setoran sps
     LEFT JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
     LEFT JOIN anggota a ON sp.anggota_id = a.id
@@ -558,7 +566,10 @@ foreach ($allRows as $r) {
             $katMasukAngsuran += (float)($r['breakdown']['angsuran'] ?? 0);
         }
         if ($r['modul'] === 'simpanan' && $masuk > 0) $katMasukSimpanan += $masuk;
-        if ($r['modul'] === 'simpanan_pendidikan') $katMasukPendidikan += $masuk;
+        if ($r['modul'] === 'simpanan_pendidikan') {
+            if ($masuk > 0) $katMasukPendidikan += $masuk;
+            if ($keluar > 0) $katKeluarTarikSimpanan += $keluar;
+        }
         if ($r['modul'] === 'angsuran') $katMasukAngsuran += $masuk;
         if ($r['sub_jenis'] === 'asuransi') $katMasukAsuransi += $masuk;
         if ($r['modul'] === 'pinjaman' && $keluar > 0) $katKeluarPinjaman += $keluar;
@@ -1249,6 +1260,7 @@ function openRincianPotonganKasSp(key) {
               <div class="kas-sp-setor-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
               <?php foreach ($daftarSpAktif as $sp):
                 $sKey = strtolower($sp['no_rekening'] . ' ' . $sp['nama_anggota'] . ' ' . $sp['no_anggota']);
+                $isKomplit = ($sp['status'] === 'lunas') || ((int)$sp['total_setoran_kali'] >= (int)$sp['tenor_bulan']);
               ?>
                 <div class="kas-sp-setor-opt"
                      data-id="<?= $sp['id'] ?>"
@@ -1257,14 +1269,26 @@ function openRincianPotonganKasSp(key) {
                      data-target="<?= $sp['target_dana'] ?>"
                      data-tenor="<?= $sp['tenor_bulan'] ?>"
                      data-setoran="<?= $sp['setoran_bulanan'] ?>"
+                     data-kali="<?= (int)$sp['total_setoran_kali'] ?>"
                      data-setoranke="<?= $sp['total_setoran_kali'] + 1 ?>"
+                     data-komplit="<?= $isKomplit ? '1' : '0' ?>"
                      data-text="<?= htmlspecialchars($sKey) ?>"
                      style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
                   <div style="display: flex; justify-content: space-between; align-items: center;">
                     <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?></span>
-                    <span class="badge badge-info" style="font-size: 0.74rem; font-weight: 700;">ke-<?= $sp['total_setoran_kali'] + 1 ?>/<?= $sp['tenor_bulan'] ?></span>
+                    <?php if ($isKomplit): ?>
+                      <span class="badge badge-warning" style="font-size: 0.74rem; font-weight: 700;">Lunas (<?= $sp['total_setoran_kali'] ?>/<?= $sp['tenor_bulan'] ?>)</span>
+                    <?php else: ?>
+                      <span class="badge badge-info" style="font-size: 0.74rem; font-weight: 700;">ke-<?= $sp['total_setoran_kali'] + 1 ?>/<?= $sp['tenor_bulan'] ?></span>
+                    <?php endif; ?>
                   </div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">Setoran: <strong style="color: var(--primary);"><?= rupiah($sp['setoran_bulanan']) ?>/bln</strong></div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+                    <?php if ($isKomplit): ?>
+                      Target Simpanan: <strong style="color: #b45309;"><?= rupiah($sp['target_dana']) ?></strong> (Siap Diambil)
+                    <?php else: ?>
+                      Setoran: <strong style="color: var(--primary);"><?= rupiah($sp['setoran_bulanan']) ?>/bln</strong>
+                    <?php endif; ?>
+                  </div>
                 </div>
               <?php endforeach; ?>
               <div id="kasSpSetorEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada rekening aktif yang cocok.</div>
@@ -1282,8 +1306,9 @@ function openRincianPotonganKasSp(key) {
 
         <div class="form-row">
           <div class="form-col form-group">
-            <label class="form-label">Nominal Setoran (Rp) *</label>
-            <input type="text" name="nominal" id="inputKasSpSetorNominal" class="form-control" placeholder="Contoh: Rp 248.700" oninput="formatRupiahInput(this)" required style="font-weight: 700; color: #047857;">
+            <label class="form-label">Nominal Setoran / Penarikan (Rp) *</label>
+            <input type="text" name="nominal" id="inputKasSpSetorNominal" class="form-control" placeholder="Contoh: Rp 248.700 atau -Rp 1.200.000" oninput="formatRupiahSignedInput(this)" required style="font-weight: 700; color: #047857;">
+            <small class="form-text text-muted">Gunakan tanda minus (<code>-</code>) jika simpanan diambil/dikembalikan.</small>
           </div>
           <div class="form-col form-group">
             <label class="form-label">Tanggal Bayar *</label>
@@ -1736,6 +1761,26 @@ function openRincianPotonganKasSp(key) {
 <script>
 const matriksSpKas = <?= json_encode($matriksSp) ?>;
 
+function formatRpKasSigned(num) {
+  const n = Math.round(Number(num) || 0);
+  if (n < 0) return '-Rp ' + Math.abs(n).toLocaleString('id-ID');
+  return 'Rp ' + n.toLocaleString('id-ID');
+}
+
+function formatRupiahSignedInput(el) {
+  const raw = String(el.value || '');
+  const isNeg = raw.trim().startsWith('-');
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) {
+    el.value = isNeg ? '-' : '';
+    el.style.color = isNeg ? '#dc2626' : '#047857';
+    return;
+  }
+  const num = parseInt(digits, 10) || 0;
+  el.value = (isNeg ? '-Rp ' : 'Rp ') + num.toLocaleString('id-ID');
+  el.style.color = isNeg ? '#dc2626' : '#047857';
+}
+
 function formatRpKas(num) {
   return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 }
@@ -1922,14 +1967,23 @@ document.addEventListener('DOMContentLoaded', function() {
         const target = opt.getAttribute('data-target');
         const tenor = opt.getAttribute('data-tenor');
         const setoran = opt.getAttribute('data-setoran');
+        const kali = opt.getAttribute('data-kali') || '0';
         const ke = opt.getAttribute('data-setoranke');
-        txt.innerHTML = '<strong>' + rek + '</strong> - ' + nama + ' (Ke-' + ke + '/' + tenor + ')';
+        const isKomplit = opt.getAttribute('data-komplit') === '1';
+        txt.innerHTML = '<strong>' + rek + '</strong> - ' + nama + (isKomplit ? ' (Lunas ' + kali + '/' + tenor + ')' : ' (Ke-' + ke + '/' + tenor + ')');
         txt.style.color = 'var(--secondary)';
         document.getElementById('infoKasSpTarget').textContent = formatRpKas(target);
         document.getElementById('infoKasSpTenor').textContent = tenor + ' Bulan';
-        document.getElementById('infoKasSpBulanKe').textContent = 'Bulan ke-' + ke + ' dari ' + tenor;
+        if (isKomplit) {
+          document.getElementById('infoKasSpBulanKe').innerHTML = '<span style="color:#b45309;">Sudah Komplit (' + kali + '/' + tenor + ' Bln) &mdash; Pengembalian Simpanan</span>';
+          nom.value = formatRpKasSigned(-Number(target));
+          nom.style.color = '#dc2626';
+        } else {
+          document.getElementById('infoKasSpBulanKe').textContent = 'Bulan ke-' + ke + ' dari ' + tenor;
+          nom.value = formatRpKas(setoran);
+          nom.style.color = '#047857';
+        }
         box.style.display = 'block';
-        nom.value = formatRpKas(setoran);
       } else {
         hid.value = '';
         txt.textContent = '-- Pilih Rekening Anggota --';

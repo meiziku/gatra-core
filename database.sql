@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS `simpanan_pendidikan` (
   `setoran_bulanan` DECIMAL(15,2) NOT NULL,
   `tanggal_mulai` DATE NOT NULL,
   `tanggal_jatuh_tempo` DATE NULL,
-  `status` ENUM('aktif', 'selesai', 'batal') DEFAULT 'aktif',
+  `status` ENUM('aktif', 'lunas', 'selesai', 'batal') DEFAULT 'aktif',
   `keterangan` TEXT NULL,
   `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`anggota_id`) REFERENCES `anggota`(`id`) ON DELETE CASCADE
