@@ -1,6 +1,7 @@
 <?php
 require_once '../config/database.php';
 require_once '../config/helper.php';
+require_once '../config/xlsx_helper.php';
 
 require_admin();
 
@@ -346,15 +347,13 @@ $stmtSpList = $db->prepare($sqlSp);
 $stmtSpList->execute($whereParams);
 $listSp = $stmtSpList->fetchAll(PDO::FETCH_ASSOC);
 
-// Export Excel (CSV) untuk Daftar Rekening Simpanan Pendidikan
-if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=Daftar_Simpanan_Pendidikan_' . date('Ymd_His') . '.csv');
-    $out = fopen('php://output', 'w');
-    fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
-    fputcsv($out, ['No. Rekening', 'Tgl Mulai', 'No. Anggota', 'Nama Anggota', 'Target Dana (Rp)', 'Tenor (Bulan)', 'Setoran/Bln (Rp)', 'Setoran Masuk (Kali)', 'Total Masuk (Rp)', 'Jatuh Tempo', 'Status']);
+// Export Excel (.xlsx) untuk Daftar Rekening Simpanan Pendidikan
+if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'])) {
+    $rowsExcel = [
+        ['No. Rekening', 'Tgl Mulai', 'No. Anggota', 'Nama Anggota', 'Target Dana (Rp)', 'Tenor (Bulan)', 'Setoran/Bln (Rp)', 'Setoran Masuk (Kali)', 'Total Masuk (Rp)', 'Jatuh Tempo', 'Status']
+    ];
     foreach ($listSp as $row) {
-        fputcsv($out, [
+        $rowsExcel[] = [
             $row['no_rekening'],
             tgl_dmy($row['tanggal_mulai']),
             $row['no_anggota'],
@@ -366,9 +365,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             (float)$row['total_setoran_nominal'],
             tgl_dmy($row['tanggal_jatuh_tempo']),
             ucfirst($row['status'])
-        ]);
+        ];
     }
-    fclose($out);
+    $colWidths = [18, 14, 15, 28, 18, 14, 18, 18, 18, 14, 14];
+    $xlsxBin = xlsx_generate_binary($rowsExcel, $colWidths);
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    header('Content-Disposition: attachment; filename="Daftar_Simpanan_Pendidikan_' . date('Ymd_His') . '.xlsx"');
+    header('Content-Length: ' . strlen($xlsxBin));
+    header('Cache-Control: max-age=0');
+    echo $xlsxBin;
     exit;
 }
 
@@ -557,9 +565,9 @@ include 'header.php';
         <option value="batal" <?= $filterStatus === 'batal' ? 'selected' : '' ?>>Batal</option>
       </select>
       <input type="text" class="form-control" style="width: 220px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no rekening..." data-table-search="tableSimpananPendidikan">
-      <a href="simpanan_pendidikan.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=csv" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
+      <a href="simpanan_pendidikan.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=xlsx" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-        Unduh Excel (CSV)
+        Unduh Excel
       </a>
       <button type="button" class="btn btn-secondary" onclick="window.print()" style="padding: 7px 12px; font-size: 0.85rem;">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>

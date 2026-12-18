@@ -4,6 +4,7 @@
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
+require_once __DIR__ . '/../config/xlsx_helper.php';
 require_admin();
 
 $currentUser = current_user();
@@ -202,17 +203,15 @@ foreach ($allPinjaman as $pRow) {
     $listPinjaman[] = $pRow;
 }
 
-// Handle Export Excel (CSV)
-if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=Data_Portofolio_Pinjaman_' . date('Ymd_His') . '.csv');
-    $out = fopen('php://output', 'w');
-    fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF));
-    fputcsv($out, ['No. Pinjaman', 'No. Anggota', 'Nama Anggota', 'Tgl Pencairan', 'Plafon Pinjaman (Rp)', 'Tenor (Bulan)', 'Bunga (%/bln)', 'Cicilan/Bulan (Rp)', 'Total Dibayar (Rp)', 'Sisa Pinjaman (Rp)', 'Status']);
+// Handle Export Excel (.xlsx)
+if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'])) {
+    $rowsExcel = [
+        ['No. Pinjaman', 'No. Anggota', 'Nama Anggota', 'Tgl Pencairan', 'Plafon Pinjaman (Rp)', 'Tenor (Bulan)', 'Bunga (%/bln)', 'Cicilan/Bulan (Rp)', 'Total Dibayar (Rp)', 'Sisa Pinjaman (Rp)', 'Status']
+    ];
     foreach ($listPinjaman as $p) {
         $sisaPokok = max(0, (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar']);
         $isLunas = ($sisaPokok <= 0) || ($p['status'] === 'lunas');
-        fputcsv($out, [
+        $rowsExcel[] = [
             $p['no_pinjaman'],
             $p['no_anggota'],
             $p['nama_anggota'],
@@ -224,9 +223,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             (float)$p['total_dibayar'],
             $sisaPokok,
             $isLunas ? 'Lunas' : 'Berjalan'
-        ]);
+        ];
     }
-    fclose($out);
+    $colWidths = [18, 15, 28, 15, 20, 14, 14, 18, 18, 18, 12];
+    $xlsxBin = xlsx_generate_binary($rowsExcel, $colWidths);
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    header('Content-Disposition: attachment; filename="Data_Portofolio_Pinjaman_' . date('Ymd_His') . '.xlsx"');
+    header('Content-Length: ' . strlen($xlsxBin));
+    header('Cache-Control: max-age=0');
+    echo $xlsxBin;
     exit;
 }
 
@@ -341,9 +349,9 @@ require_once __DIR__ . '/header.php';
         <option value="lunas" <?= $filterStatus === 'lunas' ? 'selected' : '' ?>>Lunas</option>
       </select>
       <input type="text" class="form-control" style="width: 210px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nomor/nama..." data-table-search="tablePinjaman">
-      <a href="pinjaman.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=csv" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
+      <a href="pinjaman.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=xlsx" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-        Unduh Excel (CSV)
+        Unduh Excel
       </a>
       <button type="button" class="btn btn-secondary" onclick="window.print()" style="padding: 7px 12px; font-size: 0.85rem;">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
