@@ -58,6 +58,44 @@ $recentPinjaman = $db->query("
     GROUP BY p.id
     ORDER BY p.id DESC LIMIT 5
 ")->fetchAll();
+
+// 6. Logs Input Terbaru (15 aktivitas lintas modul)
+$isSqliteDash = ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite');
+$sqlAksiSimp = $isSqliteDash ? "(UPPER(s.tipe_transaksi) || ' ' || UPPER(s.jenis_simpanan))" : "CONCAT(UPPER(s.tipe_transaksi), ' ', UPPER(s.jenis_simpanan))";
+$sqlAksiPinj = $isSqliteDash ? "('PENGAJUAN/CAIR ' || p.no_pinjaman)" : "CONCAT('PENGAJUAN/CAIR ', p.no_pinjaman)";
+$sqlAksiAngs = $isSqliteDash ? "('ANGSURAN KE-' || ag.angsuran_ke)" : "CONCAT('ANGSURAN KE-', ag.angsuran_ke)";
+$logsInput = $db->query("
+    SELECT * FROM (
+        SELECT 'Simpanan' AS modul, s.tanggal AS tgl, s.created_at AS waktu,
+               a.nama AS nama, $sqlAksiSimp AS aksi,
+               s.nominal AS nominal, COALESCE(s.petugas, 'Admin') AS petugas
+        FROM simpanan s
+        LEFT JOIN anggota a ON s.anggota_id = a.id
+        UNION ALL
+        SELECT 'Simp. Pendidikan' AS modul, sps.tanggal_bayar AS tgl, sps.created_at AS waktu,
+               a.nama AS nama,
+               CASE WHEN sps.nominal < 0 THEN 'PENGEMBALIAN' ELSE 'SETORAN' END AS aksi,
+               ABS(sps.nominal) AS nominal, COALESCE(sps.petugas, 'Admin') AS petugas
+        FROM simpanan_pendidikan_setoran sps
+        LEFT JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
+        LEFT JOIN anggota a ON sp.anggota_id = a.id
+        UNION ALL
+        SELECT 'Pinjaman' AS modul, COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) AS tgl, p.created_at AS waktu,
+               a.nama AS nama, $sqlAksiPinj AS aksi,
+               p.jumlah_pinjaman AS nominal, 'Admin' AS petugas
+        FROM pinjaman p
+        LEFT JOIN anggota a ON p.anggota_id = a.id
+        UNION ALL
+        SELECT 'Angsuran' AS modul, ag.tanggal_bayar AS tgl, ag.created_at AS waktu,
+               a.nama AS nama, $sqlAksiAngs AS aksi,
+               ag.jumlah_bayar AS nominal, COALESCE(ag.petugas, 'Admin') AS petugas
+        FROM angsuran ag
+        LEFT JOIN pinjaman p ON ag.pinjaman_id = p.id
+        LEFT JOIN anggota a ON p.anggota_id = a.id
+    ) t
+    ORDER BY waktu DESC, tgl DESC
+    LIMIT 15
+")->fetchAll(PDO::FETCH_ASSOC);
 ?>
 
 <!-- Quick Actions Banner -->
@@ -230,6 +268,56 @@ $recentPinjaman = $db->query("
         </tbody>
       </table>
     </div>
+  </div>
+</div>
+
+<!-- Logs Input Terbaru -->
+<div class="card" style="margin-bottom: 0;">
+  <div class="card-header">
+    <div>
+      <h3 style="margin: 0;">Logs Input Terbaru</h3>
+      <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: var(--text-muted);">15 aktivitas input transaksi terakhir di seluruh modul koperasi</p>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table" style="font-size: 0.84rem;">
+      <thead>
+        <tr>
+          <th style="width: 140px;">Waktu Input</th>
+          <th style="width: 100px;">Tanggal</th>
+          <th style="width: 130px;">Modul</th>
+          <th>Anggota</th>
+          <th>Aktivitas</th>
+          <th style="text-align: right; width: 140px;">Nominal (Rp)</th>
+          <th style="width: 120px;">Petugas</th>
+        </tr>
+      </thead>
+      <tbody>
+        <?php if (empty($logsInput)): ?>
+          <tr><td colspan="7" style="text-align: center; color: var(--text-subtle); padding: 24px;">Belum ada log input transaksi.</td></tr>
+        <?php else: ?>
+          <?php foreach ($logsInput as $lg):
+            $badgeCls = match($lg['modul']) {
+                'Simpanan' => 'badge-success',
+                'Simp. Pendidikan' => 'badge-purple',
+                'Pinjaman' => 'badge-warning',
+                'Angsuran' => 'badge-info',
+                default => 'badge-neutral'
+            };
+          ?>
+            <tr>
+              <td style="font-size: 0.78rem; color: var(--text-muted); white-space: nowrap;"><?= $lg['waktu'] ? date('d/m/Y H:i', strtotime($lg['waktu'])) : '-' ?></td>
+              <td style="white-space: nowrap;"><?= $lg['tgl'] ? date('d/m/Y', strtotime($lg['tgl'])) : '-' ?></td>
+              <td><span class="badge <?= $badgeCls ?>" style="font-size: 0.72rem;"><?= htmlspecialchars($lg['modul']) ?></span></td>
+              <td style="font-weight: 600; color: var(--secondary);"><?= htmlspecialchars($lg['nama'] ?? '-') ?></td>
+              <td style="font-size: 0.8rem;"><?= htmlspecialchars($lg['aksi']) ?></td>
+              <td class="table-amount" style="font-weight: 700;"><?= nominal($lg['nominal']) ?></td>
+              <td style="font-size: 0.8rem; color: var(--text-muted);"><?= htmlspecialchars($lg['petugas']) ?></td>
+            </tr>
+          <?php endforeach; ?>
+        <?php endif; ?>
+      </tbody>
+    </table>
   </div>
 </div>
 

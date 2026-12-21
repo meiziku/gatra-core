@@ -919,18 +919,26 @@ include 'header.php';
                   <?php else: ?>
                     <?php 
                       $metode = trim($row['metode_raw'] ?? '');
-                      if ($metode === 'Langsung' || strpos($metode, 'Langsung') !== false): ?>
+                      $ketClean = trim($row['metode_ket'] ?? '');
+                      $badgeText = '';
+                      if ($metode === 'Langsung' || strpos($metode, 'Langsung') !== false):
+                        $badgeText = 'Langsung'; ?>
                         <span class="badge badge-success" style="font-size: 0.7rem; padding: 2px 6px;">Langsung</span>
-                    <?php elseif ($metode === 'TF' || strpos($metode, 'TF') !== false): ?>
+                    <?php elseif ($metode === 'TF' || strpos($metode, 'TF') !== false):
+                        $badgeText = 'TF'; ?>
                         <span class="badge badge-info" style="font-size: 0.7rem; padding: 2px 6px;">TF</span>
-                    <?php elseif ($metode === 'Gaji' || strpos($metode, 'Gaji') !== false): ?>
+                    <?php elseif ($metode === 'Gaji' || strpos($metode, 'Gaji') !== false):
+                        $badgeText = 'Gaji'; ?>
                         <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Gaji</span>
-                    <?php elseif ($metode === 'TPP' || strpos($metode, 'TPP') !== false): ?>
+                    <?php elseif ($metode === 'TPP' || strpos($metode, 'TPP') !== false):
+                        $badgeText = 'TPP'; ?>
                         <span class="badge" style="font-size: 0.7rem; padding: 2px 6px; background:#f3e8ff; color:#7e22ce;">TPP</span>
                     <?php endif; ?>
-                    <span style="font-size: 0.82rem; color: var(--text-main); margin-left: 4px;">
-                      <?= htmlspecialchars($row['metode_ket']) ?>
-                    </span>
+                    <?php if ($ketClean !== '' && strcasecmp($ketClean, $badgeText) !== 0): ?>
+                      <span style="font-size: 0.82rem; color: var(--text-main); margin-left: 4px;">
+                        <?= htmlspecialchars($ketClean) ?>
+                      </span>
+                    <?php endif; ?>
                   <?php endif; ?>
                 </div>
               </td>

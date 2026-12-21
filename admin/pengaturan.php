@@ -601,7 +601,15 @@ require_once __DIR__ . '/header.php';
   <!-- =========================================================================
        TAB 1: DATA KOPERASI
        ========================================================================= -->
-  <div class="card">
+  <style>
+  .kop-compact .card-header { padding: 10px 18px !important; }
+  .kop-compact .card-body { padding: 12px 18px !important; }
+  .kop-compact .form-group { margin-bottom: 8px !important; }
+  .kop-compact .form-label { font-size: 0.78rem !important; margin-bottom: 2px !important; }
+  .kop-compact .form-control { padding: 6px 10px !important; font-size: 0.84rem !important; }
+  .kop-compact h4 { margin: 8px 0 8px 0 !important; padding-bottom: 4px !important; font-size: 0.88rem !important; }
+  </style>
+  <div class="card kop-compact" style="margin-bottom: 0;">
     <div class="card-header">
       <div>
         <h3 style="margin-bottom: 2px;">Data Identitas Koperasi</h3>
@@ -677,9 +685,9 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end;">
-          <button type="submit" class="btn btn-primary" style="padding: 10px 24px; font-size: 0.95rem;">
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+        <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end;">
+          <button type="submit" class="btn btn-primary" style="padding: 8px 20px; font-size: 0.88rem;">
+            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
             Simpan Data Koperasi
           </button>
         </div>
@@ -691,7 +699,13 @@ require_once __DIR__ . '/header.php';
   <!-- =========================================================================
        TAB 2: PEMBAGIAN SHU (PERSENTASE)
        ========================================================================= -->
-  <div class="card">
+  <style>
+  .shu-compact .card-header { padding: 10px 18px !important; }
+  .shu-compact .card-body { padding: 10px 18px !important; }
+  .shu-compact .table th, .shu-compact .table td { padding: 4px 8px !important; font-size: 0.8rem !important; }
+  .shu-compact .form-control { padding: 4px 8px !important; font-size: 0.82rem !important; }
+  </style>
+  <div class="card shu-compact" style="margin-bottom: 0;">
     <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
       <div>
         <h3 style="margin-bottom: 2px;">Ketentuan & Persentase Pembagian SHU</h3>
@@ -708,13 +722,8 @@ require_once __DIR__ . '/header.php';
 
     <div class="card-body">
       <!-- Informasi Ketentuan -->
-      <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; margin-bottom: 20px; font-size: 0.84rem; color: var(--secondary); line-height: 1.6;">
-        ℹ️ <strong>Ketentuan Alokasi SHU:</strong>
-        <ul style="margin: 6px 0 0 18px; padding: 0;">
-          <li>Pos <strong>No. 1 (Jasa Modal)</strong>, <strong>No. 2 (Jasa Usaha)</strong>, dan <strong>No. 3 (Dana Cadangan)</strong> merupakan pos pokok wajib sehingga <strong>tidak dapat dihapus</strong>, namun nama dan persentasenya tetap dapat disesuaikan.</li>
-          <li>Pos No. 4 dan seterusnya dapat dihapus atau ditambah pos baru sesuai AD/ART.</li>
-          <li>Kolom persentase mendukung dua angka di belakang koma (contoh: <code>80,00%</code>, <code>25,00%</code>, <code>2,50%</code>).</li>
-        </ul>
+      <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 7px 12px; margin-bottom: 10px; font-size: 0.76rem; color: var(--secondary); line-height: 1.4;">
+        ℹ️ Pos <strong>No. 1–3</strong> wajib (tidak dapat dihapus). Pos No. 4+ dapat ditambah/dihapus. Persentase mendukung 2 desimal (contoh: <code>25,00%</code>).
       </div>
 
       <form method="POST" action="pengaturan.php?tab=shu" id="formShu">
@@ -1826,9 +1835,12 @@ require_once __DIR__ . '/header.php';
   .backup-restore-grid {
     display: grid;
     grid-template-columns: 1.1fr 0.9fr;
-    gap: 24px;
+    gap: 14px;
     align-items: flex-start;
   }
+  .backup-restore-grid .card-header { padding: 10px 14px !important; }
+  .backup-restore-grid .card-body { padding: 10px 14px !important; }
+  .backup-restore-grid table td { padding: 3px 0 !important; font-size: 0.78rem !important; }
   @media (max-width: 992px) {
     .backup-restore-grid {
       grid-template-columns: 1fr;

@@ -789,7 +789,7 @@ $semuaPinjPot = $db->query("
 // AMBIL DATA RIWAYAT POTONGAN (SIMPANAN + SIMP. PENDIDIKAN + ANGSURAN)
 // =========================================================================
 $rowsSimpanan = $db->query("
-    SELECT s.*, a.nama AS nama_anggota, a.no_anggota
+    SELECT s.*, a.nama AS nama_anggota, a.no_anggota, a.pekerjaan AS pekerjaan_anggota
     FROM simpanan s
     JOIN anggota a ON s.anggota_id = a.id
     WHERE s.tipe_transaksi = 'setor'
@@ -799,7 +799,7 @@ $rowsSimpanan = $db->query("
 
 $rowsPendidikan = $db->query("
     SELECT sps.*, sp.no_rekening, sp.tenor_bulan, sp.anggota_id,
-           a.nama AS nama_anggota, a.no_anggota
+           a.nama AS nama_anggota, a.no_anggota, a.pekerjaan AS pekerjaan_anggota
     FROM simpanan_pendidikan_setoran sps
     JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
     JOIN anggota a ON sp.anggota_id = a.id
@@ -810,7 +810,7 @@ $rowsPendidikan = $db->query("
 
 $rowsAngsuran = $db->query("
     SELECT ag.*, p.no_pinjaman, p.lama_bulan, p.anggota_id,
-           a.nama AS nama_anggota, a.no_anggota
+           a.nama AS nama_anggota, a.no_anggota, a.pekerjaan AS pekerjaan_anggota
     FROM angsuran ag
     JOIN pinjaman p ON ag.pinjaman_id = p.id
     JOIN anggota a ON p.anggota_id = a.id
@@ -843,6 +843,7 @@ foreach ($rowsSimpanan as $s) {
         'jenis_simpanan' => $s['jenis_simpanan'],
         'nama_anggota'   => $s['nama_anggota'],
         'no_anggota'     => $s['no_anggota'],
+        'status_pegawai' => (strtoupper(trim($s['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
         'nominal'        => $nominalVal,
         'pokok'          => 0,
         'jasa'           => 0,
@@ -872,6 +873,7 @@ foreach ($rowsPendidikan as $sp) {
         'tenor_bulan'    => (int)$sp['tenor_bulan'],
         'nama_anggota'   => $sp['nama_anggota'],
         'no_anggota'     => $sp['no_anggota'],
+        'status_pegawai' => (strtoupper(trim($sp['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
         'nominal'        => $nominalVal,
         'pokok'          => 0,
         'jasa'           => 0,
@@ -901,6 +903,7 @@ foreach ($rowsAngsuran as $ag) {
         'lama_bulan'     => (int)$ag['lama_bulan'],
         'nama_anggota'   => $ag['nama_anggota'],
         'no_anggota'     => $ag['no_anggota'],
+        'status_pegawai' => (strtoupper(trim($ag['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
         'nominal'        => $nominalVal,
         'pokok'          => (float)$ag['angsuran_pokok'],
         'jasa'           => (float)$ag['angsuran_bunga'],
@@ -954,15 +957,42 @@ uasort($availableBatches, function($a, $b) {
     return strcmp($a['metode'], $b['metode']);
 });
 
-// Baca Filter GET: Keterangan (Gaji / TPP), Bulan (1-12), Tahun
+// Baca Filter GET: Keterangan (Gaji / TPP), Status (ASN / Non), Bulan (multi-select), Tahun
 $filterMetode = $_GET['filter_metode'] ?? 'semua';
 if (!in_array($filterMetode, ['semua', 'Gaji', 'TPP'])) {
     $filterMetode = 'semua';
 }
-$filterBulanRaw = $_GET['filter_bulan'] ?? 'semua';
-$filterBulan = ($filterBulanRaw !== 'semua' && is_numeric($filterBulanRaw) && (int)$filterBulanRaw >= 1 && (int)$filterBulanRaw <= 12)
-    ? (int)$filterBulanRaw
-    : 'semua';
+$filterStatusPeg = $_GET['filter_status'] ?? 'semua';
+if (!in_array($filterStatusPeg, ['semua', 'ASN', 'Non'])) {
+    $filterStatusPeg = 'semua';
+}
+// Enforce constraints: TPP -> hanya ASN, Non -> hanya Gaji
+if ($filterMetode === 'TPP' && $filterStatusPeg === 'Non') {
+    $filterStatusPeg = 'ASN';
+}
+
+// Multi-select bulan: dukung array filter_bulan[] atau string tunggal/koma
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+$filterBulan = (count($filterBulanArr) === 1) ? $filterBulanArr[0] : (empty($filterBulanArr) ? 'semua' : 'multi');
+
 $filterTahunRaw = $_GET['filter_tahun'] ?? 'semua';
 $filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw))
     ? (int)$filterTahunRaw
@@ -981,7 +1011,8 @@ $totalPotAngsuranJasa = 0;
 $noUrutInput = 1;
 foreach ($allPotongan as $row) {
     if ($filterMetode !== 'semua' && $row['metode'] !== $filterMetode) continue;
-    if ($filterBulan !== 'semua' && (int)$row['bulan'] !== $filterBulan) continue;
+    if ($filterStatusPeg !== 'semua' && ($row['status_pegawai'] ?? 'Non') !== $filterStatusPeg) continue;
+    if (!empty($filterBulanArr) && !in_array((int)$row['bulan'], $filterBulanArr, true)) continue;
     if ($filterTahun !== 'semua' && (int)$row['tahun'] !== $filterTahun) continue;
 
     $row['no_urut'] = $noUrutInput++;
@@ -1007,13 +1038,18 @@ foreach ($allPotongan as $row) {
 $totalPotSimpanan = $totalPotPokok + $totalPotWajib + $totalPotManasuka;
 $totalPotSemua = $totalPotSimpanan + $totalPotPendidikan + $totalPotAngsuran;
 
-// Label filter aktif untuk info ringkasan
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
 $filterLabelParts = [];
 $filterLabelParts[] = ($filterMetode === 'semua') ? 'Semua (Gaji & TPP)' : $filterMetode;
-$filterLabelParts[] = ($filterBulan === 'semua') ? 'Semua Bulan' : nama_bulan($filterBulan);
+if ($filterStatusPeg !== 'semua') $filterLabelParts[] = $filterStatusPeg;
+if (empty($filterBulanArr)) {
+    $filterLabelParts[] = 'Semua Bulan';
+} else {
+    $filterLabelParts[] = implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr));
+}
 $filterLabelParts[] = ($filterTahun === 'semua') ? 'Semua Tahun' : (string)$filterTahun;
 $activeFilterLabel = implode(' • ', $filterLabelParts);
-$isFilterActive = ($filterMetode !== 'semua' || $filterBulan !== 'semua' || $filterTahun !== 'semua');
+$isFilterActive = ($filterMetode !== 'semua' || $filterStatusPeg !== 'semua' || !empty($filterBulanArr) || $filterTahun !== 'semua');
 
 $pageTitle = 'Potongan Gaji & TPP';
 $pageSubtitle = 'Input transaksi Kas SP dari potongan langsung oleh bendahara tempat kerja';
@@ -1022,75 +1058,200 @@ $activePage = 'potongan';
 require_once __DIR__ . '/header.php';
 ?>
 
-<!-- Filter Tampilan per Keterangan (Gaji / TPP), Bulan, dan Tahun -->
+<style>
+.pot-filter-grid {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 24px;
+  align-items: start;
+}
+.pot-filter-group-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 10px;
+}
+.pot-pill-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pot-pill-grid-6 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(46px, auto));
+  gap: 8px;
+}
+.pot-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+  min-width: 52px;
+}
+.pot-pill-btn:hover:not(:disabled) {
+  border-color: #059669;
+  color: #047857;
+  background: #f0fdf4;
+}
+.pot-pill-btn.active {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.25);
+}
+.pot-pill-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  background: #f1f5f9;
+  color: #94a3b8;
+  border-color: #e2e8f0;
+}
+@media (max-width: 900px) {
+  .pot-filter-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .pot-filter-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<!-- Filter Pill Keterangan, Status, Bulan (Multi-Pilih) & Tahun -->
 <div class="card" style="margin-bottom: 20px;">
-  <div class="card-header" style="padding: 12px 20px; flex-wrap: wrap; gap: 10px;">
-    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--primary);"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
-      <h3 style="margin: 0; font-size: 0.96rem; font-weight: 700;">Filter Keterangan, Bulan & Tahun</h3>
-      <span class="badge badge-info" style="font-size: 0.76rem; font-weight: 700;"><?= htmlspecialchars($activeFilterLabel) ?></span>
-    </div>
-    <?php if ($isFilterActive): ?>
-      <a href="potongan.php" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Reset Filter</a>
-    <?php endif; ?>
-  </div>
-  <div style="padding: 14px 20px;">
-    <form method="GET" action="potongan.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; align-items: end;">
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Keterangan:</label>
-        <select name="filter_metode" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterMetode === 'semua' ? 'selected' : '' ?>>Semua (Gaji & TPP)</option>
-          <option value="Gaji" <?= $filterMetode === 'Gaji' ? 'selected' : '' ?>>Gaji</option>
-          <option value="TPP" <?= $filterMetode === 'TPP' ? 'selected' : '' ?>>TPP</option>
-        </select>
-      </div>
+  <div style="padding: 16px 22px;">
+    <form method="GET" action="potongan.php" id="formPotonganFilter">
+      <input type="hidden" name="filter_metode" id="hidFilterMetode" value="<?= htmlspecialchars($filterMetode) ?>">
+      <input type="hidden" name="filter_status" id="hidFilterStatus" value="<?= htmlspecialchars($filterStatusPeg) ?>">
+      <input type="hidden" name="filter_bulan" id="hidFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
 
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Bulan:</label>
-        <select name="filter_bulan" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterBulan === 'semua' ? 'selected' : '' ?>>Semua Bulan</option>
-          <?php for ($m = 1; $m <= 12; $m++): ?>
-            <option value="<?= $m ?>" <?= ($filterBulan === $m) ? 'selected' : '' ?>><?= $m ?> - <?= nama_bulan($m) ?></option>
-          <?php endfor; ?>
-        </select>
-      </div>
+      <div class="pot-filter-grid">
+        <!-- Keterangan: Gaji / TPP -->
+        <div>
+          <div class="pot-filter-group-title">Keterangan</div>
+          <div class="pot-pill-col">
+            <button type="button" class="pot-pill-btn <?= $filterMetode === 'Gaji' ? 'active' : '' ?>" id="btnMetodeGaji" onclick="togglePotMetode('Gaji')">Gaji</button>
+            <button type="button" class="pot-pill-btn <?= $filterMetode === 'TPP' ? 'active' : '' ?>" id="btnMetodeTPP" onclick="togglePotMetode('TPP')">TPP</button>
+          </div>
+        </div>
 
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Tahun:</label>
-        <select name="filter_tahun" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua Tahun</option>
-          <?php foreach (array_keys($availableYears) as $yr): ?>
-            <option value="<?= $yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= $yr ?></option>
-          <?php endforeach; ?>
-        </select>
-      </div>
+        <!-- Status: ASN / Non -->
+        <div>
+          <div class="pot-filter-group-title">Status</div>
+          <div class="pot-pill-col">
+            <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'ASN' ? 'active' : '' ?>" id="btnStatusASN" onclick="togglePotStatus('ASN')">ASN</button>
+            <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'Non' ? 'active' : '' ?>" id="btnStatusNon" onclick="togglePotStatus('Non')">Non</button>
+          </div>
+        </div>
 
-      <div style="margin: 0;">
-        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 9px 16px; font-size: 0.86rem;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          Tampilkan
-        </button>
+        <!-- Bulan: Jan..Jun / Jul..Des (Multi-select) -->
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn pot-btn-bulan <?= $isBlnOn ? 'active' : '' ?>" data-bulan="<?= $m ?>" onclick="togglePotBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+
+        <!-- Tahun -->
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <select name="filter_tahun" class="form-select" style="min-width: 110px; font-size: 0.85rem; padding: 6px 12px; border-radius: 8px; font-weight: 600;" onchange="this.form.submit()">
+            <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+            <?php foreach (array_keys($availableYears) as $yr): ?>
+              <option value="<?= $yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= $yr ?></option>
+            <?php endforeach; ?>
+          </select>
+          <?php if ($isFilterActive): ?>
+            <div style="margin-top: 8px;">
+              <a href="potongan.php" class="btn btn-secondary btn-sm" style="width: 100%; font-size: 0.76rem; padding: 4px 10px; justify-content: center;">Reset</a>
+            </div>
+          <?php endif; ?>
+        </div>
       </div>
     </form>
-
-    <?php if (!empty($availableBatches)): ?>
-      <div style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-color); display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
-        <span style="font-size: 0.76rem; font-weight: 700; color: var(--text-muted); margin-right: 4px;">Pilih Cepat:</span>
-        <a href="potongan.php" class="btn btn-sm <?= !$isFilterActive ? 'btn-primary' : 'btn-secondary' ?>" style="font-size: 0.76rem; padding: 4px 10px;">
-          Semua (<?= count($allPotongan) ?>)
-        </a>
-        <?php foreach ($availableBatches as $b):
-          $isBatchActive = ($filterMetode === $b['metode'] && $filterBulan === $b['bulan'] && $filterTahun === $b['tahun']);
-          $batchUrl = 'potongan.php?filter_metode=' . urlencode($b['metode']) . '&filter_bulan=' . $b['bulan'] . '&filter_tahun=' . $b['tahun'];
-        ?>
-          <a href="<?= $batchUrl ?>" class="btn btn-sm <?= $isBatchActive ? 'btn-primary' : 'btn-secondary' ?>" style="font-size: 0.76rem; padding: 4px 10px;">
-            <?= htmlspecialchars($b['label']) ?> (<?= $b['count'] ?>)
-          </a>
-        <?php endforeach; ?>
-      </div>
-    <?php endif; ?>
   </div>
 </div>
+
+<script>
+(function() {
+  const form = document.getElementById('formPotonganFilter');
+  const hidMetode = document.getElementById('hidFilterMetode');
+  const hidStatus = document.getElementById('hidFilterStatus');
+  const hidBulan = document.getElementById('hidFilterBulan');
+  const btnTPP = document.getElementById('btnMetodeTPP');
+  const btnNon = document.getElementById('btnStatusNon');
+
+  function syncConstraints() {
+    if (!hidMetode || !hidStatus) return;
+    if (hidMetode.value === 'TPP') {
+      if (btnNon) btnNon.disabled = true;
+      if (hidStatus.value === 'Non') hidStatus.value = 'ASN';
+    } else if (btnNon) {
+      btnNon.disabled = false;
+    }
+    if (hidStatus.value === 'Non') {
+      if (btnTPP) btnTPP.disabled = true;
+      if (hidMetode.value === 'TPP') hidMetode.value = 'Gaji';
+    } else if (btnTPP) {
+      btnTPP.disabled = false;
+    }
+  }
+  syncConstraints();
+
+  window.togglePotMetode = function(val) {
+    if (hidMetode.value === val) {
+      hidMetode.value = 'semua';
+    } else {
+      hidMetode.value = val;
+      if (val === 'TPP') {
+        hidStatus.value = 'ASN';
+      }
+    }
+    form.submit();
+  };
+
+  window.togglePotStatus = function(val) {
+    if (hidStatus.value === val) {
+      hidStatus.value = 'semua';
+    } else {
+      hidStatus.value = val;
+      if (val === 'Non') {
+        hidMetode.value = 'Gaji';
+      }
+    }
+    form.submit();
+  };
+
+  window.togglePotBulan = function(blnNum, btnEl) {
+    const cur = hidBulan.value ? hidBulan.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+    } else {
+      cur.push(blnNum);
+    }
+    cur.sort((a, b) => a - b);
+    hidBulan.value = cur.join(',');
+    form.submit();
+  };
+})();
+</script>
 
 <!-- Ringkasan Potongan Kas SP (Rincian Masing-Masing Jenis) -->
 <style>
@@ -1423,7 +1584,7 @@ require_once __DIR__ . '/header.php';
     <table class="table" id="tablePotongan">
       <thead>
         <tr>
-          <th class="th-excel-filter" data-excel-col="no" data-excel-label="No." style="width: 82px;">
+          <th class="th-excel-filter" data-excel-col="no" data-excel-label="No." style="width: 72px;">
             <div class="th-excel-wrap">
               <span>No.</span>
               <button type="button" class="excel-th-btn" title="Sort & Filter No." aria-label="Sort & Filter No.">
@@ -1431,7 +1592,7 @@ require_once __DIR__ . '/header.php';
               </button>
             </div>
           </th>
-          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 132px;">
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 120px;">
             <div class="th-excel-wrap">
               <span>Tanggal</span>
               <button type="button" class="excel-th-btn" title="Sort & Filter Tanggal" aria-label="Sort & Filter Tanggal">
@@ -1439,18 +1600,19 @@ require_once __DIR__ . '/header.php';
               </button>
             </div>
           </th>
-          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 185px;">
-            <div class="th-excel-wrap">
-              <span>Jenis</span>
-              <button type="button" class="excel-th-btn" title="Sort & Filter Jenis" aria-label="Sort & Filter Jenis">
-                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
-              </button>
-            </div>
-          </th>
+          <th style="width: 128px; white-space: nowrap;">ID Anggota</th>
           <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama">
             <div class="th-excel-wrap">
               <span>Nama</span>
               <button type="button" class="excel-th-btn" title="Sort & Filter Nama" aria-label="Sort & Filter Nama">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 175px;">
+            <div class="th-excel-wrap">
+              <span>Jenis</span>
+              <button type="button" class="excel-th-btn" title="Sort & Filter Jenis" aria-label="Sort & Filter Jenis">
                 <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
               </button>
             </div>
@@ -1462,7 +1624,7 @@ require_once __DIR__ . '/header.php';
       </thead>
       <tbody>
         <?php if (empty($listPotongan)): ?>
-          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
+          <tr><td colspan="8" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
         <?php else: ?>
           <?php foreach ($listPotongan as $row): ?>
             <tr class="potongan-data-row"
@@ -1473,6 +1635,8 @@ require_once __DIR__ . '/header.php';
                 data-nama="<?= htmlspecialchars($row['nama_anggota']) ?>">
               <td style="text-align: center; font-weight: 600; color: var(--text-muted); white-space: nowrap;"><?= (int)$row['no_urut'] ?></td>
               <td style="white-space: nowrap;"><?= tgl_dmy($row['tanggal']) ?></td>
+              <td style="white-space: nowrap; font-weight: 600; color: var(--text-muted); font-size: 0.82rem;"><?= htmlspecialchars($row['no_anggota']) ?></td>
+              <td style="font-weight: 600; color: var(--secondary);"><?= htmlspecialchars($row['nama_anggota']) ?></td>
               <td>
                 <?php if ($row['modul'] === 'simpanan'): ?>
                   <span class="badge badge-info" style="font-weight: 700;"><?= htmlspecialchars($row['jenis']) ?></span>
@@ -1483,10 +1647,6 @@ require_once __DIR__ . '/header.php';
                   <div style="font-weight: 700; color: var(--secondary);"><?= htmlspecialchars($row['jenis']) ?></div>
                   <small style="color: var(--text-muted);">Angsuran ke-<?= $row['angsuran_ke'] ?>/<?= $row['lama_bulan'] ?></small>
                 <?php endif; ?>
-              </td>
-              <td>
-                <div style="font-weight: 600; color: var(--secondary);"><?= htmlspecialchars($row['nama_anggota']) ?></div>
-                <small style="color: var(--text-muted);"><?= htmlspecialchars($row['no_anggota']) ?></small>
               </td>
               <?php if ($row['modul'] === 'angsuran'): ?>
                 <td class="table-amount" style="white-space: nowrap;">

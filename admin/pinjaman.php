@@ -365,38 +365,41 @@ require_once __DIR__ . '/header.php';
   </div>
 
   <div class="table-freeze-container">
-    <table class="table" id="tablePinjaman">
+    <table class="table" id="tablePinjaman" style="font-size: 0.8rem;">
       <thead>
         <tr>
-          <th><a class="th-sort-link" href="<?= pinj_sort_url('no_pinjaman', $sortBy, $sortDir, $filterStatus) ?>">No. Pinjaman <?= pinj_sort_icon('no_pinjaman', $sortBy, $sortDir) ?></a></th>
-          <th><a class="th-sort-link" href="<?= pinj_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Anggota <?= pinj_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
-          <th><a class="th-sort-link" href="<?= pinj_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tgl Pencairan <?= pinj_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
-          <th style="text-align: right;">Plafon Pinjaman (Rp)</th>
-          <th>Tenor / Bunga</th>
-          <th style="text-align: right;">Cicilan/Bulan (Rp)</th>
-          <th style="text-align: right;">Total Dibayar (Rp)</th>
-          <th style="text-align: right;">Sisa Pinjaman (Rp)</th>
-          <th>Status</th>
-          <th class="no-print" style="text-align: center;">Aksi</th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= pinj_sort_url('no_pinjaman', $sortBy, $sortDir, $filterStatus) ?>">No.<br>Pinjaman <?= pinj_sort_icon('no_pinjaman', $sortBy, $sortDir) ?></a></th>
+          <th style="line-height: 1.2; white-space: nowrap;">ID<br>Anggota</th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= pinj_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Nama<br>Anggota <?= pinj_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= pinj_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tgl<br>Pencairan <?= pinj_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
+          <th style="text-align: right; line-height: 1.2;">Plafon<br>Pinjaman (Rp)</th>
+          <th style="line-height: 1.2;">Tenor /<br>Bunga</th>
+          <th style="text-align: right; line-height: 1.2;">Cicilan /<br>Bulan (Rp)</th>
+          <th style="text-align: right; line-height: 1.2;">Total<br>Dibayar (Rp)</th>
+          <th style="text-align: right; line-height: 1.2;">Sisa<br>Pinjaman (Rp)</th>
+          <th style="line-height: 1.2;">Status</th>
+          <th class="no-print" style="text-align: center; line-height: 1.2;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listPinjaman)): ?>
-          <tr><td colspan="10" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pinjaman yang terdaftar.</td></tr>
+          <tr><td colspan="11" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pinjaman yang terdaftar.</td></tr>
         <?php else: ?>
           <?php foreach ($listPinjaman as $p): 
             $sisaPokok = max(0, (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar']);
             $isLunas = ($sisaPokok <= 0) || ($p['status'] === 'lunas');
           ?>
             <tr class="loan-row-clickable" onclick="openDetailPinjaman(<?= $p['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat detail rincian pembayaran pinjaman <?= htmlspecialchars($p['no_pinjaman']) ?>">
-              <td>
-                <span class="badge badge-info" style="font-weight: 700; font-size: 0.82rem; cursor: pointer;">
+              <td style="white-space: nowrap;">
+                <span class="badge badge-info" style="font-weight: 700; font-size: 0.78rem; cursor: pointer;">
                   <?= htmlspecialchars($p['no_pinjaman']) ?>
                 </span>
               </td>
-              <td>
-                <div style="font-weight: 600; color: var(--secondary);"><?= htmlspecialchars($p['nama_anggota']) ?></div>
-                <small style="color:var(--text-subtle);"><?= htmlspecialchars($p['no_anggota']) ?></small>
+              <td style="white-space: nowrap; font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">
+                <?= htmlspecialchars($p['no_anggota']) ?>
+              </td>
+              <td style="font-weight: 600; color: var(--secondary);">
+                <?= htmlspecialchars($p['nama_anggota']) ?>
               </td>
               <td><?= date('d/m/Y', strtotime($p['tanggal_pencairan'] ?? $p['tanggal_pengajuan'])) ?></td>
               <td class="table-amount"><?= nominal($p['jumlah_pinjaman']) ?></td>

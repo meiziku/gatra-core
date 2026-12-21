@@ -577,25 +577,26 @@ include 'header.php';
   </div>
 
   <div class="table-freeze-container">
-    <table class="table" id="tableSimpananPendidikan">
+    <table class="table" id="tableSimpananPendidikan" style="font-size: 0.8rem;">
       <thead>
         <tr>
-          <th><a class="th-sort-link" href="<?= sp_sort_url('no_rekening', $sortBy, $sortDir, $filterStatus) ?>">No. Rekening <?= sp_sort_icon('no_rekening', $sortBy, $sortDir) ?></a></th>
-          <th><a class="th-sort-link" href="<?= sp_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tanggal <?= sp_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
-          <th><a class="th-sort-link" href="<?= sp_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Anggota <?= sp_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
-          <th style="text-align: right;">Target Dana (Rp)</th>
-          <th>Tenor</th>
-          <th style="text-align: right;">Setoran / Bln (Rp)</th>
-          <th style="min-width: 180px;">Progres Tabungan (Rp)</th>
-          <th>Jatuh Tempo</th>
-          <th>Status</th>
-          <th class="no-print" style="text-align: right; width: 140px;">Aksi</th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tanggal<br>Mulai <?= sp_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('no_rekening', $sortBy, $sortDir, $filterStatus) ?>">No.<br>Rekening <?= sp_sort_icon('no_rekening', $sortBy, $sortDir) ?></a></th>
+          <th style="line-height: 1.2; white-space: nowrap;">ID<br>Anggota</th>
+          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Nama<br>Anggota <?= sp_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
+          <th style="text-align: right; line-height: 1.2;">Target<br>Dana (Rp)</th>
+          <th style="line-height: 1.2;">Tenor</th>
+          <th style="text-align: right; line-height: 1.2;">Setoran<br>/ Bln (Rp)</th>
+          <th style="min-width: 155px; line-height: 1.2;">Progres<br>Tabungan</th>
+          <th style="line-height: 1.2;">Jatuh<br>Tempo</th>
+          <th style="line-height: 1.2;">Status</th>
+          <th class="no-print" style="text-align: right; width: 120px; line-height: 1.2;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSp)): ?>
           <tr>
-            <td colspan="10" style="text-align:center; padding: 36px; color: var(--text-subtle);">
+            <td colspan="11" style="text-align:center; padding: 36px; color: var(--text-subtle);">
               Belum ada data rekening simpanan pendidikan untuk filter ini.<br>
               <button type="button" class="btn btn-primary no-print" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
                 + Daftarkan Anggota Sekarang
@@ -617,40 +618,45 @@ include 'header.php';
                 'selesai' => 'Selesai (Diambil)',
                 'batal' => 'Batal'
             ][$item['status']] ?? ucfirst($item['status']);
+            $tglJatuhTempoCalc = (!empty($item['tanggal_mulai']) && (int)$item['tenor_bulan'] > 0)
+                ? date('Y-m-d', strtotime('+' . (int)$item['tenor_bulan'] . ' month', strtotime($item['tanggal_mulai'])))
+                : $item['tanggal_jatuh_tempo'];
           ?>
             <tr class="sp-row-clickable" onclick="lihatDetailSp(<?= (int)$item['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat Kartu Simpanan & Riwayat Pembayaran">
-              <td>
+              <td style="font-size: 0.82rem; white-space: nowrap;">
+                <?= tgl_dmy($item['tanggal_mulai']) ?>
+              </td>
+              <td style="white-space: nowrap;">
                 <strong style="color: var(--secondary);"><?= htmlspecialchars($item['no_rekening']) ?></strong>
               </td>
-              <td style="font-size: 0.85rem; white-space: nowrap;">
-                <?= tgl_dmy($item['tanggal_mulai']) ?>
+              <td style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600; white-space: nowrap;">
+                <?= htmlspecialchars($item['no_anggota']) ?>
               </td>
               <td>
                 <strong><?= htmlspecialchars($item['nama_anggota']) ?></strong>
-                <div style="font-size: 0.75rem; color: var(--text-muted);"><?= htmlspecialchars($item['no_anggota']) ?> &bull; <?= htmlspecialchars($item['no_telp'] ?? '-') ?></div>
               </td>
               <td class="table-amount" style="font-weight: 800; color: #047857;">
                 <?= nominal($item['target_dana']) ?>
               </td>
               <td>
                 <span class="badge badge-info" style="font-weight: 700;">
-                  <?= $item['tenor_bulan'] ?> Bulan (<?= round($item['tenor_bulan'] / 12) ?> Thn)
+                  <?= $item['tenor_bulan'] ?> Bln (<?= round($item['tenor_bulan'] / 12) ?> Thn)
                 </span>
               </td>
               <td class="table-amount" style="font-weight: 700;">
                 <?= nominal($item['setoran_bulanan']) ?>
               </td>
               <td>
-                <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 3px;">
-                  <span><strong><?= $item['total_setoran_kali'] ?></strong> / <?= $item['tenor_bulan'] ?> bln</span>
+                <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 3px;">
+                  <span><strong><?= $item['total_setoran_kali'] ?></strong>/<?= $item['tenor_bulan'] ?> bln</span>
                   <span style="font-weight: 700; color: var(--primary);"><?= nominal($item['total_setoran_nominal']) ?></span>
                 </div>
                 <div style="background: #e2e8f0; height: 7px; border-radius: 4px; overflow: hidden;">
                   <div style="background: <?= $progressPersen >= 100 ? '#10b981' : '#3b82f6' ?>; width: <?= $progressPersen ?>%; height: 100%;"></div>
                 </div>
               </td>
-              <td style="font-size: 0.85rem;">
-                <?= tgl_dmy($item['tanggal_jatuh_tempo']) ?>
+              <td style="font-size: 0.82rem; white-space: nowrap;">
+                <?= tgl_dmy($tglJatuhTempoCalc) ?>
               </td>
               <td>
                 <span class="badge <?= $statusBadgeClass ?>">

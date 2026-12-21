@@ -259,18 +259,20 @@ require_once __DIR__ . '/header.php';
             </div>
           </th>
 
-          <!-- Kolom Nama & NIK dengan Klik Sort -->
+          <!-- Kolom Nama dengan Klik Sort -->
           <th style="cursor: pointer; user-select: none;" onclick="window.location.href='anggota.php?sort=nama&order=<?= ($sort === 'nama' && $order === 'ASC') ? 'desc' : 'asc' ?>'" title="Klik untuk mengurutkan berdasarkan Nama">
             <div style="display:flex; align-items:center; gap:4px;">
-              Nama & NIK
+              Nama
               <span style="font-size:0.75rem; color:<?= $sort === 'nama' ? 'var(--primary)' : 'var(--text-subtle)' ?>;">
                 <?= $sort === 'nama' ? ($order === 'ASC' ? '▲' : '▼') : '↕' ?>
               </span>
             </div>
           </th>
 
+          <th>NIK</th>
           <th>Pekerjaan</th>
-          <th>Kontak & Alamat</th>
+          <th>Kontak</th>
+          <th>Alamat</th>
 
           <!-- Kolom Tanggal Bergabung dengan Klik Sort -->
           <th style="cursor: pointer; user-select: none;" onclick="window.location.href='anggota.php?sort=tanggal_bergabung&order=<?= ($sort === 'tanggal_bergabung' && $order === 'ASC') ? 'desc' : 'asc' ?>'" title="Klik untuk mengurutkan berdasarkan Tanggal Bergabung">
@@ -288,26 +290,22 @@ require_once __DIR__ . '/header.php';
       </thead>
       <tbody>
         <?php if (empty($listAnggota)): ?>
-          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
+          <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
         <?php else: ?>
           <?php foreach ($listAnggota as $ag): ?>
             <tr>
-              <td>
+              <td style="white-space: nowrap;">
                 <span class="badge badge-info" style="font-size:0.8rem;"><?= htmlspecialchars($ag['no_anggota']) ?></span>
               </td>
-              <td>
-                <div style="font-weight: 700; color: var(--secondary);"><?= htmlspecialchars($ag['nama']) ?></div>
-                <small style="color:var(--text-subtle);">NIK: <?= htmlspecialchars($ag['nik'] ?: '-') ?></small>
-              </td>
+              <td style="font-weight: 700; color: var(--secondary);"><?= htmlspecialchars($ag['nama']) ?></td>
+              <td style="font-family: monospace; font-size: 0.82rem; white-space: nowrap;"><?= htmlspecialchars($ag['nik'] ?: '-') ?></td>
               <td>
                 <span class="badge <?= ($ag['pekerjaan'] === 'ASN') ? 'badge-primary' : 'badge-neutral' ?>" style="font-size:0.75rem; <?= ($ag['pekerjaan'] === 'ASN') ? 'background: #dbeafe; color: #1e40af;' : '' ?>">
                   <?= htmlspecialchars($ag['pekerjaan'] ?: 'NON ASN') ?>
                 </span>
               </td>
-              <td>
-                <div><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></div>
-                <small style="color:var(--text-muted);"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></small>
-              </td>
+              <td style="white-space: nowrap;"><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></td>
+              <td style="font-size: 0.82rem; color: var(--text-muted);"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></td>
               <td><?= date('d/m/Y', strtotime($ag['tanggal_bergabung'])) ?></td>
               <td>
                 <span style="font-family: monospace; font-size:0.85rem; background:#f1f5f9; padding:2px 6px; border-radius:4px;">
