@@ -693,6 +693,10 @@ foreach ($shuListConfig as $pos) {
 $dataRekapShuAnggota = [];
 $totAllSP = 0; $totAllSHUSP = 0;
 $totAllSW = 0; $totAllSHUSW = 0;
+$totAllSM = 0;
+$totAllSPend = 0;
+$totAllAngsuranPokok = 0;
+$totAllSisaPinjaman = 0;
 $totAllJP = 0; $totAllSHUJP = 0;
 $totAllBungaManasuka = 0;
 $totAllSHUAnggota = 0;
@@ -718,6 +722,33 @@ if ($tab === 'rekap_shu' || $tab === 'pembagian_shu' || isset($_GET['export'])) 
         // 2. Simpanan Wajib Anggota
         $sw = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = $aid AND jenis_simpanan = 'wajib' AND tanggal <= '$tglSelesai'")->fetchColumn();
 
+        // 2b. Simpanan Manasuka (Sukarela) Anggota
+        $sm = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = $aid AND jenis_simpanan IN ('sukarela', 'manasuka') AND tanggal <= '$tglSelesai'")->fetchColumn();
+
+        // 2c. Simpanan Pendidikan Anggota (net: setoran positif - pengembalian negatif)
+        $sPend = (float)$db->query("
+            SELECT COALESCE(SUM(sps.nominal), 0)
+            FROM simpanan_pendidikan_setoran sps
+            JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
+            WHERE sp.anggota_id = $aid AND sps.tanggal_bayar <= '$tglSelesai'
+        ")->fetchColumn();
+
+        // 2d. Total Pembayaran Angsuran Pokok & Total Sisa Pinjaman Anggota
+        $totAngsuranPokok = (float)$db->query("
+            SELECT COALESCE(SUM(ag.angsuran_pokok), 0)
+            FROM angsuran ag
+            JOIN pinjaman p ON ag.pinjaman_id = p.id
+            WHERE p.anggota_id = $aid AND ag.tanggal_bayar <= '$tglSelesai'
+        ")->fetchColumn();
+
+        $totCairAnggota = (float)$db->query("
+            SELECT COALESCE(SUM(jumlah_pinjaman), 0)
+            FROM pinjaman
+            WHERE anggota_id = $aid AND tanggal_pencairan <= '$tglSelesai' AND status IN ('berjalan', 'lunas')
+        ")->fetchColumn();
+
+        $sisaPinjaman = max(0, $totCairAnggota - $totAngsuranPokok);
+
         // 3. Jasa Pinjaman (Bunga yang dibayar anggota)
         $jp = (float)$db->query("
             SELECT COALESCE(SUM(ag.angsuran_bunga), 0) 
@@ -742,24 +773,32 @@ if ($tab === 'rekap_shu' || $tab === 'pembagian_shu' || isset($_GET['export'])) 
         $totalDiterima = $shuSP + $shuSW + $shuJP + $bungaManasuka;
 
         $dataRekapShuAnggota[] = [
-            'id'             => $aid,
-            'no_anggota'     => $a['no_anggota'],
-            'nama'           => $a['nama'],
-            'pekerjaan'      => $a['pekerjaan'],
-            'sp'             => $sp,
-            'shu_sp'         => $shuSP,
-            'sw'             => $sw,
-            'shu_sw'         => $shuSW,
-            'jp'             => $jp,
-            'shu_jp'         => $shuJP,
-            'bunga_manasuka' => $bungaManasuka,
-            'total_diterima' => $totalDiterima
+            'id'                 => $aid,
+            'no_anggota'         => $a['no_anggota'],
+            'nama'               => $a['nama'],
+            'pekerjaan'          => $a['pekerjaan'],
+            'sp'                 => $sp,
+            'shu_sp'             => $shuSP,
+            'sw'                 => $sw,
+            'shu_sw'             => $shuSW,
+            'sm'                 => $sm,
+            's_pend'             => $sPend,
+            'tot_angsuran_pokok' => $totAngsuranPokok,
+            'sisa_pinjaman'      => $sisaPinjaman,
+            'jp'                 => $jp,
+            'shu_jp'             => $shuJP,
+            'bunga_manasuka'     => $bungaManasuka,
+            'total_diterima'     => $totalDiterima
         ];
 
         $totAllSP += $sp;
         $totAllSHUSP += $shuSP;
         $totAllSW += $sw;
         $totAllSHUSW += $shuSW;
+        $totAllSM += $sm;
+        $totAllSPend += $sPend;
+        $totAllAngsuranPokok += $totAngsuranPokok;
+        $totAllSisaPinjaman += $sisaPinjaman;
         $totAllJP += $jp;
         $totAllSHUJP += $shuJP;
         $totAllBungaManasuka += $bungaManasuka;
@@ -851,7 +890,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
         fputcsv($out, ['STATUS NERACA', '', $isNeracaBalance ? 'SEIMBANG (BALANCE)' : 'SELISIH: ' . rupiah($selisihNeraca)], ';', '"', '\\');
     } elseif ($tab === 'rekap_shu') {
         fputcsv($out, ['REKAPITULASI HAK SISA HASIL USAHA (SHU) PER ANGGOTA'], ';', '"', '\\');
-        fputcsv($out, ['No', 'No. Anggota', 'Nama Anggota', 'Simp. Pokok', 'Simp. Wajib', 'Jasa Pinjaman', 'SHU Pokok', 'SHU Wajib', 'SHU Pinjaman', 'Bunga Manasuka', 'Total Diterima'], ';', '"', '\\');
+        fputcsv($out, ['No', 'No. Anggota', 'Nama Anggota', 'Simp. Pokok', 'Simp. Wajib', 'Simp. Manasuka', 'Simp. Pendidikan', 'Total Angsuran Pokok', 'Total Sisa Pinjaman', 'Jasa Pinjaman', 'SHU Pokok', 'SHU Wajib', 'SHU Pinjaman', 'Bunga Manasuka', 'Total Diterima'], ';', '"', '\\');
         $no = 1;
         foreach ($dataRekapShuAnggota as $r) {
             fputcsv($out, [
@@ -860,6 +899,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
                 $r['nama'],
                 $r['sp'],
                 $r['sw'],
+                $r['sm'],
+                $r['s_pend'],
+                $r['tot_angsuran_pokok'],
+                $r['sisa_pinjaman'],
                 $r['jp'],
                 round($r['shu_sp']),
                 round($r['shu_sw']),
@@ -872,6 +915,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
             'TOTAL KESELURUHAN', '', '',
             $totAllSP,
             $totAllSW,
+            $totAllSM,
+            $totAllSPend,
+            $totAllAngsuranPokok,
+            $totAllSisaPinjaman,
             $totAllJP,
             round($totAllSHUSP),
             round($totAllSHUSW),
@@ -1603,35 +1650,47 @@ include __DIR__ . '/header.php';
 
     <style>
     /* Styling Header Spreadsheet Interaktif */
-    .table th.th-sortable {
+    #tableRekapShu th.th-sortable {
       cursor: pointer;
       user-select: none;
       position: relative;
       transition: background-color 0.15s ease, color 0.15s ease;
       border-right: 1px solid #cbd5e1;
-      padding: 10px 12px !important;
+      padding: 6px 6px !important;
+      line-height: 1.2;
+      font-size: 0.72rem;
+      vertical-align: middle;
     }
-    .table th.th-sortable:hover {
-      background-color: #e2e8f0 !important;
+    #tableRekapShu td {
+      padding: 6px 6px !important;
+      font-size: 0.76rem;
+      white-space: nowrap;
     }
-    .th-content {
+    #tableRekapShu .th-content {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 3px;
       width: 100%;
     }
-    .sort-icon {
+    #tableRekapShu .th-label {
+      display: inline-block;
+      line-height: 1.2;
+    }
+    #tableRekapShu .sort-icon {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 18px;
-      height: 18px;
-      font-size: 0.72rem;
+      width: 14px;
+      height: 14px;
+      font-size: 0.65rem;
       color: #94a3b8;
       border-radius: 3px;
       background: rgba(0,0,0,0.04);
       transition: all 0.15s ease;
       flex-shrink: 0;
+    }
+    .table th.th-sortable:hover {
+      background-color: #e2e8f0 !important;
     }
     .th-sortable:hover .sort-icon {
       color: var(--secondary);
@@ -1655,75 +1714,126 @@ include __DIR__ . '/header.php';
       background: #bae6fd;
       font-weight: 900;
     }
+    @media print {
+      @page {
+        size: landscape;
+        margin: 8mm;
+      }
+      #tableRekapShu {
+        min-width: 0 !important;
+        width: 100% !important;
+        font-size: 6.5pt !important;
+      }
+      #tableRekapShu th.th-sortable,
+      #tableRekapShu td {
+        padding: 3px 3px !important;
+        font-size: 6.5pt !important;
+        white-space: nowrap;
+      }
+      #tableRekapShu td.col-nama-rekap {
+        white-space: normal !important;
+      }
+      #tableRekapShu .sort-icon {
+        display: none !important;
+      }
+      .table-freeze-container {
+        overflow: visible !important;
+        max-height: none !important;
+      }
+    }
     </style>
 
     <div class="table-freeze-container" style="overflow-x: auto; max-width: 100%;">
-      <table class="table" id="tableRekapShu" style="min-width: 1300px; font-size: 0.82rem;">
+      <table class="table" id="tableRekapShu" style="min-width: 1220px; font-size: 0.78rem;">
         <thead>
           <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
-            <th class="th-sortable" data-col="0" data-type="number" style="width: 55px; text-align: center; white-space: nowrap;" title="Urutkan berdasarkan Nomor">
+            <th class="th-sortable" data-col="0" data-type="number" style="width: 38px; text-align: center;" title="Urutkan berdasarkan Nomor">
               <div class="th-content" style="justify-content: center;">
-                <span>No</span>
+                <span class="th-label">No</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="1" data-type="text" style="width: 130px; white-space: nowrap;" title="Urutkan berdasarkan Nomor Anggota">
+            <th class="th-sortable" data-col="1" data-type="text" style="width: 82px;" title="Urutkan berdasarkan Nomor Anggota">
               <div class="th-content">
-                <span>No. Anggota</span>
+                <span class="th-label">No.<br>Anggota</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="2" data-type="text" style="min-width: 170px; white-space: nowrap;" title="Urutkan berdasarkan Nama Anggota">
+            <th class="th-sortable" data-col="2" data-type="text" style="min-width: 145px;" title="Urutkan berdasarkan Nama Anggota">
               <div class="th-content">
-                <span>Nama Anggota</span>
+                <span class="th-label">Nama<br>Anggota</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="3" data-type="amount" style="text-align: right; width: 130px; white-space: nowrap;" title="Urutkan berdasarkan Simp. Pokok">
+            <th class="th-sortable" data-col="3" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Simp. Pokok">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>Simp. Pokok (Rp)</span>
+                <span class="th-label">Simp.<br>Pokok (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="4" data-type="amount" style="text-align: right; width: 130px; white-space: nowrap;" title="Urutkan berdasarkan Simp. Wajib">
+            <th class="th-sortable" data-col="4" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Simp. Wajib">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>Simp. Wajib (Rp)</span>
+                <span class="th-label">Simp.<br>Wajib (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="5" data-type="amount" style="text-align: right; width: 135px; white-space: nowrap;" title="Urutkan berdasarkan Jasa Pinjaman">
+            <th class="th-sortable" data-col="5" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Simp. Manasuka">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>Jasa Pinjaman (Rp)</span>
+                <span class="th-label">Simp.<br>Manasuka (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="6" data-type="amount" style="text-align: right; width: 130px; color: #1e40af; background: #eff6ff; white-space: nowrap;" title="Urutkan berdasarkan SHU Pokok">
+            <th class="th-sortable" data-col="6" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Simp. Pendidikan">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>SHU Pokok (Rp)</span>
+                <span class="th-label">Simp.<br>Pendidikan (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="7" data-type="amount" style="text-align: right; width: 130px; color: #1e40af; background: #eff6ff; white-space: nowrap;" title="Urutkan berdasarkan SHU Wajib">
+            <th class="th-sortable" data-col="7" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Total Pembayaran Angsuran Pokok">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>SHU Wajib (Rp)</span>
+                <span class="th-label">Total Angsuran<br>Pokok (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="8" data-type="amount" style="text-align: right; width: 135px; color: #1e40af; background: #eff6ff; white-space: nowrap;" title="Urutkan berdasarkan SHU Pinjaman">
+            <th class="th-sortable" data-col="8" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Total Sisa Pinjaman">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>SHU Pinjaman (Rp)</span>
+                <span class="th-label">Total Sisa<br>Pinjaman (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="9" data-type="amount" style="text-align: right; width: 140px; color: #047857; background: #ecfdf5; white-space: nowrap;" title="Urutkan berdasarkan Bunga Manasuka">
+            <th class="th-sortable" data-col="9" data-type="amount" style="text-align: right;" title="Urutkan berdasarkan Jasa Pinjaman">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>Bunga Manasuka (Rp)</span>
+                <span class="th-label">Jasa<br>Pinjaman (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
-            <th class="th-sortable" data-col="10" data-type="amount" style="text-align: right; width: 155px; color: #15803d; font-weight: 800; background: #dcfce7; white-space: nowrap;" title="Urutkan berdasarkan Total Diterima">
+            <th class="th-sortable" data-col="10" data-type="amount" style="text-align: right; color: #1e40af; background: #eff6ff;" title="Urutkan berdasarkan SHU Pokok">
               <div class="th-content" style="justify-content: flex-end;">
-                <span>Total Diterima (Rp)</span>
+                <span class="th-label">SHU<br>Pokok (Rp)</span>
+                <span class="sort-icon">⇅</span>
+              </div>
+            </th>
+            <th class="th-sortable" data-col="11" data-type="amount" style="text-align: right; color: #1e40af; background: #eff6ff;" title="Urutkan berdasarkan SHU Wajib">
+              <div class="th-content" style="justify-content: flex-end;">
+                <span class="th-label">SHU<br>Wajib (Rp)</span>
+                <span class="sort-icon">⇅</span>
+              </div>
+            </th>
+            <th class="th-sortable" data-col="12" data-type="amount" style="text-align: right; color: #1e40af; background: #eff6ff;" title="Urutkan berdasarkan SHU Pinjaman">
+              <div class="th-content" style="justify-content: flex-end;">
+                <span class="th-label">SHU<br>Pinjaman (Rp)</span>
+                <span class="sort-icon">⇅</span>
+              </div>
+            </th>
+            <th class="th-sortable" data-col="13" data-type="amount" style="text-align: right; color: #047857; background: #ecfdf5;" title="Urutkan berdasarkan Bunga Manasuka">
+              <div class="th-content" style="justify-content: flex-end;">
+                <span class="th-label">Bunga<br>Manasuka (Rp)</span>
+                <span class="sort-icon">⇅</span>
+              </div>
+            </th>
+            <th class="th-sortable" data-col="14" data-type="amount" style="text-align: right; color: #15803d; font-weight: 800; background: #dcfce7;" title="Urutkan berdasarkan Total Diterima">
+              <div class="th-content" style="justify-content: flex-end;">
+                <span class="th-label">Total<br>Diterima (Rp)</span>
                 <span class="sort-icon">⇅</span>
               </div>
             </th>
@@ -1731,24 +1841,28 @@ include __DIR__ . '/header.php';
         </thead>
         <tbody>
           <?php if (empty($dataRekapShuAnggota)): ?>
-            <tr><td colspan="11" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data transaksi anggota.</td></tr>
+            <tr><td colspan="15" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data transaksi anggota.</td></tr>
           <?php else: ?>
             <?php $no = 1; foreach ($dataRekapShuAnggota as $r): ?>
               <tr>
                 <td style="text-align: center;"><?= $no++ ?></td>
                 <td><strong><?= htmlspecialchars($r['no_anggota']) ?></strong></td>
-                <td>
+                <td class="col-nama-rekap">
                   <div style="font-weight: 600; color: var(--text-main);"><?= htmlspecialchars($r['nama']) ?></div>
                   <small style="color: var(--text-muted);"><?= htmlspecialchars($r['pekerjaan'] ?? '-') ?></small>
                 </td>
                 <td class="table-amount"><?= nominal($r['sp']) ?></td>
                 <td class="table-amount"><?= nominal($r['sw']) ?></td>
+                <td class="table-amount"><?= nominal($r['sm']) ?></td>
+                <td class="table-amount"><?= nominal($r['s_pend']) ?></td>
+                <td class="table-amount"><?= nominal($r['tot_angsuran_pokok']) ?></td>
+                <td class="table-amount"><?= nominal($r['sisa_pinjaman']) ?></td>
                 <td class="table-amount"><?= nominal($r['jp']) ?></td>
                 <td class="table-amount text-blue" style="font-weight: 700; background: #f8fafc;"><?= nominal($r['shu_sp']) ?></td>
                 <td class="table-amount text-blue" style="font-weight: 700; background: #f8fafc;"><?= nominal($r['shu_sw']) ?></td>
                 <td class="table-amount text-blue" style="font-weight: 700; background: #f8fafc;"><?= nominal($r['shu_jp']) ?></td>
                 <td class="table-amount text-green" style="font-weight: 600; background: #f0fdf4;"><?= nominal($r['bunga_manasuka']) ?></td>
-                <td class="table-amount text-green" style="font-weight: 900; font-size: 0.95rem; background: #ecfdf5;">
+                <td class="table-amount text-green" style="font-weight: 900; font-size: 0.88rem; background: #ecfdf5;">
                   <?= nominal($r['total_diterima']) ?>
                 </td>
               </tr>
@@ -1756,16 +1870,20 @@ include __DIR__ . '/header.php';
           <?php endif; ?>
         </tbody>
         <tfoot>
-          <tr style="background: #f1f5f9; font-weight: 900; border-top: 2px solid #cbd5e1; font-size: 0.85rem;">
-            <td colspan="3" style="padding: 14px 16px; text-transform: uppercase;">TOTAL KESELURUHAN</td>
+          <tr style="background: #f1f5f9; font-weight: 900; border-top: 2px solid #cbd5e1; font-size: 0.78rem;">
+            <td colspan="3" style="padding: 10px 8px; text-transform: uppercase;">TOTAL KESELURUHAN</td>
             <td class="table-amount"><?= nominal($totAllSP) ?></td>
             <td class="table-amount"><?= nominal($totAllSW) ?></td>
+            <td class="table-amount"><?= nominal($totAllSM) ?></td>
+            <td class="table-amount"><?= nominal($totAllSPend) ?></td>
+            <td class="table-amount"><?= nominal($totAllAngsuranPokok) ?></td>
+            <td class="table-amount"><?= nominal($totAllSisaPinjaman) ?></td>
             <td class="table-amount"><?= nominal($totAllJP) ?></td>
             <td class="table-amount text-blue" style="background: #dbeafe;"><?= nominal($totAllSHUSP) ?></td>
             <td class="table-amount text-blue" style="background: #dbeafe;"><?= nominal($totAllSHUSW) ?></td>
             <td class="table-amount text-blue" style="background: #dbeafe;"><?= nominal($totAllSHUJP) ?></td>
             <td class="table-amount text-green" style="background: #bbf7d0;"><?= nominal($totAllBungaManasuka) ?></td>
-            <td class="table-amount text-green" style="font-size: 1.05rem; background: #86efac;"><?= nominal($totAllSHUAnggota) ?></td>
+            <td class="table-amount text-green" style="font-size: 0.92rem; background: #86efac;"><?= nominal($totAllSHUAnggota) ?></td>
           </tr>
         </tfoot>
       </table>
