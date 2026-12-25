@@ -1,6 +1,6 @@
 <?php
 /**
- * Halaman Input & Data Simpanan - Admin Koperasi Gatra Mandiri
+ * Halaman Input & Data Simpanan - Admin Koperasi Gatra Teknika
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
@@ -21,12 +21,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
     // Tanggal dengan format dd/mm/yyyy
     $tanggal = parse_dmy_to_ymd($_POST['tanggal'] ?? '');
+    reject_if_period_locked($tanggal, 'simpanan.php');
     $keterangan = trim($_POST['keterangan'] ?? '');
     $petugas = $currentUser['nama_lengkap'];
 
     if ($anggota_id > 0 && $nominal > 0) {
-        $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas) VALUES (?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$anggota_id, $jenis_simpanan, $tipe_transaksi, $nominal, $tanggal, $keterangan, $petugas]);
+        $urutanInput = get_next_urutan_input($db);
+        $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas, urutan_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$anggota_id, $jenis_simpanan, $tipe_transaksi, $nominal, $tanggal, $keterangan, $petugas, $urutanInput]);
         set_flash('success', 'Transaksi simpanan sebesar <strong>' . rupiah($nominal) . '</strong> berhasil disimpan!');
     } else {
         set_flash('error', 'Silakan pilih anggota dan masukkan nominal yang valid.');
@@ -50,6 +52,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $keterangan = trim($_POST['keterangan'] ?? '');
 
     if ($simpanan_id > 0 && $anggota_id > 0 && $nominal > 0) {
+        $stOldTgl = $db->prepare("SELECT tanggal FROM simpanan WHERE id = ?");
+        $stOldTgl->execute([$simpanan_id]);
+        reject_if_period_locked([$stOldTgl->fetchColumn(), $tanggal], 'simpanan.php');
         $stmt = $db->prepare("UPDATE simpanan SET anggota_id = ?, jenis_simpanan = ?, tipe_transaksi = ?, nominal = ?, tanggal = ?, keterangan = ? WHERE id = ?");
         $stmt->execute([$anggota_id, $jenis_simpanan, $tipe_transaksi, $nominal, $tanggal, $keterangan, $simpanan_id]);
         set_flash('success', 'Transaksi simpanan sebesar <strong>' . rupiah($nominal) . '</strong> berhasil diperbarui.');
@@ -64,6 +69,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'hapus_simpanan') {
     $simpananId = (int)($_POST['simpanan_id'] ?? 0);
     if ($simpananId > 0) {
+        $stOldTgl = $db->prepare("SELECT tanggal FROM simpanan WHERE id = ?");
+        $stOldTgl->execute([$simpananId]);
+        reject_if_period_locked($stOldTgl->fetchColumn(), 'simpanan.php');
         $db->prepare("DELETE FROM simpanan WHERE id = ?")->execute([$simpananId]);
         set_flash('success', 'Catatan transaksi simpanan berhasil dihapus.');
     } else {
@@ -82,23 +90,74 @@ $totalWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nomin
 $totalSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='sukarela'")->fetchColumn() ?: 0;
 $totalSemua = $totalPokok + $totalWajib + $totalSukarela;
 
-// Ambil list transaksi simpanan
-$listSimpanan = $db->query("
-    SELECT s.*, a.nama as nama_anggota, a.no_anggota 
-    FROM simpanan s
-    JOIN anggota a ON s.anggota_id = a.id
-    ORDER BY s.tanggal DESC, s.id DESC
-")->fetchAll();
+// Filter Tahun (Default = Tahun Buku Aktif, persist di sesi agar performa tetap ringan lintas tahun)
+$tahunBukuAktif = get_tahun_buku_aktif();
+if (isset($_GET['filter_tahun'])) {
+    $rawThn = trim((string)$_GET['filter_tahun']);
+    $_SESSION['gatra_filters']['simpanan_tahun'] = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
+}
+$filterTahun = $_SESSION['gatra_filters']['simpanan_tahun'] ?? (string)$tahunBukuAktif;
+
+$availYearsSimp = [$tahunBukuAktif => true];
+foreach ($db->query("SELECT DISTINCT substr(tanggal, 1, 4) FROM simpanan")->fetchAll(PDO::FETCH_COLUMN) as $ys) {
+    $yi = (int)$ys;
+    if ($yi >= 2000 && $yi <= 2100) $availYearsSimp[$yi] = true;
+}
+krsort($availYearsSimp);
+
+// Ambil list transaksi simpanan sesuai filter tahun
+if ($filterTahun !== 'semua' && is_numeric($filterTahun)) {
+    $thnInt = (int)$filterTahun;
+    $stmtListSimp = $db->prepare("
+        SELECT s.*, a.nama as nama_anggota, a.no_anggota 
+        FROM simpanan s
+        JOIN anggota a ON s.anggota_id = a.id
+        WHERE s.tanggal BETWEEN ? AND ?
+        ORDER BY s.tanggal DESC, s.id DESC
+    ");
+    $stmtListSimp->execute([sprintf('%04d-01-01', $thnInt), sprintf('%04d-12-31', $thnInt)]);
+    $listSimpanan = $stmtListSimp->fetchAll();
+} else {
+    $listSimpanan = $db->query("
+        SELECT s.*, a.nama as nama_anggota, a.no_anggota 
+        FROM simpanan s
+        JOIN anggota a ON s.anggota_id = a.id
+        ORDER BY s.tanggal DESC, s.id DESC
+    ")->fetchAll();
+}
 
 $pageTitle = 'Simpanan Anggota';
-$pageSubtitle = 'Input transaksi dan kelola data simpanan pokok, wajib, dan sukarela';
+$pageSubtitle = 'Input transaksi dan kelola data simpanan pokok, wajib, dan manasuka';
 $activePage = 'simpanan';
 
 require_once __DIR__ . '/header.php';
 ?>
 
-<!-- Ringkasan Jenis Simpanan -->
-<div class="stats-grid">
+<style>
+#tableSimpanan {
+  width: 100%;
+  table-layout: fixed;
+  font-size: 0.75rem;
+}
+#tableSimpanan th,
+#tableSimpanan td {
+  padding: 5px 6px !important;
+  vertical-align: middle;
+}
+#tableSimpanan td.col-ellipsis {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tableSimpanan .badge {
+  font-size: 0.69rem;
+  padding: 2px 6px;
+}
+</style>
+
+<!-- Ringkasan Jenis Simpanan (1 Baris Full & Split) -->
+<div class="stats-row-4">
   <div class="stat-card">
     <div>
       <div class="stat-title">Simpanan Pokok</div>
@@ -123,7 +182,7 @@ require_once __DIR__ . '/header.php';
 
   <div class="stat-card">
     <div>
-      <div class="stat-title">Simpanan Sukarela</div>
+      <div class="stat-title">Simpanan Manasuka</div>
       <div class="stat-value text-green"><?= rupiah($totalSukarela) ?></div>
       <div class="stat-hint">Dapat disetor / ditarik kapan saja</div>
     </div>
@@ -146,96 +205,98 @@ require_once __DIR__ . '/header.php';
 
 <!-- Main Table Card -->
 <div class="card">
-  <div class="card-header">
-    <h3>Daftar Riwayat Simpanan Anggota</h3>
-    <div class="card-header-actions">
-      <input type="text" class="form-control" style="width: 240px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama atau No. Anggota..." data-table-search="tableSimpanan">
-      <button type="button" class="btn btn-primary" onclick="openModal('modalTambahSimpanan')">
-        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+  <div class="card-header" style="padding: 14px 18px;">
+    <div>
+      <h3 style="margin: 0;">Daftar Riwayat Simpanan Anggota</h3>
+      <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="simpananVisibleCount"><?= count($listSimpanan) ?></strong><span id="simpananTotalSuffix"></span> transaksi</p>
+    </div>
+    <div class="card-header-actions" style="gap: 6px; flex-wrap: wrap;">
+      <input type="text" id="simpananQuickSearch" class="form-control" style="width: 195px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari nama, jenis, keterangan...">
+      <form method="GET" action="simpanan.php" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+        <select name="filter_tahun" class="form-control" title="Filter Tahun Transaksi" style="width:auto;padding:5px 8px;font-size:0.78rem;font-weight:700;height:auto;">
+          <?php foreach (array_keys($availYearsSimp) as $yOpt): ?>
+            <option value="<?= (int)$yOpt ?>" <?= ((string)$yOpt === (string)$filterTahun) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
+          <?php endforeach; ?>
+          <option value="semua" <?= ($filterTahun === 'semua') ? 'selected' : '' ?>>Semua Tahun</option>
+        </select>
+        <button type="submit" class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
+      </form>
+      <button type="button" class="btn btn-primary btn-sm" style="padding: 7px 14px; font-size: 0.82rem;" onclick="openModal('modalTambahSimpanan')">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Simpanan
       </button>
     </div>
   </div>
 
-  <div class="table-freeze-container">
-    <table class="table" id="tableSimpanan">
+  <div class="table-freeze-container" id="simpananFreezeContainer" style="overflow-x: hidden;">
+    <table class="table table-cv" id="tableSimpanan">
       <thead>
         <tr>
-          <th>ID</th>
-          <th>Tanggal</th>
-          <th>No. Anggota</th>
-          <th>Nama Anggota</th>
-          <th>Jenis Simpanan</th>
-          <th>Tipe</th>
-          <th style="text-align: right; width: 140px;">Nominal (Rp)</th>
-          <th>Keterangan</th>
-          <th style="width: 90px; text-align: center;">Aksi</th>
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 88px;">
+            <div class="th-excel-wrap"><span>Tanggal</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 24%;">
+            <div class="th-excel-wrap"><span>Nama Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 102px;">
+            <div class="th-excel-wrap"><span>Jenis</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="tipe" data-excel-label="Tipe" style="width: 74px;">
+            <div class="th-excel-wrap"><span>Tipe</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nominal" data-excel-label="Nominal" style="width: 112px; text-align: right;">
+            <div class="th-excel-wrap right"><span>Nominal</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="keterangan" data-excel-label="Keterangan">
+            <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th style="width: 68px; text-align: center;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSimpanan)): ?>
-          <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi simpanan.</td></tr>
+          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi simpanan.</td></tr>
         <?php else: ?>
-          <?php foreach ($listSimpanan as $s): ?>
-            <tr>
-              <td>#<?= $s['id'] ?></td>
-              <td><?= date('d/m/Y', strtotime($s['tanggal'])) ?></td>
-              <td><strong><?= htmlspecialchars($s['no_anggota']) ?></strong></td>
-              <td><?= htmlspecialchars($s['nama_anggota']) ?></td>
-              <td>
-                <span class="badge badge-info">
-                  Simpanan <?= ucfirst($s['jenis_simpanan']) ?>
-                </span>
+          <?php foreach ($listSimpanan as $s):
+            $jenisDisplay = ($s['jenis_simpanan'] === 'sukarela' || $s['jenis_simpanan'] === 'manasuka')
+                ? 'Manasuka'
+                : ucfirst($s['jenis_simpanan']);
+            $tipeDisplay = ucfirst($s['tipe_transaksi']);
+            $tglDmy = date('d/m/Y', strtotime($s['tanggal']));
+            $ketRaw = trim($s['keterangan'] ?? '');
+            $ketFilter = ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) ? $ketRaw : '-';
+          ?>
+            <tr data-excel-row data-id="<?= (int)$s['id'] ?>"
+                data-tanggal="<?= htmlspecialchars($tglDmy) ?>"
+                data-tanggal-ymd="<?= htmlspecialchars($s['tanggal']) ?>"
+                data-nama="<?= htmlspecialchars($s['nama_anggota']) ?>"
+                data-jenis="<?= htmlspecialchars($jenisDisplay) ?>"
+                data-tipe="<?= htmlspecialchars($tipeDisplay) ?>"
+                data-nominal="<?= (float)$s['nominal'] ?>"
+                data-keterangan="<?= htmlspecialchars($ketFilter) ?>">
+              <td class="nw"><?= $tglDmy ?></td>
+              <td class="col-ellipsis fw-6 c-sec" title="<?= htmlspecialchars($s['nama_anggota']) ?>"><?= htmlspecialchars($s['nama_anggota']) ?></td>
+              <td class="nw"><span class="badge badge-info"><?= htmlspecialchars($jenisDisplay) ?></span></td>
+              <td class="nw"><span class="badge <?= $s['tipe_transaksi'] === 'setor' ? 'badge-success' : 'badge-danger' ?>"><?= htmlspecialchars($tipeDisplay) ?></span></td>
+              <td class="table-amount nw <?= $s['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>"><?= ($s['tipe_transaksi'] === 'setor' ? '+' : '-') ?> <?= nominal($s['nominal']) ?></td>
+              <td class="col-ellipsis" title="<?= htmlspecialchars($ketFilter) ?>">
+                <?php if ($ketRaw === 'TF'): ?><span class="badge badge-info fw-7">TF</span>
+                <?php elseif ($ketRaw === 'Gaji'): ?><span class="badge fw-7" style="background:#8b5cf6;color:#fff">Gaji</span>
+                <?php elseif ($ketRaw === 'TPP'): ?><span class="badge badge-warning fw-7">TPP</span>
+                <?php elseif ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0): ?><span class="c-mut"><?= htmlspecialchars($ketRaw) ?></span>
+                <?php else: ?><span style="color:var(--text-subtle)">-</span><?php endif; ?>
               </td>
-              <td>
-                <span class="badge <?= $s['tipe_transaksi'] === 'setor' ? 'badge-success' : 'badge-danger' ?>">
-                  <?= ucfirst($s['tipe_transaksi']) ?>
-                </span>
-              </td>
-              <td class="table-amount <?= $s['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>">
-                <?= ($s['tipe_transaksi'] === 'setor' ? '+' : '-') ?> <?= nominal($s['nominal']) ?>
-              </td>
-              <td>
-                <?php 
-                  $ket = trim($s['keterangan'] ?? '');
-                  if ($ket === 'Langsung'): ?>
-                    <span class="badge badge-success" style="font-size:0.75rem; font-weight:700;">Langsung</span>
-                <?php elseif ($ket === 'TF'): ?>
-                    <span class="badge badge-info" style="font-size:0.75rem; font-weight:700;">TF</span>
-                <?php elseif ($ket === 'Gaji'): ?>
-                    <span class="badge" style="font-size:0.75rem; font-weight:700; background-color:#8b5cf6; color:#fff;">Gaji</span>
-                <?php elseif ($ket === 'TPP'): ?>
-                    <span class="badge badge-warning" style="font-size:0.75rem; font-weight:700;">TPP</span>
-                <?php elseif ($ket !== ''): ?>
-                    <small style="color:var(--text-muted);"><?= htmlspecialchars($ket) ?></small>
-                <?php else: ?>
-                    <span style="color:var(--text-subtle);">-</span>
-                <?php endif; ?>
-              </td>
-              <td style="text-align: center; white-space: nowrap;">
-                <div style="display: inline-flex; gap: 6px; align-items: center; justify-content: center;">
-                  <button type="button" class="btn btn-outline btn-sm" style="color: var(--primary); border-color: #a7f3d0; padding: 4px 8px;" onclick='openEditSimpanan(<?= json_encode([
-                    "id" => $s["id"],
-                    "anggota_id" => $s["anggota_id"],
-                    "nama_anggota" => $s["nama_anggota"],
-                    "no_anggota" => $s["no_anggota"],
-                    "jenis_simpanan" => $s["jenis_simpanan"],
-                    "tipe_transaksi" => $s["tipe_transaksi"],
-                    "nominal" => (float)$s["nominal"],
-                    "nominal_formatted" => number_format((float)$s["nominal"], 0, ',', '.'),
-                    "tanggal" => date("d/m/Y", strtotime($s["tanggal"])),
-                    "tanggal_ymd" => $s["tanggal"],
-                    "keterangan" => $s["keterangan"] ?? ""
-                  ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Edit Transaksi">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                  </button>
-                  <button type="button" class="btn btn-outline btn-sm" style="color: var(--danger); border-color: #fee2e2; padding: 4px 8px;" onclick="openHapusSimpanan(<?= $s['id'] ?>, '<?= htmlspecialchars(addslashes($s['nama_anggota'])) ?>', '<?= rupiah($s['nominal']) ?>')" title="Hapus Transaksi">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                  </button>
+              <td class="tc nw">
+                <div class="act-grp-xs">
+                  <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-edit"/></svg></button>
+                  <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button>
                 </div>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="simpananFilterEmptyRow" style="display: none;">
+            <td colspan="7" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada transaksi yang cocok dengan filter / pencarian.</td>
+          </tr>
         <?php endif; ?>
       </tbody>
     </table>
@@ -250,6 +311,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalTambahSimpanan')">&times;</button>
     </div>
     <form method="POST" action="simpanan.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="tambah_simpanan">
       <div class="modal-body">
         
@@ -273,32 +335,7 @@ require_once __DIR__ . '/header.php';
               </div>
             </div>
 
-            <div id="simpananAnggotaList" style="max-height: 220px; overflow-y: auto;">
-              <div class="simpanan-anggota-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">
-                -- Batalkan Pilihan --
-              </div>
-              <?php foreach ($daftarAnggota as $ag): 
-                $searchKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
-              ?>
-                <div class="simpanan-anggota-opt" 
-                     data-id="<?= $ag['id'] ?>"
-                     data-nama="<?= htmlspecialchars($ag['nama']) ?>"
-                     data-no="<?= htmlspecialchars($ag['no_anggota']) ?>"
-                     data-text="<?= htmlspecialchars($searchKey) ?>"
-                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9; transition: background 0.15s ease;">
-                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;">
-                    <?= htmlspecialchars($ag['nama']) ?>
-                  </div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
-                    No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong>
-                  </div>
-                </div>
-              <?php endforeach; ?>
-
-              <div id="simpananAnggotaEmpty" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
-                Tidak ada anggota yang cocok dengan pencarian.
-              </div>
-            </div>
+            <div id="simpananAnggotaList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -312,7 +349,7 @@ require_once __DIR__ . '/header.php';
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="sukarela">
-              <span class="radio-pill-text">Simpanan Sukarela</span>
+              <span class="radio-pill-text">Simpanan Manasuka</span>
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="pokok">
@@ -356,31 +393,10 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Keterangan (Radio Button Horizontal) -->
+        <!-- Keterangan -->
         <div class="form-group">
-          <label class="form-label" style="font-weight: 600; display: block; margin-bottom: 6px;">Keterangan / Metode Transaksi</label>
-          <div class="radio-pill-group">
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Langsung">
-              <span class="radio-pill-text">Langsung</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TF">
-              <span class="radio-pill-text">TF (Transfer)</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Gaji">
-              <span class="radio-pill-text">Potong Gaji</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TPP">
-              <span class="radio-pill-text">Potong TPP</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="" checked>
-              <span class="radio-pill-text" style="color: var(--text-muted);">- Kosong / Bebas -</span>
-            </label>
-          </div>
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
         </div>
 
       </div>
@@ -408,6 +424,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditSimpanan')">&times;</button>
     </div>
     <form method="POST" action="simpanan.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_simpanan">
       <input type="hidden" name="simpanan_id" id="edit_simpanan_id">
       <input type="hidden" name="anggota_id" id="edit_simpanan_anggota_id" required>
@@ -430,26 +447,7 @@ require_once __DIR__ . '/header.php';
                 <input type="text" id="editSimpananAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="editSimpananAnggotaList" style="max-height: 220px; overflow-y: auto;">
-              <?php foreach ($semuaAnggota as $ag):
-                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
-              ?>
-                <div class="edit-simpanan-anggota-opt"
-                     data-id="<?= $ag['id'] ?>"
-                     data-nama="<?= htmlspecialchars($ag['nama']) ?>"
-                     data-no="<?= htmlspecialchars($ag['no_anggota']) ?>"
-                     data-text="<?= htmlspecialchars($sKey) ?>"
-                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9; transition: background 0.15s ease;">
-                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
-                    No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong>
-                  </div>
-                </div>
-              <?php endforeach; ?>
-              <div id="editSimpananAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
-                Tidak ada anggota yang cocok dengan pencarian.
-              </div>
-            </div>
+            <div id="editSimpananAnggotaList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -463,7 +461,7 @@ require_once __DIR__ . '/header.php';
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="sukarela" id="edit_js_sukarela">
-              <span class="radio-pill-text">Simpanan Sukarela</span>
+              <span class="radio-pill-text">Simpanan Manasuka</span>
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="pokok" id="edit_js_pokok">
@@ -507,31 +505,10 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Keterangan (Radio Horizontal) -->
+        <!-- Keterangan -->
         <div class="form-group">
-          <label class="form-label" style="font-weight: 600; display: block; margin-bottom: 6px;">Keterangan / Metode Transaksi</label>
-          <div class="radio-pill-group">
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Langsung" id="edit_ket_langsung">
-              <span class="radio-pill-text">Langsung</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TF" id="edit_ket_tf">
-              <span class="radio-pill-text">TF (Transfer)</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Gaji" id="edit_ket_gaji">
-              <span class="radio-pill-text">Potong Gaji</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TPP" id="edit_ket_tpp">
-              <span class="radio-pill-text">Potong TPP</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="" id="edit_ket_kosong">
-              <span class="radio-pill-text" style="color: var(--text-muted);">- Kosong / Bebas -</span>
-            </label>
-          </div>
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" id="edit_simpanan_keterangan" class="form-control" placeholder="Isi keterangan (opsional)...">
         </div>
 
       </div>
@@ -559,6 +536,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalHapusSimpanan')">&times;</button>
     </div>
     <form method="POST" action="simpanan.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="hapus_simpanan">
       <input type="hidden" name="simpanan_id" id="hapus_simpanan_id">
       <div class="modal-body">
@@ -634,172 +612,76 @@ require_once __DIR__ . '/header.php';
 </style>
 
 <script>
+const SIMP_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama']], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const SIMP_SEMUA_ANGGOTA = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama']], $semuaAnggota), JSON_UNESCAPED_UNICODE) ?>;
+let editSimpAnggotaDD = null;
+
 document.addEventListener('DOMContentLoaded', function() {
-  const trigger = document.getElementById('simpananAnggotaTrigger');
-  const menu = document.getElementById('simpananAnggotaMenu');
-  const searchInput = document.getElementById('simpananAnggotaSearch');
-  const emptyNotice = document.getElementById('simpananAnggotaEmpty');
-  const options = document.querySelectorAll('#simpananAnggotaList .simpanan-anggota-opt');
-  const hiddenId = document.getElementById('hidden_anggota_simpanan_id');
-  const triggerText = document.getElementById('simpananAnggotaTriggerText');
+  const renderAnggotaOpt = (it, esc) => `<div style="font-weight:700;color:var(--secondary);font-size:0.88rem;">${esc(it.nama)}</div><div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">No. Anggota: <strong style="color:var(--primary);">${esc(it.no)}</strong></div>`;
 
-  if (trigger && menu) {
-    trigger.addEventListener('click', function(e) {
-      e.stopPropagation();
-      const isVisible = menu.style.display === 'block';
-      if (isVisible) {
-        menu.style.display = 'none';
-      } else {
-        menu.style.display = 'block';
-        if (searchInput) {
-          searchInput.value = '';
-          filterAnggotaSimpanan('');
-          setTimeout(() => searchInput.focus(), 50);
+  if (typeof initDynamicSearchDropdown === 'function') {
+    initDynamicSearchDropdown({
+      triggerId: 'simpananAnggotaTrigger',
+      menuId: 'simpananAnggotaMenu',
+      searchId: 'simpananAnggotaSearch',
+      listId: 'simpananAnggotaList',
+      itemClass: 'simpanan-anggota-opt',
+      clearLabel: '-- Batalkan Pilihan --',
+      emptyText: 'Tidak ada anggota yang cocok dengan pencarian.',
+      items: SIMP_ANGGOTA_AKTIF,
+      renderItem: renderAnggotaOpt,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_anggota_simpanan_id');
+        const txt = document.getElementById('simpananAnggotaTriggerText');
+        if (it) {
+          hid.value = it.id;
+          txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama;
+          txt.style.color = 'var(--secondary)';
+        } else {
+          hid.value = '';
+          txt.textContent = '-- Cari & Pilih Anggota --';
+          txt.style.color = 'var(--text-muted)';
         }
       }
     });
 
-    if (searchInput) {
-      searchInput.addEventListener('click', function(e) {
-        e.stopPropagation();
-      });
-
-      searchInput.addEventListener('input', function() {
-        filterAnggotaSimpanan(this.value.trim().toLowerCase());
-      });
-
-      if (typeof initSearchDropdownKeyNav === 'function') {
-        initSearchDropdownKeyNav({
-          input: searchInput,
-          list: document.getElementById('simpananAnggotaList'),
-          itemSelector: '.simpanan-anggota-opt',
-          onEscape: () => { menu.style.display = 'none'; }
-        });
-      }
-    }
-
-    function filterAnggotaSimpanan(keyword) {
-      let visible = 0;
-      options.forEach(opt => {
-        const text = opt.getAttribute('data-text') || '';
-        const id = opt.getAttribute('data-id');
-
-        if (id === '') {
-          opt.style.display = keyword === '' ? 'block' : 'none';
-          return;
-        }
-
-        if (keyword === '' || text.includes(keyword)) {
-          opt.style.display = 'block';
-          visible++;
-        } else {
-          opt.style.display = 'none';
-        }
-      });
-
-      if (emptyNotice) {
-        emptyNotice.style.display = (visible === 0 && keyword !== '') ? 'block' : 'none';
-      }
-    }
-
-    options.forEach(opt => {
-      opt.addEventListener('click', function() {
-        const id = this.getAttribute('data-id');
-        const nama = this.getAttribute('data-nama');
-        const no = this.getAttribute('data-no');
-
-        options.forEach(o => o.classList.remove('is-selected'));
-
-        if (id) {
-          this.classList.add('is-selected');
-          hiddenId.value = id;
-          triggerText.innerHTML = '<strong>' + no + '</strong> - ' + nama;
-          triggerText.style.color = 'var(--secondary)';
-        } else {
-          hiddenId.value = '';
-          triggerText.textContent = '-- Cari & Pilih Anggota --';
-          triggerText.style.color = 'var(--text-muted)';
-        }
-        menu.style.display = 'none';
-      });
-    });
-
-    document.addEventListener('click', function(e) {
-      if (!trigger.contains(e.target) && !menu.contains(e.target)) {
-        menu.style.display = 'none';
+    editSimpAnggotaDD = initDynamicSearchDropdown({
+      triggerId: 'editSimpananAnggotaTrigger',
+      menuId: 'editSimpananAnggotaMenu',
+      searchId: 'editSimpananAnggotaSearch',
+      listId: 'editSimpananAnggotaList',
+      itemClass: 'edit-simpanan-anggota-opt',
+      emptyText: 'Tidak ada anggota yang cocok dengan pencarian.',
+      items: SIMP_SEMUA_ANGGOTA,
+      renderItem: renderAnggotaOpt,
+      onPick: (it) => {
+        if (!it) return;
+        document.getElementById('edit_simpanan_anggota_id').value = it.id;
+        document.getElementById('editSimpananAnggotaTriggerText').innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama;
       }
     });
   }
 
-  // Dropdown Pilih / Ubah Anggota pada Modal Edit Simpanan
-  const editTrigger = document.getElementById('editSimpananAnggotaTrigger');
-  const editMenu = document.getElementById('editSimpananAnggotaMenu');
-  const editSearch = document.getElementById('editSimpananAnggotaSearch');
-  const editEmpty = document.getElementById('editSimpananAnggotaEmpty');
-  const editOptions = document.querySelectorAll('#editSimpananAnggotaList .edit-simpanan-anggota-opt');
-  const editHiddenId = document.getElementById('edit_simpanan_anggota_id');
-  const editTriggerText = document.getElementById('editSimpananAnggotaTriggerText');
-
-  if (editTrigger && editMenu) {
-    function filterEditAnggotaSimpanan(kw) {
-      let vis = 0;
-      editOptions.forEach(opt => {
-        const text = opt.getAttribute('data-text') || '';
-        if (kw === '' || text.includes(kw)) {
-          opt.style.display = 'block';
-          vis++;
-        } else {
-          opt.style.display = 'none';
-        }
-      });
-      if (editEmpty) editEmpty.style.display = (vis === 0 && kw !== '') ? 'block' : 'none';
-    }
-
-    editTrigger.addEventListener('click', function(e) {
-      e.stopPropagation();
-      const open = editMenu.style.display === 'block';
-      editMenu.style.display = open ? 'none' : 'block';
-      if (!open && editSearch) {
-        editSearch.value = '';
-        filterEditAnggotaSimpanan('');
-        setTimeout(() => editSearch.focus(), 50);
-      }
-    });
-
-    if (editSearch) {
-      editSearch.addEventListener('click', e => e.stopPropagation());
-      editSearch.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') e.preventDefault();
-      });
-      editSearch.addEventListener('input', function() {
-        filterEditAnggotaSimpanan(this.value.trim().toLowerCase());
-      });
-      if (typeof initSearchDropdownKeyNav === 'function') {
-        initSearchDropdownKeyNav({
-          input: editSearch,
-          list: document.getElementById('editSimpananAnggotaList'),
-          itemSelector: '.edit-simpanan-anggota-opt',
-          onEscape: () => { editMenu.style.display = 'none'; }
-        });
-      }
-    }
-
-    editOptions.forEach(opt => {
-      opt.addEventListener('click', function() {
-        const id = this.getAttribute('data-id');
-        const nama = this.getAttribute('data-nama');
-        const no = this.getAttribute('data-no');
-        editOptions.forEach(o => o.classList.remove('is-selected'));
-        this.classList.add('is-selected');
-        editHiddenId.value = id;
-        editTriggerText.innerHTML = '<strong>' + no + '</strong> - ' + nama;
-        editMenu.style.display = 'none';
-      });
-    });
-
-    document.addEventListener('click', function(e) {
-      if (!editTrigger.contains(e.target) && !editMenu.contains(e.target)) {
-        editMenu.style.display = 'none';
+  // Event delegation tunggal untuk aksi Edit & Hapus di 3.700+ baris
+  const tbodySimp = document.querySelector('#tableSimpanan tbody');
+  if (tbodySimp) {
+    tbodySimp.addEventListener('click', function(e) {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      const id = parseInt(tr.getAttribute('data-id'), 10);
+      const act = btn.getAttribute('data-act');
+      if (act === 'edit') {
+        fetch('ajax_detail.php?type=edit_simpanan&id=' + id)
+          .then(r => r.json())
+          .then(d => { if (d && !d.error) openEditSimpanan(d); else showAppAlert(d?.error || 'Gagal memuat data simpanan.'); })
+          .catch(() => showAppAlert('Gagal memuat data simpanan.'));
+      } else if (act === 'del') {
+        const nama = tr.getAttribute('data-nama') || '';
+        const nom = parseFloat(tr.getAttribute('data-nominal')) || 0;
+        const rp = (nom < 0 ? '-Rp ' : 'Rp ') + Math.round(Math.abs(nom)).toLocaleString('id-ID');
+        openHapusSimpanan(id, nama, rp);
       }
     });
   }
@@ -817,9 +699,7 @@ function openEditSimpanan(d) {
   if (editTxt) {
     editTxt.innerHTML = '<strong>' + d.no_anggota + '</strong> - ' + d.nama_anggota;
   }
-  document.querySelectorAll('#editSimpananAnggotaList .edit-simpanan-anggota-opt').forEach(opt => {
-    opt.classList.toggle('is-selected', String(opt.getAttribute('data-id')) === String(d.anggota_id));
-  });
+  if (editSimpAnggotaDD) editSimpAnggotaDD.setSelected(d.anggota_id);
   
   // Set Jenis Simpanan
   const jsRadios = document.querySelectorAll('input[name="jenis_simpanan"][id^="edit_js_"]');
@@ -839,18 +719,9 @@ function openEditSimpanan(d) {
   }
   
   // Set Keterangan
-  const ketRadios = document.querySelectorAll('input[name="keterangan"][id^="edit_ket_"]');
-  let matchedKet = false;
-  ketRadios.forEach(r => {
-    if (r.value === d.keterangan) {
-      r.checked = true;
-      matchedKet = true;
-    } else {
-      r.checked = false;
-    }
-  });
-  if (!matchedKet) {
-    document.getElementById('edit_ket_kosong').checked = true;
+  const editKet = document.getElementById('edit_simpanan_keterangan');
+  if (editKet) {
+    editKet.value = (d.keterangan && d.keterangan.toLowerCase() !== 'langsung') ? d.keterangan : '';
   }
   
   openModal('modalEditSimpanan');
@@ -863,6 +734,56 @@ function openHapusSimpanan(id, nama, nominal) {
   document.getElementById('hapus_simpanan_nominal').textContent = nominal;
   openModal('modalHapusSimpanan');
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof initExcelTableFilter === 'function') {
+    initExcelTableFilter({
+      tableId: 'tableSimpanan',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'simpananFilterEmptyRow',
+      quickSearchId: 'simpananQuickSearch',
+      visibleCountId: 'simpananVisibleCount',
+      totalSuffixId: 'simpananTotalSuffix',
+      freezeContainerId: 'simpananFreezeContainer',
+      columns: {
+        tanggal: { label: 'Tanggal', type: 'date' },
+        nama: { label: 'Nama Anggota', type: 'text' },
+        jenis: { label: 'Jenis', type: 'text' },
+        tipe: { label: 'Tipe', type: 'text' },
+        nominal: { label: 'Nominal', type: 'number' },
+        keterangan: { label: 'Keterangan', type: 'text' }
+      }
+    });
+  }
+});
+
+<?php if (isset($_GET['edit_id']) && (int)$_GET['edit_id'] > 0):
+  $autoEditSimp = $db->prepare("
+      SELECT s.*, a.no_anggota, a.nama AS nama_anggota
+      FROM simpanan s
+      JOIN anggota a ON a.id = s.anggota_id
+      WHERE s.id = ?
+  ");
+  $autoEditSimp->execute([(int)$_GET['edit_id']]);
+  $se = $autoEditSimp->fetch(PDO::FETCH_ASSOC);
+  if ($se):
+    $seJson = [
+        'id' => (int)$se['id'],
+        'anggota_id' => (int)$se['anggota_id'],
+        'no_anggota' => $se['no_anggota'],
+        'nama_anggota' => $se['nama_anggota'],
+        'jenis_simpanan' => $se['jenis_simpanan'],
+        'tipe_transaksi' => $se['tipe_transaksi'],
+        'nominal_formatted' => nominal($se['nominal']),
+        'tanggal' => date('d/m/Y', strtotime($se['tanggal'])),
+        'tanggal_ymd' => $se['tanggal'],
+        'keterangan' => $se['keterangan'] ?? ''
+    ];
+?>
+document.addEventListener('DOMContentLoaded', function() {
+  openEditSimpanan(<?= json_encode($seJson, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>);
+});
+<?php endif; endif; ?>
 </script>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

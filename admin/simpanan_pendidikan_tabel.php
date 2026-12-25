@@ -33,7 +33,7 @@ include 'header.php';
     </a>
     <button type="button" class="btn btn-primary" onclick="window.print()">
       <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-      Cetak Matriks
+      Cetak
     </button>
   </div>
 </div>
@@ -67,7 +67,6 @@ include 'header.php';
           <option value="24">2 Tahun (24 Bulan)</option>
           <option value="36" selected>3 Tahun (36 Bulan)</option>
           <option value="48">4 Tahun (48 Bulan)</option>
-          <option value="50" style="display:none;">-</option>
           <option value="60">5 Tahun (60 Bulan)</option>
           <option value="72">6 Tahun (72 Bulan)</option>
         </select>
@@ -119,7 +118,7 @@ include 'header.php';
       <thead>
         <tr style="background-color: #ffffff;">
           <th style="border: 2px solid #0f172a; padding: 10px 14px; font-size: 1rem; font-weight: 800; text-align: left; width: 170px; position: sticky; top: 0; z-index: 25; background-color: #ffffff;">
-            Target Dana (Rp)
+            Target Dana
           </th>
           <?php foreach ($kolomTenor as $col): ?>
             <th style="border: 2px solid #0f172a; padding: 10px 14px; font-size: 1.05rem; font-weight: 800; text-align: right; position: sticky; top: 0; z-index: 25; background-color: #ffffff;">
@@ -208,7 +207,8 @@ include 'header.php';
 const matriksData = <?= json_encode($matriks) ?>;
 
 function formatRpJs(num) {
-  return 'Rp ' + Number(num).toLocaleString('id-ID');
+  const n = Math.round(Number(num) || 0);
+  return (n < 0 ? '-Rp ' : 'Rp ') + Math.abs(n).toLocaleString('id-ID');
 }
 
 function hitungSimulasi() {

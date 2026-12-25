@@ -1,6 +1,6 @@
 <?php
 /**
- * Dashboard Portal Anggota - Koperasi Gatra Mandiri
+ * Dashboard Portal Anggota - Koperasi Gatra Teknika
  */
 $pageTitle = 'Dashboard Anggota';
 $pageSubtitle = 'Informasi kartu anggota, saldo simpanan, dan sisa pinjaman Anda';
@@ -13,7 +13,7 @@ $anggotaId = $memberProfile['id'];
 // 1. Hitung Rincian Simpanan Anggota
 $simpananPokok = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='pokok'")->fetchColumn() ?: 0;
 $simpananWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='wajib'")->fetchColumn() ?: 0;
-$simpananSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='sukarela'")->fetchColumn() ?: 0;
+$simpananSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan IN ('sukarela', 'manasuka')")->fetchColumn() ?: 0;
 $totalSimpanan = $simpananPokok + $simpananWajib + $simpananSukarela;
 
 // 2. Ambil Pinjaman Berjalan Anggota
@@ -54,7 +54,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
 ?>
 
 <!-- Top Overview: Kartu Anggota & Highlight Keuangan -->
-<div style="display: grid; grid-template-columns: minmax(320px, 440px) 1fr; gap: 24px; margin-bottom: 28px; align-items: stretch;">
+<div class="member-hero-grid">
   
   <!-- Digital Membership Card -->
   <div class="member-card-gold" style="margin-bottom:0; display:flex; flex-direction:column; justify-content:space-between;">
@@ -96,7 +96,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
             <?= rupiah($totalSimpanan) ?>
           </div>
           <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 4px;">
-            Akumulasi Pokok, Wajib, dan Sukarela yang aman tersimpan.
+            Akumulasi Pokok, Wajib, dan Manasuka yang aman tersimpan.
           </div>
         </div>
         <a href="simpanan.php" class="btn btn-outline-primary btn-sm">
@@ -138,7 +138,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
 </div>
 
 <!-- Rincian 3 Jenis Simpanan -->
-<div class="stats-grid">
+<div class="stats-row-3">
   <div class="stat-card">
     <div>
       <div class="stat-title">Simpanan Pokok</div>
@@ -163,7 +163,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
 
   <div class="stat-card">
     <div>
-      <div class="stat-title">Simpanan Sukarela</div>
+      <div class="stat-title">Simpanan Manasuka</div>
       <div class="stat-value text-green"><?= rupiah($simpananSukarela) ?></div>
       <div class="stat-hint">Tabungan dapat ditarik</div>
     </div>
@@ -174,7 +174,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
 </div>
 
 <!-- Informasi Pinjaman Berjalan & Mutasi Terkini -->
-<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px;">
+<div class="member-split-2">
   
   <!-- Status Pinjaman Aktif -->
   <div class="card" style="margin-bottom:0;">
@@ -257,10 +257,10 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
               <tr>
                 <td><?= date('d/m/Y', strtotime($m['tanggal'])) ?></td>
                 <td>
-                  <span class="badge badge-info"><?= ucfirst($m['jenis_simpanan']) ?></span>
+                  <span class="badge badge-info"><?= htmlspecialchars(label_jenis_simpanan($m['jenis_simpanan'])) ?></span>
                 </td>
                 <td class="table-amount <?= $m['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>">
-                  <?= $m['tipe_transaksi'] === 'setor' ? '+' : '-' ?> <?= rupiah($m['nominal']) ?>
+                  <?= $m['tipe_transaksi'] === 'setor' ? '+' : '-' ?> <?= nominal($m['nominal']) ?>
                 </td>
                 <td><small style="color:var(--text-muted);"><?= htmlspecialchars($m['keterangan'] ?? '-') ?></small></td>
               </tr>

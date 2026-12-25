@@ -33,16 +33,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
     $denda = 0; // Denda ditiadakan sesuai instruksi
     $tanggal_bayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? '');
+    reject_if_period_locked($tanggal_bayar, 'angsuran.php');
     $keterangan = trim($_POST['keterangan'] ?? '');
     $petugas = $currentUser['nama_lengkap'];
 
     if ($pinjaman_id > 0 && $jumlah_bayar > 0) {
-        $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $denda, $tanggal_bayar, $petugas, $keterangan]);
+        $urutanInput = get_next_urutan_input($db);
+        $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan, urutan_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $denda, $tanggal_bayar, $petugas, $keterangan, $urutanInput]);
 
-        // Cek apakah pinjaman sudah lunas
+        // Cek apakah pinjaman sudah lunas berdasarkan pokok terbayar >= plafon
         $stmtCheck = $db->prepare("
-            SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar
+            SELECT p.jumlah_pinjaman, COALESCE(SUM(a.angsuran_pokok), 0) AS pokok_dibayar
             FROM pinjaman p
             LEFT JOIN angsuran a ON p.id = a.pinjaman_id
             WHERE p.id = ?
@@ -51,7 +53,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $stmtCheck->execute([$pinjaman_id]);
         $checkData = $stmtCheck->fetch();
 
-        if ($checkData && $checkData['total_dibayar'] >= $checkData['total_harus_dibayar']) {
+        if ($checkData && (float)$checkData['pokok_dibayar'] >= (float)$checkData['jumlah_pinjaman'] - 0.5) {
             $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$pinjaman_id]);
             set_flash('success', "Pembayaran angsuran ke-$angsuran_ke berhasil disimpan. Pinjaman dinyatakan LUNAS!");
         } else {
@@ -88,9 +90,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $keterangan = trim($_POST['keterangan'] ?? '');
 
     if ($angsuran_id > 0 && $jumlah_bayar > 0) {
-        $stmtCek = $db->prepare("SELECT pinjaman_id FROM angsuran WHERE id = ?");
+        $stmtCek = $db->prepare("SELECT pinjaman_id, tanggal_bayar FROM angsuran WHERE id = ?");
         $stmtCek->execute([$angsuran_id]);
-        $oldPinjId = (int)$stmtCek->fetchColumn();
+        $oldRow = $stmtCek->fetch(PDO::FETCH_ASSOC);
+        reject_if_period_locked([$oldRow['tanggal_bayar'] ?? '', $tanggal_bayar], 'angsuran.php');
+        $oldPinjId = (int)($oldRow['pinjaman_id'] ?? 0);
         $targetPinjId = ($new_pinjaman_id > 0) ? $new_pinjaman_id : $oldPinjId;
 
         $stmt = $db->prepare("UPDATE angsuran SET 
@@ -116,7 +120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         // Cek ulang status lunas / berjalan untuk pinjaman lama maupun baru
         foreach (array_unique(array_filter([$oldPinjId, $targetPinjId])) as $chkPinjId) {
             $stmtCheck = $db->prepare("
-                SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar
+                SELECT p.jumlah_pinjaman, COALESCE(SUM(a.angsuran_pokok), 0) AS pokok_dibayar
                 FROM pinjaman p
                 LEFT JOIN angsuran a ON p.id = a.pinjaman_id
                 WHERE p.id = ?
@@ -125,7 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $stmtCheck->execute([$chkPinjId]);
             $checkData = $stmtCheck->fetch();
 
-            if ($checkData && $checkData['total_dibayar'] >= $checkData['total_harus_dibayar']) {
+            if ($checkData && (float)$checkData['pokok_dibayar'] >= (float)$checkData['jumlah_pinjaman'] - 0.5) {
                 $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$chkPinjId]);
             } else {
                 $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$chkPinjId]);
@@ -143,16 +147,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'hapus_angsuran') {
     $angsuranId = (int)($_POST['angsuran_id'] ?? 0);
     if ($angsuranId > 0) {
-        $stmtCek = $db->prepare("SELECT pinjaman_id FROM angsuran WHERE id = ?");
+        $stmtCek = $db->prepare("SELECT pinjaman_id, tanggal_bayar FROM angsuran WHERE id = ?");
         $stmtCek->execute([$angsuranId]);
-        $pinjId = $stmtCek->fetchColumn();
+        $oldRow = $stmtCek->fetch(PDO::FETCH_ASSOC);
+        if ($oldRow) {
+            reject_if_period_locked($oldRow['tanggal_bayar'], 'angsuran.php');
+        }
+        $pinjId = $oldRow['pinjaman_id'] ?? null;
 
         $db->prepare("DELETE FROM angsuran WHERE id = ?")->execute([$angsuranId]);
 
         // Cek kembali status pinjaman jika sebelumnya lunas
         if ($pinjId) {
             $stmtCheck = $db->prepare("
-                SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar
+                SELECT p.jumlah_pinjaman, COALESCE(SUM(a.angsuran_pokok), 0) AS pokok_dibayar
                 FROM pinjaman p
                 LEFT JOIN angsuran a ON p.id = a.pinjaman_id
                 WHERE p.id = ?
@@ -160,7 +168,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             ");
             $stmtCheck->execute([$pinjId]);
             $checkData = $stmtCheck->fetch();
-            if ($checkData && $checkData['total_dibayar'] < $checkData['total_harus_dibayar']) {
+            if ($checkData && (float)$checkData['pokok_dibayar'] < (float)$checkData['jumlah_pinjaman'] - 0.5) {
                 $db->prepare("UPDATE pinjaman SET status = 'berjalan' WHERE id = ?")->execute([$pinjId]);
             }
         }
@@ -205,14 +213,43 @@ if ($selectedPinjamanId > 0) {
     }
 }
 
-// Riwayat Angsuran Terbaru
-$listAngsuran = $db->query("
-    SELECT a.*, p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
-    FROM angsuran a
-    JOIN pinjaman p ON a.pinjaman_id = p.id
-    JOIN anggota ag ON p.anggota_id = ag.id
-    ORDER BY a.tanggal_bayar DESC, a.id DESC
-")->fetchAll();
+// Filter Tahun (Default = Tahun Buku Aktif, persist di sesi agar performa tetap ringan lintas tahun)
+$tahunBukuAktif = get_tahun_buku_aktif();
+if (isset($_GET['filter_tahun'])) {
+    $rawThn = trim((string)$_GET['filter_tahun']);
+    $_SESSION['gatra_filters']['angsuran_tahun'] = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
+}
+$filterTahun = $_SESSION['gatra_filters']['angsuran_tahun'] ?? (string)$tahunBukuAktif;
+
+$availYearsAngs = [$tahunBukuAktif => true];
+foreach ($db->query("SELECT DISTINCT substr(tanggal_bayar, 1, 4) FROM angsuran")->fetchAll(PDO::FETCH_COLUMN) as $ya) {
+    $yi = (int)$ya;
+    if ($yi >= 2000 && $yi <= 2100) $availYearsAngs[$yi] = true;
+}
+krsort($availYearsAngs);
+
+// Riwayat Angsuran sesuai filter tahun
+if ($filterTahun !== 'semua' && is_numeric($filterTahun)) {
+    $thnInt = (int)$filterTahun;
+    $stmtListAngs = $db->prepare("
+        SELECT a.*, p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
+        FROM angsuran a
+        JOIN pinjaman p ON a.pinjaman_id = p.id
+        JOIN anggota ag ON p.anggota_id = ag.id
+        WHERE a.tanggal_bayar BETWEEN ? AND ?
+        ORDER BY a.tanggal_bayar DESC, a.id DESC
+    ");
+    $stmtListAngs->execute([sprintf('%04d-01-01', $thnInt), sprintf('%04d-12-31', $thnInt)]);
+    $listAngsuran = $stmtListAngs->fetchAll();
+} else {
+    $listAngsuran = $db->query("
+        SELECT a.*, p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
+        FROM angsuran a
+        JOIN pinjaman p ON a.pinjaman_id = p.id
+        JOIN anggota ag ON p.anggota_id = ag.id
+        ORDER BY a.tanggal_bayar DESC, a.id DESC
+    ")->fetchAll();
+}
 
 $pageTitle = 'Pembayaran Angsuran';
 $pageSubtitle = 'Input pembayaran angsuran pinjaman anggota dan pelunasan';
@@ -245,276 +282,230 @@ require_once __DIR__ . '/header.php';
 .loan-modal-row-clickable:hover td {
   background-color: #f1f5f9 !important;
 }
+#tableAngsuran {
+  width: 100%;
+  table-layout: fixed;
+  font-size: 0.75rem;
+}
+#tableAngsuran th,
+#tableAngsuran td {
+  padding: 5px 5px !important;
+  vertical-align: middle;
+}
+#tableAngsuran td.col-ellipsis {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>
 
-<div style="display: grid; grid-template-columns: 400px 1fr; gap: 24px; align-items: flex-start;">
-  <!-- Form Bayar Angsuran -->
-  <div class="card" style="margin-bottom: 0; overflow: visible !important;">
-    <div class="card-header" style="overflow: visible !important;">
-      <h3 style="margin: 0; font-size: 1.05rem;">Form Pembayaran Angsuran</h3>
+<!-- Riwayat Pembayaran Angsuran + Form Pembayaran Inline (Identik dengan Kas SP) -->
+<div class="card" style="margin-bottom: 0; overflow: visible;">
+  <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 16px;">
+    <div>
+      <h3 style="margin: 0; font-size: 1.02rem;">Riwayat Pembayaran Angsuran Masuk</h3>
+      <p style="margin: 2px 0 0 0; font-size: 0.76rem; color: var(--text-muted);">Menampilkan <strong id="angsuranVisibleCount"><?= count($listAngsuran) ?></strong><span id="angsuranTotalSuffix"></span> transaksi</p>
     </div>
-    <div class="card-body" style="overflow: visible !important;">
-      <form method="POST" action="angsuran.php" id="formBayarAngsuran">
-        <input type="hidden" name="action" value="bayar_angsuran">
-
-        <!-- Input Tersembunyi ID Pinjaman untuk Submit -->
-        <input type="hidden" name="pinjaman_id" id="hidden_pinjaman_id" value="<?= $selectedPinjamanId ?>">
-
-        <!-- Dropdown Pinjaman Berjalan dengan Fitur Pencarian -->
-        <div class="form-group" style="position: relative; z-index: 100;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <label class="form-label" style="margin-bottom: 0;">Pilih Pinjaman Berjalan *</label>
-            <button type="button" class="btn btn-outline btn-sm" style="font-size: 0.74rem; padding: 2px 8px; color: var(--primary); border-color: var(--primary-border);" onclick="openModal('modalPilihPinjaman')">
-              <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-              Cari dari Tabel
-            </button>
-          </div>
-          
-          <!-- Tombol / Kotak Pemicu Dropdown -->
-          <div id="pinjamanDropdownTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
-            <span id="pinjamanTriggerText" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; <?= $selectedPinjaman ? 'font-weight: 600; color: var(--secondary);' : 'color: var(--text-muted);' ?>">
-              <?php if ($selectedPinjaman): 
-                $sisaSelPokok = max(0, (float)$selectedPinjaman['jumlah_pinjaman'] - (float)$selectedPinjaman['pokok_dibayar']);
-              ?>
-                <?= htmlspecialchars($selectedPinjaman['no_pinjaman']) ?> - <?= htmlspecialchars($selectedPinjaman['nama_anggota']) ?> (Sisa Pokok: <?= rupiah($sisaSelPokok) ?>)
-              <?php else: ?>
-                -- Klik untuk Memilih Pinjaman --
-              <?php endif; ?>
-            </span>
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-          </div>
-
-          <!-- Panel Menu Dropdown dengan Kotak Pencarian (Tidak Terpotong / Overflow Bebas) -->
-          <div id="pinjamanDropdownMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; width: 440px; max-width: calc(100vw - 32px); background: #fff; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 14px 35px -5px rgba(0,0,0,0.18), 0 8px 12px -3px rgba(0,0,0,0.1); z-index: 2000; overflow: hidden;">
-            <!-- Kolom Pencarian di dalam dropdown -->
-            <div style="padding: 10px 12px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
-              <div style="position: relative; display: flex; align-items: center;">
-                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                <input type="text" id="pinjamanSearchInput" class="form-control form-control-sm" placeholder="Ketik nama anggota atau no. pinjaman..." style="padding-left: 32px; font-size: 0.85rem;" autocomplete="off">
-              </div>
-            </div>
-
-            <!-- Daftar Opsi Pinjaman Lengkap & Nyaman Dilihat -->
-            <div id="pinjamanOptionsList" style="max-height: 360px; overflow-y: auto;">
-              <div class="pinjaman-option" data-id="" data-text="" style="color: var(--text-muted); font-size: 0.85rem; padding: 10px 14px;">
-                &larr; Batalkan Pilihan Pinjaman
-              </div>
-              <?php foreach ($pinjamanBerjalan as $pb): 
-                $sisaPokokItem = max(0, (float)$pb['jumlah_pinjaman'] - (float)$pb['pokok_dibayar']);
-                $isSelected = ($selectedPinjamanId === $pb['id']);
-                $searchKeyword = strtolower($pb['no_pinjaman'] . ' ' . $pb['nama_anggota'] . ' ' . $pb['no_anggota']);
-              ?>
-                <div class="pinjaman-option <?= $isSelected ? 'is-selected' : '' ?>" 
-                     data-id="<?= $pb['id'] ?>"
-                     data-text="<?= htmlspecialchars($searchKeyword) ?>"
-                     style="padding: 10px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer;">
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;">
-                      <?= htmlspecialchars($pb['no_pinjaman']) ?> - <?= htmlspecialchars($pb['nama_anggota']) ?>
-                    </span>
-                    <span class="badge <?= $isSelected ? 'badge-primary' : 'badge-info' ?>" style="font-size: 0.76rem; font-weight: 700; white-space: nowrap;">
-                      <?= $pb['kali_angsuran'] + 1 ?>/<?= $pb['lama_bulan'] ?>
-                    </span>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">
-                    <span>No. Angg: <strong><?= htmlspecialchars($pb['no_anggota']) ?></strong> &bull; Plafon: <?= rupiah($pb['jumlah_pinjaman']) ?></span>
-                    <span>Sisa Pokok: <strong style="color: #dc2626;"><?= rupiah($sisaPokokItem) ?></strong></span>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--primary); margin-top: 2px;">
-                    <span>Cicilan: <strong><?= rupiah($pb['total_angsuran_bulanan']) ?></strong> / bln</span>
-                    <span style="color: var(--text-subtle);">Terbayar: <?= $pb['kali_angsuran'] ?>x</span>
-                  </div>
-                </div>
-              <?php endforeach; ?>
-              
-              <div id="pinjamanEmptyNotice" style="display: none; padding: 20px; text-align: center; color: var(--text-muted); font-size: 0.85rem;">
-                Tidak ada pinjaman berjalan yang cocok dengan pencarian.
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <?php if ($selectedPinjaman): 
-          $nextAngsuran = $selectedPinjaman['kali_angsuran'] + 1;
-          $sisaPokokSel = max(0, (float)$selectedPinjaman['jumlah_pinjaman'] - (float)$selectedPinjaman['pokok_dibayar']);
-          $totalAngsuranBulanan = round($selectedPinjaman['total_angsuran_bulanan']);
-          $formattedNominal = number_format($totalAngsuranBulanan, 0, ',', '.');
-        ?>
-          <div style="background-color: var(--primary-light); border: 1px solid var(--primary-border); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 16px; font-size: 0.85rem;">
-            <div style="font-weight: 700; color: var(--primary-dark); margin-bottom: 6px;">Detail Pinjaman Terpilih:</div>
-            <div>Plafon: <strong><?= rupiah($selectedPinjaman['jumlah_pinjaman']) ?></strong></div>
-            <div>Tenor: <strong><?= $selectedPinjaman['lama_bulan'] ?> Bulan</strong> (Terbayar: <?= $selectedPinjaman['kali_angsuran'] ?>x)</div>
-            <div>Sisa Pokok: <strong class="text-red"><?= rupiah($sisaPokokSel) ?></strong></div>
-          </div>
-
-          <input type="hidden" name="angsuran_ke" value="<?= $nextAngsuran ?>">
-
-          <div class="form-group">
-            <label class="form-label">Angsuran Ke-</label>
-            <input type="text" class="form-control" value="Bulan ke-<?= $nextAngsuran ?> dari <?= $selectedPinjaman['lama_bulan'] ?> bulan" readonly style="background-color: #f8fafc; font-weight:700;">
-          </div>
-
-          <!-- Pemisahan Input Angsuran Pokok & Bunga -->
-          <div class="form-row">
-            <div class="form-col form-group">
-              <label class="form-label">Angsuran Pokok (Rp) *</label>
-              <input type="text" 
-                     name="angsuran_pokok" 
-                     id="input_angsuran_pokok" 
-                     class="form-control" 
-                     value="Rp <?= number_format($selectedPinjaman['angsuran_pokok'], 0, ',', '.') ?>" 
-                     oninput="hitungTotalAngsuran(this)" 
-                     style="font-weight: 700; color: var(--secondary);" 
-                     required>
-            </div>
-            <div class="form-col form-group">
-              <label class="form-label">Angsuran Bunga (Rp) *</label>
-              <input type="text" 
-                     name="angsuran_bunga" 
-                     id="input_angsuran_bunga" 
-                     class="form-control" 
-                     value="Rp <?= number_format($selectedPinjaman['angsuran_bunga'], 0, ',', '.') ?>" 
-                     oninput="hitungTotalAngsuran(this)" 
-                     style="font-weight: 700; color: var(--secondary);" 
-                     required>
-            </div>
-          </div>
-
-          <!-- Total Pembayaran dengan Kalkulasi Otomatis -->
-          <div class="form-group">
-            <label class="form-label">Total Pembayaran (Rp) *</label>
-            <input type="text" 
-                   name="jumlah_bayar" 
-                   id="input_jumlah_bayar" 
-                   class="form-control" 
-                   value="Rp <?= $formattedNominal ?>" 
-                   readonly 
-                   style="font-weight: 800; font-size: 1.05rem; color: var(--primary-dark); background-color: #ecfdf5; border-color: #a7f3d0;" 
-                   required>
-            <small style="color: var(--text-muted); font-size: 0.78rem;">Otomatis dihitung dari Angsuran Pokok + Bunga</small>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label">Tanggal Bayar *</label>
-            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-              <input type="text" name="tanggal_bayar" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
-              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
-                <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-              </button>
-              <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-            </div>
-          </div>
-
-          <!-- Form Keterangan (Dropdown Tunai, TF, Gaji, TPP - Boleh diisi / opsional) -->
-          <div class="form-group">
-            <label class="form-label">Keterangan</label>
-            <select name="keterangan" class="form-select">
-              <option value="">-- Pilih Keterangan (Opsional) --</option>
-              <option value="Tunai">Tunai</option>
-              <option value="TF">TF</option>
-              <option value="Gaji">Gaji</option>
-              <option value="TPP">TPP</option>
-            </select>
-          </div>
-
-          <button type="submit" class="btn btn-primary" style="width: 100%;">
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            Proses Pembayaran Angsuran
-          </button>
-        <?php else: ?>
-          <div style="background-color: #f8fafc; padding: 20px; text-align: center; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 0.85rem;">
-            Pilih atau cari salah satu pinjaman di atas untuk memuat rincian tagihan dan memproses pembayaran angsuran.
-          </div>
-        <?php endif; ?>
+    <div style="display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap;">
+      <input type="text" id="angsuranQuickSearch" class="form-control" style="width: 200px; padding: 6px 10px; font-size: 0.8rem;" placeholder="Cari angsuran / keterangan...">
+      <form method="GET" action="angsuran.php" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+        <select name="filter_tahun" class="form-control" title="Filter Tahun Angsuran" style="width:auto;padding:5px 8px;font-size:0.78rem;font-weight:700;height:auto;">
+          <?php foreach (array_keys($availYearsAngs) as $yOpt): ?>
+            <option value="<?= (int)$yOpt ?>" <?= ((string)$yOpt === (string)$filterTahun) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
+          <?php endforeach; ?>
+          <option value="semua" <?= ($filterTahun === 'semua') ? 'selected' : '' ?>>Semua Tahun</option>
+        </select>
+        <button type="submit" class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
       </form>
     </div>
   </div>
 
-  <!-- Riwayat Pembayaran Angsuran -->
-  <div class="card" style="margin-bottom: 0;">
-    <div class="card-header">
-      <h3 style="margin: 0; font-size: 1.05rem;">Riwayat Pembayaran Angsuran Masuk</h3>
-      <input type="text" class="form-control" style="width: 240px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari angsuran / keterangan..." data-table-search="tableAngsuran">
-    </div>
-    <div class="table-freeze-container">
-      <table class="table" id="tableAngsuran">
-        <thead>
-          <tr>
-            <th>Tgl Bayar</th>
-            <th>No. Pinjaman</th>
-            <th>Anggota</th>
-            <th style="text-align: center;">Ke</th>
-            <th style="text-align: right;">Pokok (Rp)</th>
-            <th style="text-align: right;">Jasa / Bunga (Rp)</th>
-            <th style="text-align: right;">Total Bayar (Rp)</th>
-            <th>Keterangan</th>
-            <th style="width: 50px; text-align: center;">Aksi</th>
+  <!-- Form Pembayaran Angsuran di Luar Modal (Tepat di Bawah Judul Riwayat Pembayaran Angsuran Masuk) -->
+  <div style="padding: 12px 16px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+    <form method="POST" action="angsuran.php" id="formBayarAngsuran">
+      <?= csrf_field() ?>
+      <input type="hidden" name="action" value="bayar_angsuran">
+      <input type="hidden" name="pinjaman_id" id="hidden_pinjaman_id" value="<?= $selectedPinjamanId ?>">
+      <input type="hidden" name="angsuran_ke" id="hidden_angs_ke" value="<?= $selectedPinjaman ? ((int)$selectedPinjaman['kali_angsuran'] + 1) : 1 ?>">
+
+      <div class="form-group" style="position: relative; z-index: 100; margin-bottom: 0;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+          <label class="form-label" style="margin-bottom: 0;">Pilih Pinjaman Berjalan *</label>
+          <button type="button" class="btn btn-outline btn-sm" style="font-size: 0.74rem; padding: 2px 8px; color: var(--primary); border-color: var(--primary-border); background: #ecfdf5;" onclick="openModal('modalPilihPinjaman')">
+            <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            Cari dari Tabel
+          </button>
+        </div>
+
+        <div id="pinjamanDropdownTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 38px; padding: 6px 12px; background: #fff; user-select: none;">
+          <span id="pinjamanTriggerText" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; <?= $selectedPinjaman ? 'font-weight: 600; color: var(--secondary);' : 'color: var(--text-muted);' ?>">
+            <?php if ($selectedPinjaman): 
+              $sisaSelPokok = (float)$selectedPinjaman['jumlah_pinjaman'] - (float)$selectedPinjaman['pokok_dibayar'];
+            ?>
+              <?= htmlspecialchars($selectedPinjaman['no_pinjaman']) ?> - <?= htmlspecialchars($selectedPinjaman['nama_anggota']) ?> (Sisa: <?= rupiah($sisaSelPokok) ?>)
+            <?php else: ?>
+              -- Klik untuk Memilih Pinjaman --
+            <?php endif; ?>
+          </span>
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+        </div>
+
+        <div id="pinjamanDropdownMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 14px 35px -5px rgba(0,0,0,0.18); z-index: 2000; overflow: hidden;">
+          <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+            <div style="position: relative; display: flex; align-items: center;">
+              <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+              <input type="text" id="pinjamanSearchInput" class="form-control form-control-sm" placeholder="Ketik nama anggota atau no. pinjaman..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
+            </div>
+          </div>
+
+          <div id="pinjamanOptionsList" style="max-height: 260px; overflow-y: auto;"></div>
+        </div>
+      </div>
+
+      <!-- Detail Input Pembayaran (Identik dengan Modal Angsuran Laporan Kas SP, otomatis tampil saat pinjaman dipilih) -->
+      <?php
+        $selPlafon = $selectedPinjaman ? rupiah($selectedPinjaman['jumlah_pinjaman']) : 'Rp 0';
+        $selTenor = $selectedPinjaman ? ($selectedPinjaman['kali_angsuran'] . ' / ' . $selectedPinjaman['lama_bulan'] . ' Bulan') : '-';
+        $selSisa = $selectedPinjaman ? rupiah((float)$selectedPinjaman['jumlah_pinjaman'] - (float)$selectedPinjaman['pokok_dibayar']) : 'Rp 0';
+        $selKeLbl = $selectedPinjaman ? ('Angsuran ke-' . ($selectedPinjaman['kali_angsuran'] + 1) . ' dari ' . $selectedPinjaman['lama_bulan']) : '';
+        $selPokokVal = $selectedPinjaman ? ('Rp ' . number_format($selectedPinjaman['angsuran_pokok'], 0, ',', '.')) : '';
+        $selBungaVal = $selectedPinjaman ? ('Rp ' . number_format($selectedPinjaman['angsuran_bunga'], 0, ',', '.')) : '';
+        $selTotalVal = $selectedPinjaman ? ('Rp ' . number_format(round($selectedPinjaman['total_angsuran_bulanan']), 0, ',', '.')) : '';
+      ?>
+      <div id="angsInlineDetailFields" style="display: <?= $selectedPinjaman ? 'block' : 'none' ?>; margin-top: 10px; background: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px;">
+        <div style="background-color: var(--primary-light); border: 1px solid var(--primary-border); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 10px; font-size: 0.8rem;">
+          <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+            <span>Plafon: <strong id="detAngsPlafon"><?= $selPlafon ?></strong></span>
+            <span>Tenor: <strong id="detAngsTenor"><?= $selTenor ?></strong></span>
+            <span>Sisa Pokok: <strong id="detAngsSisaPokok" class="text-red"><?= $selSisa ?></strong></span>
+          </div>
+        </div>
+
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Angsuran Ke-</label>
+            <input type="text" id="display_angs_ke" class="form-control" value="<?= htmlspecialchars($selKeLbl) ?>" readonly style="background-color: #f8fafc; font-weight: 700; padding: 7px 10px;">
+          </div>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
+            <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan..." style="padding: 7px 10px;">
+          </div>
+        </div>
+
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Angsuran Pokok (Rp) *</label>
+            <input type="text" name="angsuran_pokok" id="input_angsuran_pokok" class="form-control" value="<?= $selPokokVal ?>" oninput="hitungTotalAngsuran(this)" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;" required>
+          </div>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Angsuran Bunga (Rp) *</label>
+            <input type="text" name="angsuran_bunga" id="input_angsuran_bunga" class="form-control" value="<?= $selBungaVal ?>" oninput="hitungTotalAngsuran(this)" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;" required>
+          </div>
+        </div>
+
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Total Pembayaran (Rp) *</label>
+            <input type="text" name="jumlah_bayar" id="input_jumlah_bayar" class="form-control" value="<?= $selTotalVal ?>" readonly style="font-weight: 800; font-size: 0.96rem; color: var(--primary-dark); background-color: #ecfdf5; border-color: #a7f3d0; padding: 7px 10px;" required>
+          </div>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Tanggal Bayar *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal_bayar" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding: 7px 36px 7px 10px; font-weight: 600;">
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 4px 6px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="clearPinjamanSelection()">Batal</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btnSubmitInlineAngsuran">
+            <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            Proses Pembayaran Angsuran
+          </button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div class="table-freeze-container" id="angsuranFreezeContainer" style="overflow-x: hidden;">
+    <table class="table table-cv" id="tableAngsuran">
+      <thead>
+        <tr>
+          <th class="th-excel-filter" data-excel-col="tgl_bayar" data-excel-label="Tgl Bayar" style="width: 86px;">
+            <div class="th-excel-wrap"><span>Tgl Bayar</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="no_pinjaman" data-excel-label="No. Pinjaman" style="width: 112px;">
+            <div class="th-excel-wrap"><span>No. Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="anggota" data-excel-label="Anggota" style="width: 23%;">
+            <div class="th-excel-wrap"><span>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="ke" data-excel-label="Ke" style="width: 62px; text-align: center;">
+            <div class="th-excel-wrap center"><span>Ke</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="pokok" data-excel-label="Pokok" style="width: 13%; text-align: right;">
+            <div class="th-excel-wrap right"><span>Pokok</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="jasa" data-excel-label="Bunga" style="width: 11%; text-align: right;">
+            <div class="th-excel-wrap right"><span>Bunga</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="keterangan" data-excel-label="Keterangan">
+            <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th style="width: 68px; text-align: center;">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        <?php if (empty($listAngsuran)): ?>
+          <tr><td colspan="8" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pembayaran angsuran tercatat.</td></tr>
+        <?php else: ?>
+          <?php foreach ($listAngsuran as $a):
+            $tglBayarDmy = date('d/m/Y', strtotime($a['tanggal_bayar']));
+            $ketRaw = trim($a['keterangan'] ?? '');
+            $ketFilter = ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) ? $ketRaw : '-';
+          ?>
+            <tr data-excel-row data-id="<?= (int)$a['id'] ?>" data-total="<?= (float)$a['jumlah_bayar'] ?>"
+                data-tgl_bayar="<?= htmlspecialchars($tglBayarDmy) ?>"
+                data-tgl_bayar-ymd="<?= htmlspecialchars($a['tanggal_bayar']) ?>"
+                data-no_pinjaman="<?= htmlspecialchars($a['no_pinjaman']) ?>"
+                data-anggota="<?= htmlspecialchars($a['nama_anggota']) ?>"
+                data-ke="<?= (int)$a['angsuran_ke'] ?>"
+                data-pokok="<?= (float)$a['angsuran_pokok'] ?>"
+                data-jasa="<?= (float)$a['angsuran_bunga'] ?>"
+                data-keterangan="<?= htmlspecialchars($ketFilter) ?>">
+              <td class="nw"><?= $tglBayarDmy ?></td>
+              <td class="nw"><strong><?= htmlspecialchars($a['no_pinjaman']) ?></strong></td>
+              <td class="col-ellipsis" title="<?= htmlspecialchars($a['nama_anggota']) ?>"><?= htmlspecialchars($a['nama_anggota']) ?></td>
+              <td class="tc nw"><span class="badge badge-info" style="font-size:.7rem;padding:2px 5px"><?= $a['angsuran_ke'] ?>/<?= $a['lama_bulan'] ?></span></td>
+              <td class="table-amount nw"><?= nominal($a['angsuran_pokok']) ?></td>
+              <td class="table-amount nw"><?= nominal($a['angsuran_bunga']) ?></td>
+              <td class="col-ellipsis" title="<?= htmlspecialchars($ketFilter) ?>">
+                <?php if ($ketRaw === 'Tunai'): ?><span class="badge badge-success fw-7" style="font-size:.7rem">Tunai</span>
+                <?php elseif ($ketRaw === 'TF'): ?><span class="badge badge-info fw-7" style="font-size:.7rem">TF</span>
+                <?php elseif ($ketRaw === 'Gaji'): ?><span class="badge fw-7" style="font-size:.7rem;background:#8b5cf6;color:#fff">Gaji</span>
+                <?php elseif ($ketRaw === 'TPP'): ?><span class="badge badge-warning fw-7" style="font-size:.7rem">TPP</span>
+                <?php elseif ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0): ?><span class="c-sec" style="font-size:.75rem;font-weight:500"><?= htmlspecialchars($ketRaw) ?></span>
+                <?php else: ?><span style="color:var(--text-subtle)">-</span><?php endif; ?>
+              </td>
+              <td class="tc nw">
+                <div class="act-grp-xs">
+                  <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Angsuran"><svg class="ico-xs"><use href="#i-edit"/></svg></button>
+                  <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Angsuran"><svg class="ico-xs"><use href="#i-del"/></svg></button>
+                </div>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+          <tr id="angsuranFilterEmptyRow" style="display: none;">
+            <td colspan="8" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada angsuran yang cocok dengan filter / pencarian.</td>
           </tr>
-        </thead>
-        <tbody>
-          <?php if (empty($listAngsuran)): ?>
-            <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pembayaran angsuran tercatat.</td></tr>
-          <?php else: ?>
-            <?php foreach ($listAngsuran as $a): ?>
-              <tr>
-                <td><?= date('d/m/Y', strtotime($a['tanggal_bayar'])) ?></td>
-                <td><strong><?= htmlspecialchars($a['no_pinjaman']) ?></strong></td>
-                <td><?= htmlspecialchars($a['nama_anggota']) ?></td>
-                <td style="text-align: center;"><span class="badge badge-info"><?= $a['angsuran_ke'] ?> / <?= $a['lama_bulan'] ?></span></td>
-                <td class="table-amount"><?= nominal($a['angsuran_pokok']) ?></td>
-                <td class="table-amount"><?= nominal($a['angsuran_bunga']) ?></td>
-                <td class="table-amount text-green" style="font-weight: 700;"><?= nominal($a['jumlah_bayar']) ?></td>
-                <!-- Kolom Keterangan Menggantikan Kolom Petugas -->
-                <td>
-                  <?php 
-                    $ket = trim($a['keterangan'] ?? '');
-                    if ($ket === 'Tunai'): ?>
-                      <span class="badge badge-success" style="font-size:0.75rem; font-weight:700;">Tunai</span>
-                  <?php elseif ($ket === 'TF'): ?>
-                      <span class="badge badge-info" style="font-size:0.75rem; font-weight:700;">TF</span>
-                  <?php elseif ($ket === 'Gaji'): ?>
-                      <span class="badge" style="font-size:0.75rem; font-weight:700; background-color:#8b5cf6; color:#fff;">Gaji</span>
-                  <?php elseif ($ket === 'TPP'): ?>
-                      <span class="badge badge-warning" style="font-size:0.75rem; font-weight:700;">TPP</span>
-                  <?php elseif ($ket !== ''): ?>
-                      <span style="font-size:0.8rem; color:var(--secondary); font-weight:500;"><?= htmlspecialchars($ket) ?></span>
-                  <?php else: ?>
-                      <span style="color:var(--text-subtle);">-</span>
-                  <?php endif; ?>
-                </td>
-                <td style="text-align: center; white-space: nowrap;">
-                  <div style="display: inline-flex; gap: 4px; align-items: center; justify-content: center;">
-                    <button type="button" class="btn btn-outline btn-sm" style="color: var(--primary); border-color: #a7f3d0; padding: 4px 8px;" onclick='openEditAngsuran(<?= json_encode([
-                      "id" => $a["id"],
-                      "pinjaman_id" => $a["pinjaman_id"],
-                      "no_pinjaman" => $a["no_pinjaman"],
-                      "nama_anggota" => $a["nama_anggota"],
-                      "no_anggota" => $a["no_anggota"],
-                      "angsuran_ke" => $a["angsuran_ke"],
-                      "lama_bulan" => $a["lama_bulan"],
-                      "angsuran_pokok" => $a["angsuran_pokok"],
-                      "angsuran_pokok_formatted" => number_format((float)$a["angsuran_pokok"], 0, ',', '.'),
-                      "angsuran_bunga" => $a["angsuran_bunga"],
-                      "angsuran_bunga_formatted" => number_format((float)$a["angsuran_bunga"], 0, ',', '.'),
-                      "jumlah_bayar" => $a["jumlah_bayar"],
-                      "jumlah_bayar_formatted" => number_format((float)$a["jumlah_bayar"], 0, ',', '.'),
-                      "tanggal_bayar" => date("d/m/Y", strtotime($a["tanggal_bayar"])),
-                      "tanggal_bayar_ymd" => $a["tanggal_bayar"],
-                      "keterangan" => $a["keterangan"] ?? ""
-                    ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Edit Angsuran">
-                      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                    </button>
-                    <button type="button" class="btn btn-outline btn-sm" style="color: var(--danger); border-color: #fee2e2; padding: 4px 8px;" onclick="openHapusAngsuran(<?= $a['id'] ?>, '<?= htmlspecialchars(addslashes($a['no_pinjaman'])) ?>', <?= $a['angsuran_ke'] ?>, '<?= rupiah($a['jumlah_bayar']) ?>')" title="Hapus Angsuran">
-                      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            <?php endforeach; ?>
-          <?php endif; ?>
-        </tbody>
-      </table>
-    </div>
+        <?php endif; ?>
+      </tbody>
+    </table>
   </div>
 </div>
 
@@ -543,9 +534,9 @@ require_once __DIR__ . '/header.php';
             <tr>
               <th style="width: 130px;">No. Pinjaman</th>
               <th>Anggota</th>
-              <th style="width: 180px; text-align: right;">Plafon & Tenor (Rp)</th>
-              <th style="width: 170px; text-align: right;">Cicilan / Bln (Rp)</th>
-              <th style="width: 140px; text-align: right;">Sisa Pokok (Rp)</th>
+              <th style="width: 180px; text-align: right;">Plafon & Tenor</th>
+              <th style="width: 170px; text-align: right;">Cicilan / Bln</th>
+              <th style="width: 140px; text-align: right;">Sisa Pokok</th>
               <th style="width: 100px; text-align: center;">Status</th>
             </tr>
           </thead>
@@ -554,7 +545,7 @@ require_once __DIR__ . '/header.php';
               <tr><td colspan="6" style="text-align: center; padding: 28px; color: var(--text-subtle);">Tidak ada pinjaman berjalan yang aktif.</td></tr>
             <?php else: ?>
               <?php foreach ($pinjamanBerjalan as $pb): 
-                $sisaPokokPB = max(0, (float)$pb['jumlah_pinjaman'] - (float)$pb['pokok_dibayar']);
+                $sisaPokokPB = (float)$pb['jumlah_pinjaman'] - (float)$pb['pokok_dibayar'];
                 $angsuranKe = (int)$pb['kali_angsuran'] + 1;
               ?>
                 <tr class="loan-modal-row-clickable" onclick="window.location.href='angsuran.php?pinjaman_id=<?= $pb['id'] ?>'" title="Klik untuk memilih pinjaman <?= htmlspecialchars($pb['no_pinjaman']) ?> - <?= htmlspecialchars($pb['nama_anggota']) ?>">
@@ -571,7 +562,7 @@ require_once __DIR__ . '/header.php';
                     <div class="text-blue" style="font-weight: 700;"><?= nominal($pb['total_angsuran_bulanan']) ?></div>
                     <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px; line-height: 1.35; text-align: right;">
                       Pokok: <strong><?= nominal($pb['angsuran_pokok']) ?></strong><br>
-                      Jasa: <strong><?= nominal($pb['angsuran_bunga']) ?></strong>
+                      Bunga: <strong><?= nominal($pb['angsuran_bunga']) ?></strong>
                     </div>
                   </td>
                   <td class="table-amount text-red" style="font-weight: 700; text-align: right;">
@@ -608,6 +599,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditAngsuran')">&times;</button>
     </div>
     <form method="POST" action="angsuran.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_angsuran">
       <input type="hidden" name="angsuran_id" id="edit_angsuran_id">
       <input type="hidden" name="pinjaman_id" id="edit_angsuran_pinjaman_id" required>
@@ -624,28 +616,7 @@ require_once __DIR__ . '/header.php';
             <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
               <input type="text" id="editAngsPinjSearch" class="form-control form-control-sm" placeholder="Ketik no. pinjaman atau nama anggota..." autocomplete="off">
             </div>
-            <div id="editAngsPinjList" style="max-height: 220px; overflow-y: auto;">
-              <?php foreach ($semuaPinjamanAngsuran as $spj):
-                $sKey = strtolower($spj['no_pinjaman'] . ' ' . $spj['nama_anggota'] . ' ' . $spj['no_anggota']);
-              ?>
-                <div class="edit-angs-pinj-opt"
-                     data-id="<?= $spj['id'] ?>"
-                     data-no-pinjaman="<?= htmlspecialchars($spj['no_pinjaman']) ?>"
-                     data-nama="<?= htmlspecialchars($spj['nama_anggota']) ?>"
-                     data-no-anggota="<?= htmlspecialchars($spj['no_anggota']) ?>"
-                     data-text="<?= htmlspecialchars($sKey) ?>"
-                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($spj['no_pinjaman']) ?> - <?= htmlspecialchars($spj['nama_anggota']) ?></span>
-                    <span class="badge <?= $spj['status'] === 'lunas' ? 'badge-success' : 'badge-info' ?>" style="font-size: 0.72rem;"><?= ucfirst($spj['status']) ?></span>
-                  </div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
-                    No. Angg: <?= htmlspecialchars($spj['no_anggota']) ?> &bull; Plafon: <?= rupiah($spj['jumlah_pinjaman']) ?> &bull; Cicilan: <?= rupiah($spj['total_angsuran_bulanan']) ?>/bln
-                  </div>
-                </div>
-              <?php endforeach; ?>
-              <div id="editAngsPinjEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada pinjaman yang cocok.</div>
-            </div>
+            <div id="editAngsPinjList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -667,31 +638,25 @@ require_once __DIR__ . '/header.php';
         </div>
 
         <div class="form-row">
-          <div class="form-col form-group">
-            <label class="form-label">Angsuran Pokok (Rp) *</label>
+          <div class="form-col form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Angsuran Pokok (Rp) *</label>
             <input type="text" id="edit_angsuran_pokok" name="angsuran_pokok" class="form-control" placeholder="Rp 0" oninput="formatRupiahInput(this); hitungTotalEditAngsuran();" required style="font-weight: 700;">
           </div>
-          <div class="form-col form-group">
-            <label class="form-label">Angsuran Jasa / Bunga (Rp) *</label>
+          <div class="form-col form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Angsuran Bunga (Rp) *</label>
             <input type="text" id="edit_angsuran_bunga" name="angsuran_bunga" class="form-control" placeholder="Rp 0" oninput="formatRupiahInput(this); hitungTotalEditAngsuran();" required style="font-weight: 700;">
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Total Pembayaran (Rp) *</label>
-          <input type="text" id="edit_jumlah_bayar" name="jumlah_bayar" class="form-control" placeholder="Rp 0" oninput="formatRupiahInput(this)" required readonly style="font-weight: 700; color: var(--primary); background: #f8fafc;">
-          <small style="color: var(--text-muted); font-size: 0.78rem;">Otomatis dihitung dari Pokok + Jasa / Bunga</small>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label">Keterangan / Metode *</label>
-          <select name="keterangan" id="edit_keterangan" class="form-control">
-            <option value="Tunai">Tunai</option>
-            <option value="TF">Transfer Bank (TF)</option>
-            <option value="Gaji">Potong Gaji</option>
-            <option value="TPP">Potong TPP</option>
-            <option value="Lainnya">Lainnya</option>
-          </select>
+        <div class="form-row">
+          <div class="form-col form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Total Pembayaran (Rp) *</label>
+            <input type="text" id="edit_jumlah_bayar" name="jumlah_bayar" class="form-control" placeholder="Rp 0" oninput="formatRupiahInput(this)" required readonly style="font-weight: 700; color: var(--primary); background: #f8fafc;">
+          </div>
+          <div class="form-col form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
+            <input type="text" name="keterangan" id="edit_keterangan" class="form-control" placeholder="Isi keterangan (opsional)...">
+          </div>
         </div>
 
       </div>
@@ -719,6 +684,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalHapusAngsuran')">&times;</button>
     </div>
     <form method="POST" action="angsuran.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="hapus_angsuran">
       <input type="hidden" name="angsuran_id" id="hapus_angsuran_id">
       <div class="modal-body">
@@ -789,51 +755,127 @@ function hitungTotalAngsuran(el) {
   }
 }
 
-// Interaktivitas Dropdown Pinjaman Berjalan dengan Fitur Pencarian Realtime
+const ANGS_PINJ_BERJALAN = <?= json_encode(array_map(function($pb) {
+  $sisa = (float)$pb['jumlah_pinjaman'] - (float)$pb['pokok_dibayar'];
+  return [
+    'id' => (int)$pb['id'],
+    'no' => $pb['no_pinjaman'],
+    'nama' => $pb['nama_anggota'],
+    'no_ag' => $pb['no_anggota'],
+    'plafon' => (float)$pb['jumlah_pinjaman'],
+    'tenor' => (int)$pb['lama_bulan'],
+    'terbayar' => (int)$pb['kali_angsuran'],
+    'next_ke' => (int)$pb['kali_angsuran'] + 1,
+    'sisa' => $sisa,
+    'pokok' => round((float)$pb['angsuran_pokok']),
+    'bunga' => round((float)$pb['angsuran_bunga']),
+    'cicilan' => round((float)$pb['total_angsuran_bulanan'])
+  ];
+}, $pinjamanBerjalan), JSON_UNESCAPED_UNICODE) ?>;
+
+const ANGS_SEMUA_PINJ = <?= json_encode(array_map(fn($p) => [
+  'id' => (int)$p['id'],
+  'no' => $p['no_pinjaman'],
+  'nama' => $p['nama_anggota'],
+  'no_ag' => $p['no_anggota'],
+  'status' => $p['status'],
+  'plafon' => round((float)$p['jumlah_pinjaman']),
+  'cicilan' => round((float)$p['total_angsuran_bulanan'])
+], $semuaPinjamanAngsuran), JSON_UNESCAPED_UNICODE) ?>;
+
+const _fmtRpAngs = (n) => {
+  const v = Math.round(Number(n) || 0);
+  return (v < 0 ? '-Rp ' : 'Rp ') + Math.abs(v).toLocaleString('id-ID');
+};
+const _fmtNomAngs = (n) => Math.round(Number(n) || 0).toLocaleString('id-ID');
+
+let pinjBerjalanDD = null;
+let editAngsPinjDD = null;
+
+window.selectPinjamanInline = function(it) {
+  const hid = document.getElementById('hidden_pinjaman_id');
+  const txt = document.getElementById('pinjamanTriggerText');
+  const detail = document.getElementById('angsInlineDetailFields');
+  if (it && it.id) {
+    hid.value = it.id;
+    txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama + ' (Sisa: ' + _fmtRpAngs(it.sisa) + ')';
+    txt.style.color = 'var(--secondary)';
+    document.getElementById('hidden_angs_ke').value = it.next_ke;
+    document.getElementById('display_angs_ke').value = 'Angsuran ke-' + it.next_ke + ' dari ' + it.tenor;
+    document.getElementById('detAngsPlafon').textContent = _fmtRpAngs(it.plafon);
+    document.getElementById('detAngsTenor').textContent = it.terbayar + ' / ' + it.tenor + ' Bulan';
+    document.getElementById('detAngsSisaPokok').textContent = _fmtRpAngs(it.sisa);
+    document.getElementById('input_angsuran_pokok').value = _fmtRpAngs(it.pokok);
+    document.getElementById('input_angsuran_bunga').value = _fmtRpAngs(it.bunga);
+    hitungTotalAngsuran();
+    if (detail) detail.style.display = 'block';
+    if (pinjBerjalanDD) pinjBerjalanDD.setSelected(it.id);
+  } else {
+    hid.value = '';
+    txt.textContent = '-- Klik untuk Memilih Pinjaman --';
+    txt.style.color = 'var(--text-muted)';
+    if (detail) detail.style.display = 'none';
+    if (pinjBerjalanDD) pinjBerjalanDD.setSelected('');
+  }
+};
+
+window.clearPinjamanSelection = function() {
+  window.selectPinjamanInline(null);
+};
+
+// Interaktivitas Dropdown Dinamis Pinjaman Berjalan & Edit Angsuran + Event Delegation Tabel
 document.addEventListener('DOMContentLoaded', function() {
-  const trigger = document.getElementById('pinjamanDropdownTrigger');
-  const menu = document.getElementById('pinjamanDropdownMenu');
-  const searchInput = document.getElementById('pinjamanSearchInput');
-  const optionsList = document.getElementById('pinjamanOptionsList');
-  const emptyNotice = document.getElementById('pinjamanEmptyNotice');
-  const options = document.querySelectorAll('.pinjaman-option');
+  if (typeof initDynamicSearchDropdown === 'function') {
+    pinjBerjalanDD = initDynamicSearchDropdown({
+      triggerId: 'pinjamanDropdownTrigger',
+      menuId: 'pinjamanDropdownMenu',
+      searchId: 'pinjamanSearchInput',
+      listId: 'pinjamanOptionsList',
+      itemClass: 'pinjaman-option',
+      initialId: <?= (int)$selectedPinjamanId ?>,
+      clearLabel: '&larr; Batalkan Pilihan Pinjaman',
+      emptyText: 'Tidak ada pinjaman berjalan yang cocok dengan pencarian.',
+      items: ANGS_PINJ_BERJALAN,
+      searchKey: it => it.no + ' ' + it.nama + ' ' + it.no_ag,
+      renderItem: (it, esc) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span style="font-weight:700;color:var(--secondary);font-size:0.86rem;">${esc(it.no)} - ${esc(it.nama)}</span>
+          <span class="badge badge-info" style="font-size:0.72rem;font-weight:700;white-space:nowrap;">${it.next_ke}/${it.tenor}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);margin-top:3px;">
+          <span>No. Angg: <strong>${esc(it.no_ag)}</strong> &bull; Plafon: ${_fmtRpAngs(it.plafon)}</span>
+          <span>Sisa Pokok: <strong style="color:#dc2626;">${_fmtRpAngs(it.sisa)}</strong></span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:var(--primary);margin-top:2px;">
+          <span>Cicilan: <strong>${_fmtRpAngs(it.cicilan)}</strong> / bln</span>
+          <span style="color:var(--text-subtle);">Pokok: ${_fmtNomAngs(it.pokok)} | Bunga: ${_fmtNomAngs(it.bunga)}</span>
+        </div>`,
+      onPick: (it) => window.selectPinjamanInline(it)
+    });
 
-  if (!trigger || !menu) return;
-
-  // Buka / Tutup Dropdown
-  trigger.addEventListener('click', function(e) {
-    e.stopPropagation();
-    const isVisible = menu.style.display === 'block';
-    if (isVisible) {
-      menu.style.display = 'none';
-    } else {
-      menu.style.display = 'block';
-      if (searchInput) {
-        searchInput.value = '';
-        filterOptions('');
-        setTimeout(() => searchInput.focus(), 50);
+    editAngsPinjDD = initDynamicSearchDropdown({
+      triggerId: 'editAngsPinjTrigger',
+      menuId: 'editAngsPinjMenu',
+      searchId: 'editAngsPinjSearch',
+      listId: 'editAngsPinjList',
+      itemClass: 'edit-angs-pinj-opt',
+      emptyText: 'Tidak ada pinjaman yang cocok.',
+      items: ANGS_SEMUA_PINJ,
+      searchKey: it => it.no + ' ' + it.nama + ' ' + it.no_ag,
+      renderItem: (it, esc) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-weight:700;color:var(--secondary);font-size:0.88rem;">${esc(it.no)} - ${esc(it.nama)}</span>
+          <span class="badge ${it.status === 'lunas' ? 'badge-success' : 'badge-info'}" style="font-size:0.72rem;">${esc(it.status.charAt(0).toUpperCase() + it.status.slice(1))}</span>
+        </div>
+        <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
+          No. Angg: ${esc(it.no_ag)} &bull; Plafon: ${_fmtRpAngs(it.plafon)} &bull; Cicilan: ${_fmtRpAngs(it.cicilan)}/bln
+        </div>`,
+      onPick: (it) => {
+        if (!it) return;
+        document.getElementById('edit_angsuran_pinjaman_id').value = it.id;
+        document.getElementById('editAngsPinjTriggerText').innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama;
       }
-    }
-  });
-
-  // Filter Opsi Berdasarkan Pencarian
-  if (searchInput) {
-    searchInput.addEventListener('click', function(e) {
-      e.stopPropagation();
     });
-
-    searchInput.addEventListener('input', function() {
-      filterOptions(this.value.trim().toLowerCase());
-    });
-
-    if (typeof initSearchDropdownKeyNav === 'function') {
-      initSearchDropdownKeyNav({
-        input: searchInput,
-        list: document.getElementById('pinjamanOptionsList'),
-        itemSelector: '.pinjaman-option',
-        onEscape: () => { menu.style.display = 'none'; }
-      });
-    }
   }
 
   const modalSearchInput = document.querySelector('input[data-table-search="tablePilihPinjamanModal"]');
@@ -846,101 +888,52 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
-  function filterOptions(keyword) {
-    let visibleCount = 0;
-    options.forEach(opt => {
-      const text = opt.getAttribute('data-text') || '';
-      const id = opt.getAttribute('data-id');
-      
-      // Opsi batalkan pilihan selalu tampil jika keyword kosong
-      if (id === '') {
-        opt.style.display = keyword === '' ? 'block' : 'none';
-        return;
-      }
-
-      if (keyword === '' || text.includes(keyword)) {
-        opt.style.display = 'block';
-        visibleCount++;
-      } else {
-        opt.style.display = 'none';
-      }
-    });
-
-    if (emptyNotice) {
-      emptyNotice.style.display = (visibleCount === 0 && keyword !== '') ? 'block' : 'none';
-    }
-  }
-
-  // Pilih Opsi
-  options.forEach(opt => {
-    opt.addEventListener('click', function() {
-      const pinjamanId = this.getAttribute('data-id');
-      if (pinjamanId) {
-        window.location.href = 'angsuran.php?pinjaman_id=' + pinjamanId;
-      } else {
-        window.location.href = 'angsuran.php';
-      }
-    });
-  });
-
-  // Tutup dropdown jika klik di luar
-  document.addEventListener('click', function(e) {
-    if (!trigger.contains(e.target) && !menu.contains(e.target)) {
-      menu.style.display = 'none';
+  // Klik baris di modalPilihPinjaman langsung pilih tanpa reload
+  const pbMap = new Map(ANGS_PINJ_BERJALAN.map(x => [String(x.id), x]));
+  document.querySelectorAll('#tablePilihPinjamanModal tbody tr.loan-modal-row-clickable').forEach(tr => {
+    const oc = tr.getAttribute('onclick') || '';
+    const m = oc.match(/pinjaman_id=(\d+)/);
+    if (m) {
+      const pid = m[1];
+      tr.removeAttribute('onclick');
+      tr.addEventListener('click', function() {
+        const it = pbMap.get(pid);
+        if (it) window.selectPinjamanInline(it);
+        closeModal('modalPilihPinjaman');
+      });
     }
   });
-});
 
-// Buka Modal Edit Angsuran Modern
-document.addEventListener('DOMContentLoaded', function() {
-  const eaTrig = document.getElementById('editAngsPinjTrigger');
-  const eaMenu = document.getElementById('editAngsPinjMenu');
-  const eaSearch = document.getElementById('editAngsPinjSearch');
-  const eaEmpty = document.getElementById('editAngsPinjEmpty');
-  const eaOpts = document.querySelectorAll('#editAngsPinjList .edit-angs-pinj-opt');
-  if (!eaTrig || !eaMenu) return;
-
-  function filterEa(kw) {
-    let v = 0;
-    eaOpts.forEach(o => {
-      const t = o.getAttribute('data-text') || '';
-      if (kw === '' || t.includes(kw)) { o.style.display = 'block'; v++; }
-      else { o.style.display = 'none'; }
+  // Event delegation tunggal untuk tombol Edit & Hapus di tabel 2.000+ baris
+  const tbodyAngs = document.querySelector('#tableAngsuran tbody');
+  if (tbodyAngs) {
+    tbodyAngs.addEventListener('click', function(e) {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      const id = parseInt(tr.getAttribute('data-id'), 10);
+      const act = btn.getAttribute('data-act');
+      if (act === 'edit') {
+        fetch('ajax_detail.php?type=edit_angsuran&id=' + id)
+          .then(r => r.json())
+          .then(d => { if (d && !d.error) openEditAngsuran(d); else showAppAlert(d?.error || 'Gagal memuat data angsuran.'); })
+          .catch(() => showAppAlert('Gagal memuat data angsuran.'));
+      } else if (act === 'del') {
+        const noP = tr.getAttribute('data-no_pinjaman') || '';
+        const ke = tr.getAttribute('data-ke') || '1';
+        const tot = parseFloat(tr.getAttribute('data-total')) || 0;
+        openHapusAngsuran(id, noP, ke, _fmtRpAngs(tot));
+      }
     });
-    if (eaEmpty) eaEmpty.style.display = (v === 0 && kw !== '') ? 'block' : 'none';
   }
-  eaTrig.addEventListener('click', function(e) {
-    e.stopPropagation();
-    const open = eaMenu.style.display === 'block';
-    eaMenu.style.display = open ? 'none' : 'block';
-    if (!open && eaSearch) { eaSearch.value = ''; filterEa(''); setTimeout(() => eaSearch.focus(), 50); }
-  });
-  if (eaSearch) {
-    eaSearch.addEventListener('click', e => e.stopPropagation());
-    eaSearch.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
-    eaSearch.addEventListener('input', function() { filterEa(this.value.trim().toLowerCase()); });
-    if (typeof initSearchDropdownKeyNav === 'function') {
-      initSearchDropdownKeyNav({ input: eaSearch, list: document.getElementById('editAngsPinjList'), itemSelector: '.edit-angs-pinj-opt', onEscape: () => { eaMenu.style.display = 'none'; } });
-    }
-  }
-  eaOpts.forEach(o => {
-    o.addEventListener('click', function() {
-      eaOpts.forEach(x => x.classList.remove('is-selected'));
-      this.classList.add('is-selected');
-      document.getElementById('edit_angsuran_pinjaman_id').value = this.getAttribute('data-id');
-      document.getElementById('editAngsPinjTriggerText').innerHTML = '<strong>' + this.getAttribute('data-no-pinjaman') + '</strong> - ' + this.getAttribute('data-nama');
-      eaMenu.style.display = 'none';
-    });
-  });
-  document.addEventListener('click', function(e) {
-    if (!eaTrig.contains(e.target) && !eaMenu.contains(e.target)) eaMenu.style.display = 'none';
-  });
 });
 
 function openEditAngsuran(d) {
   document.getElementById('edit_angsuran_id').value = d.id;
   document.getElementById('edit_angsuran_pinjaman_id').value = d.pinjaman_id;
   document.getElementById('editAngsPinjTriggerText').innerHTML = '<strong>' + d.no_pinjaman + '</strong> - ' + d.nama_anggota;
+  if (editAngsPinjDD) editAngsPinjDD.setSelected(d.pinjaman_id);
   document.getElementById('edit_angsuran_ke').value = d.angsuran_ke;
   document.getElementById('edit_angsuran_pokok').value = 'Rp ' + d.angsuran_pokok_formatted;
   document.getElementById('edit_angsuran_bunga').value = 'Rp ' + d.angsuran_bunga_formatted;
@@ -950,21 +943,9 @@ function openEditAngsuran(d) {
     document.getElementById('edit_tanggal_bayar_native').value = d.tanggal_bayar_ymd;
   }
   
-  let selKet = document.getElementById('edit_keterangan');
-  if (selKet) {
-    let matched = false;
-    for (let i = 0; i < selKet.options.length; i++) {
-      if (selKet.options[i].value === d.keterangan) {
-        selKet.selectedIndex = i;
-        matched = true;
-        break;
-      }
-    }
-    if (!matched && d.keterangan) {
-      let opt = new Option(d.keterangan, d.keterangan);
-      selKet.add(opt);
-      selKet.value = d.keterangan;
-    }
+  const inpKet = document.getElementById('edit_keterangan');
+  if (inpKet) {
+    inpKet.value = (d.keterangan && d.keterangan.toLowerCase() !== 'langsung') ? d.keterangan : '';
   }
 
   openModal('modalEditAngsuran');
@@ -992,6 +973,59 @@ function openHapusAngsuran(id, noPinj, angsKe, nominal) {
   document.getElementById('hapus_angsuran_nominal').textContent = nominal;
   openModal('modalHapusAngsuran');
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof initExcelTableFilter === 'function') {
+    initExcelTableFilter({
+      tableId: 'tableAngsuran',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'angsuranFilterEmptyRow',
+      quickSearchId: 'angsuranQuickSearch',
+      visibleCountId: 'angsuranVisibleCount',
+      totalSuffixId: 'angsuranTotalSuffix',
+      freezeContainerId: 'angsuranFreezeContainer',
+      columns: {
+        tgl_bayar: { label: 'Tgl Bayar', type: 'date' },
+        no_pinjaman: { label: 'No. Pinjaman', type: 'text' },
+        anggota: { label: 'Anggota', type: 'text' },
+        ke: { label: 'Ke', type: 'number' },
+        pokok: { label: 'Pokok', type: 'number' },
+        jasa: { label: 'Bunga', type: 'number' },
+        keterangan: { label: 'Keterangan', type: 'text' }
+      }
+    });
+  }
+});
+
+<?php if (isset($_GET['edit_id']) && (int)$_GET['edit_id'] > 0):
+  $autoEditRow = $db->prepare("
+      SELECT a.*, p.no_pinjaman, ag.nama AS nama_anggota
+      FROM angsuran a
+      JOIN pinjaman p ON p.id = a.pinjaman_id
+      JOIN anggota ag ON ag.id = p.anggota_id
+      WHERE a.id = ?
+  ");
+  $autoEditRow->execute([(int)$_GET['edit_id']]);
+  $ae = $autoEditRow->fetch(PDO::FETCH_ASSOC);
+  if ($ae):
+    $aeJson = [
+        'id' => (int)$ae['id'],
+        'pinjaman_id' => (int)$ae['pinjaman_id'],
+        'no_pinjaman' => $ae['no_pinjaman'],
+        'nama_anggota' => $ae['nama_anggota'],
+        'angsuran_ke' => (int)$ae['angsuran_ke'],
+        'angsuran_pokok_formatted' => nominal($ae['angsuran_pokok']),
+        'angsuran_bunga_formatted' => nominal($ae['angsuran_bunga']),
+        'jumlah_bayar_formatted' => nominal($ae['jumlah_bayar']),
+        'tanggal_bayar' => date('d/m/Y', strtotime($ae['tanggal_bayar'])),
+        'tanggal_bayar_ymd' => $ae['tanggal_bayar'],
+        'keterangan' => $ae['keterangan'] ?? ''
+    ];
+?>
+document.addEventListener('DOMContentLoaded', function() {
+  openEditAngsuran(<?= json_encode($aeJson, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>);
+});
+<?php endif; endif; ?>
 </script>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

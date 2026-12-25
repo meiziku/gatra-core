@@ -1,22 +1,127 @@
 <?php
 /**
- * Helper Functions untuk Koperasi Gatra Mandiri
+ * Helper Functions untuk Koperasi Gatra Teknika
  */
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-if (!ob_get_level()) {
-    ob_start();
+/**
+ * Membersihkan string nominal Rupiah (mis. "Rp 1.500.000") menjadi float
+ */
+function parse_nominal($val) {
+    $raw = str_replace(['Rp', 'rp', '.', ' ', "\xc2\xa0"], '', (string)($val ?? '0'));
+    $raw = str_replace(',', '.', $raw);
+    return (float)$raw;
+}
+
+/**
+ * Generate / ambil CSRF token sesi saat ini
+ */
+function csrf_token() {
+    if (empty($_SESSION['_csrf_token'])) {
+        $_SESSION['_csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['_csrf_token'];
+}
+
+/**
+ * Render input hidden CSRF untuk form POST
+ */
+function csrf_field() {
+    return '<input type="hidden" name="_csrf_token" value="' . htmlspecialchars(csrf_token(), ENT_QUOTES, 'UTF-8') . '">';
+}
+
+/**
+ * Verifikasi CSRF token dari request POST
+ */
+function verify_csrf_token($token = null) {
+    if ($token === null) {
+        $token = $_POST['_csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    }
+    if (empty($_SESSION['_csrf_token']) || !is_string($token) || $token === '') {
+        return false;
+    }
+    return hash_equals($_SESSION['_csrf_token'], $token);
+}
+
+/**
+ * Tolak request POST jika CSRF token tidak valid
+ */
+function enforce_csrf_on_post() {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && !verify_csrf_token()) {
+        set_flash('error', 'Sesi keamanan (CSRF) tidak valid atau kedaluwarsa. Silakan muat ulang halaman dan coba lagi.');
+        $fallback = $_SERVER['REQUEST_URI'] ?? base_url('index.php');
+        redirect($fallback);
+    }
 }
 
 /**
  * Format angka ke format Rupiah (Menjamin 1 baris tidak pernah terputus 2 baris)
+ * Angka negatif tampil seragam "-Rp 500.000"
  */
 function rupiah($angka) {
     if ($angka === null || $angka === '') return "Rp\xc2\xa00";
-    return "Rp\xc2\xa0" . number_format((float)$angka, 0, ',', '.');
+    $val = (float)$angka;
+    if ($val < 0) {
+        return "-Rp\xc2\xa0" . number_format(abs($val), 0, ',', '.');
+    }
+    return "Rp\xc2\xa0" . number_format($val, 0, ',', '.');
+}
+
+/**
+ * Label resmi jenis simpanan (selalu gunakan "Manasuka" untuk sukarela)
+ */
+function label_jenis_simpanan($jenis) {
+    $j = strtolower(trim((string)$jenis));
+    if ($j === 'sukarela' || $j === 'manasuka') return 'Manasuka';
+    if ($j === 'pokok') return 'Pokok';
+    if ($j === 'wajib') return 'Wajib';
+    return ucfirst($j);
+}
+
+/**
+ * Ambil data identitas koperasi dari Pengaturan (untuk Print Header & Tahun Buku)
+ */
+function get_koperasi_info() {
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    $defaults = [
+        'tahun_buku'     => date('Y'),
+        'nama_koperasi'  => 'Koperasi Simpan Pinjam Gatra Teknika',
+        'alamat'         => 'Jl. By Pass Sunyaragi No. 45, Cirebon, Jawa Barat 45132',
+        'telepon'        => '(0231) 482910',
+        'email'          => 'kontak@gatrateknika.co.id',
+        'ketua'          => '',
+        'sekretaris'     => '',
+        'bendahara'      => '',
+        'pengelola_sp'   => '',
+        'pengelola_toko' => '',
+    ];
+    $raw = get_setting('data_koperasi');
+    $arr = $raw ? json_decode($raw, true) : [];
+    if (!is_array($arr)) $arr = [];
+    $cached = array_merge($defaults, array_filter($arr, fn($v) => $v !== null && $v !== ''));
+    $cached['nama'] = $cached['nama_koperasi'];
+    $cached['telp'] = $cached['telepon'];
+    return $cached;
+}
+
+/**
+ * Klausa ORDER BY seragam untuk daftar anggota (Direktori & Laporan):
+ * - Urut Nama A-Z
+ * - Anggota baru masuk di tahun buku aktif ATAU sudah keluar tapi masih punya sisa utang -> paling bawah
+ */
+function get_anggota_order_sql($tahunBuku, $alias = 'a') {
+    $yr = (int)$tahunBuku;
+    $a = preg_replace('/[^a-zA-Z0-9_]/', '', $alias);
+    $utangExpr = "(COALESCE((SELECT SUM(p_ord.jumlah_pinjaman) FROM pinjaman p_ord WHERE p_ord.anggota_id = {$a}.id AND p_ord.status IN ('berjalan','lunas')), 0) - COALESCE((SELECT SUM(ag_ord.angsuran_pokok) FROM angsuran ag_ord JOIN pinjaman p_ord2 ON ag_ord.pinjaman_id = p_ord2.id WHERE p_ord2.anggota_id = {$a}.id), 0))";
+    return "CASE
+        WHEN SUBSTR(COALESCE({$a}.tanggal_bergabung, ''), 1, 4) >= '{$yr}' THEN 1
+        WHEN {$a}.status = 'nonaktif' AND {$utangExpr} > 0 THEN 1
+        ELSE 0
+    END ASC, LOWER({$a}.nama) ASC, {$a}.id ASC";
 }
 
 /**
@@ -231,6 +336,7 @@ function require_admin() {
         set_flash('error', 'Akses ditolak. Halaman ini khusus untuk Administrator Koperasi.');
         redirect(base_url('anggota/index.php'));
     }
+    enforce_csrf_on_post();
 }
 
 /**
@@ -242,6 +348,7 @@ function require_anggota() {
         // Admin boleh melihat atau diarahkan ke dashboard admin
         redirect(base_url('admin/index.php'));
     }
+    enforce_csrf_on_post();
 }
 
 /**
@@ -432,6 +539,358 @@ function get_next_urutan_input($pdo = null) {
     $m2 = (int)$conn->query("SELECT COALESCE(MAX(urutan_input), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
     $m3 = (int)$conn->query("SELECT COALESCE(MAX(urutan_input), 0) FROM angsuran")->fetchColumn();
     return max($m1, $m2, $m3) + 1;
+}
+
+/**
+ * Mengambil Tahun Buku aktif dari pengaturan data_koperasi
+ */
+function get_tahun_buku_aktif($forceRefresh = false) {
+    static $cache = null;
+    if ($cache !== null && !$forceRefresh) {
+        return $cache;
+    }
+    $raw = get_setting('data_koperasi');
+    $kop = $raw ? json_decode($raw, true) : [];
+    $cache = !empty($kop['tahun_buku']) ? (int)$kop['tahun_buku'] : (int)date('Y');
+    return $cache;
+}
+
+/**
+ * Mengambil seluruh catatan tutup_buku_tahunan (keyed by tahun DESC)
+ */
+function get_tutup_buku_records($forceRefresh = false) {
+    global $db;
+    static $cache = null;
+    if ($cache !== null && !$forceRefresh) {
+        return $cache;
+    }
+    $cache = [];
+    if (!$db) return $cache;
+    try {
+        $rows = $db->query("SELECT * FROM tutup_buku_tahunan ORDER BY tahun DESC")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            $cache[(int)$r['tahun']] = $r;
+        }
+    } catch (Exception $e) {
+        $cache = [];
+    }
+    return $cache;
+}
+
+/**
+ * Mengambil tanggal batas kunci periode tertinggi ('YYYY-12-31') dari tahun yang berstatus terkunci
+ */
+function get_locked_until_date($forceRefresh = false) {
+    $records = get_tutup_buku_records($forceRefresh);
+    $maxLockedYear = 0;
+    foreach ($records as $thn => $r) {
+        if (!empty($r['is_locked']) && (int)$thn > $maxLockedYear) {
+            $maxLockedYear = (int)$thn;
+        }
+    }
+    return $maxLockedYear > 0 ? sprintf('%04d-12-31', $maxLockedYear) : null;
+}
+
+/**
+ * Cek apakah sebuah tanggal (YYYY-MM-DD atau dd/mm/yyyy) berada pada periode buku yang terkunci
+ */
+function is_period_locked($dateStr) {
+    $lockedUntil = get_locked_until_date();
+    if (!$lockedUntil || trim((string)$dateStr) === '') return false;
+    $ymd = preg_match('/^\d{4}-\d{2}-\d{2}$/', trim((string)$dateStr))
+        ? trim((string)$dateStr)
+        : parse_dmy_to_ymd($dateStr);
+    return $ymd <= $lockedUntil;
+}
+
+/**
+ * Mengembalikan pesan error kunci periode jika tanggal terkunci, atau null jika aman
+ */
+function get_period_lock_error($dateStr) {
+    $lockedUntil = get_locked_until_date();
+    if (!$lockedUntil || trim((string)$dateStr) === '') return null;
+    $ymd = preg_match('/^\d{4}-\d{2}-\d{2}$/', trim((string)$dateStr))
+        ? trim((string)$dateStr)
+        : parse_dmy_to_ymd($dateStr);
+    if ($ymd <= $lockedUntil) {
+        $lockedYear = substr($lockedUntil, 0, 4);
+        $tglFmt = tgl_dmy($ymd);
+        return "Transaksi tanggal {$tglFmt} ditolak: Tahun Buku {$lockedYear} sudah ditutup & dikunci (≤ 31/12/{$lockedYear}). Jika perlu revisi audit, buka kunci sementara di Pengaturan → Tutup Buku Tahunan.";
+    }
+    return null;
+}
+
+/**
+ * Tolak aksi POST (set flash error + redirect) jika salah satu tanggal berada dalam periode terkunci
+ */
+function reject_if_period_locked($dates, $redirectUrl) {
+    $list = is_array($dates) ? $dates : [$dates];
+    foreach ($list as $d) {
+        $err = get_period_lock_error($d);
+        if ($err !== null) {
+            set_flash('error', $err);
+            redirect($redirectUrl);
+        }
+    }
+}
+
+/**
+ * Total SHU Tahun Sebelumnya yang dipindahkan dari tutup_buku_tahunan untuk tahun < $tahunBuku
+ */
+function get_shu_pindahan_sebelum($tahunBuku) {
+    $records = get_tutup_buku_records();
+    $total = 0.0;
+    foreach ($records as $thn => $r) {
+        if ((int)$thn < (int)$tahunBuku) {
+            $total += (float)($r['shu_dipindahkan'] ?? 0);
+        }
+    }
+    return $total;
+}
+
+/**
+ * Hitung ringkasan LHU, SHU Tahun Berjalan, Neraca (Aktiva/Pasiva/Selisih), dan status kontrak pinjaman untuk 1 tahun buku
+ * Digunakan oleh fitur Tutup Buku Tahunan agar 100% konsisten dengan admin/laporan.php
+ */
+function hitung_ringkasan_tutup_buku($db, $tahun) {
+    $tahun = (int)$tahun;
+    $tglMulai = sprintf('%04d-01-01', $tahun);
+    $tglSelesai = sprintf('%04d-12-31', $tahun);
+
+    // 1. Konfigurasi LHU
+    $defaultLr = [
+        'pendapatan' => [
+            ['kode' => 'A.1', 'nama' => 'Pendapatan Bunga Pinjaman'],
+            ['kode' => 'A.2', 'nama' => 'Pendapatan Penjualan Produk'],
+            ['kode' => 'A.3', 'nama' => 'Pendapatan Penjualan Jasa'],
+            ['kode' => 'A.4', 'nama' => 'Pendapatan Bunga Bank'],
+            ['kode' => 'A.5', 'nama' => 'Pendapatan Lain-Lain'],
+        ],
+        'pengeluaran' => [
+            ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Manasuka'],
+            ['kode' => 'B.2', 'nama' => 'Jasa Bank'],
+            ['kode' => 'B.3', 'nama' => 'Beban Asuransi'],
+            ['kode' => 'B.4', 'nama' => 'Beban Audit'],
+            ['kode' => 'B.5', 'nama' => 'Beban Pajak'],
+            ['kode' => 'B.6', 'nama' => 'Beban Rapat'],
+            ['kode' => 'B.7', 'nama' => 'Beban Perjalanan Dinas'],
+            ['kode' => 'B.8', 'nama' => 'Beban Pelatihan'],
+            ['kode' => 'B.9', 'nama' => 'Beban Honor Pengurus'],
+            ['kode' => 'B.10', 'nama' => 'Beban Organisasi'],
+            ['kode' => 'B.11', 'nama' => 'Beban Gaji Karyawan'],
+            ['kode' => 'B.12', 'nama' => 'Beban Konsumsi'],
+            ['kode' => 'B.13', 'nama' => 'Beban ATK'],
+            ['kode' => 'B.14', 'nama' => 'Beban Listrik, Telepon dan Air'],
+            ['kode' => 'B.15', 'nama' => 'Beban Internet'],
+            ['kode' => 'B.16', 'nama' => 'Beban Ongkos Kirim'],
+            ['kode' => 'B.17', 'nama' => 'Beban Perbaikan dan Pemeliharaan'],
+            ['kode' => 'B.18', 'nama' => 'Beban Operasional'],
+            ['kode' => 'B.19', 'nama' => 'Beban Sewa'],
+            ['kode' => 'B.20', 'nama' => 'Beban Pembelian Aset'],
+            ['kode' => 'B.21', 'nama' => 'Beban Penyusutan Inventaris'],
+        ]
+    ];
+    $rawLr = get_setting('akun_labarugi');
+    $lrConfig = $rawLr ? json_decode($rawLr, true) : $defaultLr;
+    if (!is_array($lrConfig) || empty($lrConfig)) $lrConfig = $defaultLr;
+
+    $stBunga = $db->prepare("SELECT COALESCE(SUM(angsuran_bunga), 0) FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ?");
+    $stBunga->execute([$tglMulai, $tglSelesai]);
+    $totBungaTahun = (float)$stBunga->fetchColumn();
+
+    $stBk = $db->prepare("SELECT kategori, kas_masuk, kas_keluar FROM buku_kas WHERE tanggal BETWEEN ? AND ?");
+    $stBk->execute([$tglMulai, $tglSelesai]);
+    $rowsBk = $stBk->fetchAll(PDO::FETCH_ASSOC);
+
+    $totalPendapatan = 0.0;
+    foreach ($lrConfig['pendapatan'] ?? [] as $p) {
+        $kode = trim($p['kode'] ?? '');
+        $nama = trim($p['nama'] ?? '');
+        if ($kode === '' && $nama === '') continue;
+        $tot = 0.0;
+        if ($kode === 'A.1' || stripos($nama, 'bunga pinjaman') !== false) {
+            $tot += $totBungaTahun;
+        }
+        foreach ($rowsBk as $bk) {
+            if ((strpos($bk['kategori'], "[$kode]") !== false) || (stripos($bk['kategori'], $nama) !== false)) {
+                $tot += (float)$bk['kas_masuk'];
+            }
+        }
+        $totalPendapatan += $tot;
+    }
+
+    $totalPengeluaran = 0.0;
+    foreach ($lrConfig['pengeluaran'] ?? [] as $p) {
+        $kode = trim($p['kode'] ?? '');
+        $nama = trim($p['nama'] ?? '');
+        if ($kode === '' && $nama === '') continue;
+        $tot = 0.0;
+        foreach ($rowsBk as $bk) {
+            if ((strpos($bk['kategori'], "[$kode]") !== false) || (stripos($bk['kategori'], $nama) !== false)) {
+                $tot += (float)$bk['kas_keluar'];
+            }
+        }
+        $totalPengeluaran += $tot;
+    }
+    $shuTahunBerjalan = $totalPendapatan - $totalPengeluaran;
+
+    // 2. Neraca (identik dengan admin/laporan.php)
+    $rawNeraca = get_setting('neraca_saldo');
+    $neracaConfig = $rawNeraca ? json_decode($rawNeraca, true) : [];
+
+    $stSimp = $db->prepare("SELECT jenis_simpanan, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_val FROM simpanan WHERE tanggal <= ? GROUP BY jenis_simpanan");
+    $stSimp->execute([$tglSelesai]);
+    $simpMap = ['pokok' => 0.0, 'wajib' => 0.0, 'manasuka' => 0.0, 'all' => 0.0];
+    foreach ($stSimp->fetchAll(PDO::FETCH_ASSOC) as $ns) {
+        $v = (float)$ns['net_val'];
+        $simpMap['all'] += $v;
+        if ($ns['jenis_simpanan'] === 'pokok') $simpMap['pokok'] += $v;
+        elseif ($ns['jenis_simpanan'] === 'wajib') $simpMap['wajib'] += $v;
+        elseif (in_array($ns['jenis_simpanan'], ['sukarela', 'manasuka'], true)) $simpMap['manasuka'] += $v;
+    }
+
+    $stSp = $db->prepare("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= ?");
+    $stSp->execute([$tglSelesai]);
+    $totSp = (float)$stSp->fetchColumn();
+
+    $stPinj = $db->prepare("SELECT COALESCE(SUM(jumlah_pinjaman), 0) AS tot_cair, COALESCE(SUM(asuransi), 0) AS tot_asur FROM pinjaman WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')");
+    $stPinj->execute([$tglSelesai]);
+    $pinjRow = $stPinj->fetch(PDO::FETCH_ASSOC);
+    $totCair = (float)($pinjRow['tot_cair'] ?? 0);
+    $totAsur = (float)($pinjRow['tot_asur'] ?? 0);
+
+    $stAngs = $db->prepare("SELECT COALESCE(SUM(jumlah_bayar), 0) AS tot_bayar, COALESCE(SUM(angsuran_pokok), 0) AS tot_pokok FROM angsuran WHERE tanggal_bayar <= ?");
+    $stAngs->execute([$tglSelesai]);
+    $angsRow = $stAngs->fetch(PDO::FETCH_ASSOC);
+    $totAngsBayar = (float)($angsRow['tot_bayar'] ?? 0);
+    $totAngsPokok = (float)($angsRow['tot_pokok'] ?? 0);
+
+    $stBkTipe = $db->prepare("SELECT tipe_kas, COALESCE(SUM(kas_masuk - kas_keluar), 0) AS net_val FROM buku_kas WHERE tanggal <= ? GROUP BY tipe_kas");
+    $stBkTipe->execute([$tglSelesai]);
+    $bkTipeMap = [];
+    foreach ($stBkTipe->fetchAll(PDO::FETCH_ASSOC) as $nb) {
+        $bkTipeMap[$nb['tipe_kas']] = (float)$nb['net_val'];
+    }
+
+    $stBkKatNet = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal <= ?");
+    $stBkKatNetTahun = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal BETWEEN ? AND ?");
+    $stBkKatKontra = $db->prepare("SELECT COALESCE(SUM(ABS(kas_masuk - kas_keluar)), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+    $stBkKatAT = $db->prepare("SELECT COALESCE(SUM(kas_keluar - kas_masuk), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+
+    $shuPindahanSebelum = get_shu_pindahan_sebelum($tahun);
+    $totalAktiva = 0.0;
+    $totalPasiva = 0.0;
+    $saldoB41 = 0.0;
+    $saldoB42 = 0.0;
+
+    foreach ($neracaConfig as $grpKey => $grp) {
+        foreach ($grp['items'] ?? [] as $item) {
+            $kode = trim($item['kode'] ?? '');
+            $nama = trim($item['nama'] ?? '');
+            $namaLower = strtolower($nama);
+            $saldoAwal = (float)($item['saldo'] ?? 0);
+            $isKontra = !empty($item['is_kontra']);
+            $saldoReal = $saldoAwal;
+            $likeKode = "%[{$kode}]%";
+            $likeNama = "%{$nama}%";
+
+            if ($grpKey === 'A1') {
+                if ($kode === 'A.1.1' || strpos($namaLower, 'simpan pinjam') !== false || strpos($namaLower, 'kas sp') !== false) {
+                    $saldoReal = $saldoAwal + $simpMap['all'] + $totSp - $totCair + $totAngsBayar + $totAsur + ($bkTipeMap['kas_sp'] ?? 0.0);
+                } elseif ($kode === 'A.1.2' || strpos($namaLower, 'pusat') !== false || strpos($namaLower, 'kas umum') !== false) {
+                    $saldoReal = $saldoAwal + ($bkTipeMap['kas_umum'] ?? 0.0);
+                } elseif ($kode === 'A.1.3' || strpos($namaLower, 'bank') !== false) {
+                    $saldoReal = $saldoAwal + ($bkTipeMap['kas_bank'] ?? 0.0);
+                } elseif ($kode === 'A.1.4' || strpos($namaLower, 'toko') !== false) {
+                    $saldoReal = $saldoAwal + ($bkTipeMap['kas_toko'] ?? 0.0);
+                } elseif ($kode === 'A.1.5' || strpos($namaLower, 'piutang') !== false) {
+                    $saldoReal = $saldoAwal + max(0, $totCair - $totAngsPokok);
+                } else {
+                    $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn();
+                }
+            } elseif ($grpKey === 'A2') {
+                if ($isKontra) {
+                    $stBkKatKontra->execute([$likeKode, $nama, $tglSelesai]);
+                    $saldoReal = abs($saldoAwal) + (float)$stBkKatKontra->fetchColumn();
+                } else {
+                    $stBkKatAT->execute([$likeKode, $nama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + (float)$stBkKatAT->fetchColumn();
+                }
+            } elseif ($grpKey === 'B1') {
+                if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
+                    $saldoReal = $saldoAwal + $simpMap['manasuka'];
+                } elseif (strpos($namaLower, 'pendidikan') !== false) {
+                    $saldoReal = $saldoAwal + $totSp;
+                } else {
+                    $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn();
+                }
+            } elseif ($grpKey === 'B2') {
+                $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn();
+            } elseif ($grpKey === 'B3') {
+                if (strpos($namaLower, 'simpanan pokok') !== false) {
+                    $saldoReal = $saldoAwal + $simpMap['pokok'];
+                } elseif (strpos($namaLower, 'simpanan wajib') !== false) {
+                    $saldoReal = $saldoAwal + $simpMap['wajib'];
+                } elseif ($kode === 'B.3.4' || strpos($namaLower, 'asuransi') !== false) {
+                    $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + $totAsur + (float)$stBkKatNet->fetchColumn();
+                } else {
+                    $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn();
+                }
+            } elseif ($grpKey === 'B4') {
+                if ($kode === 'B.4.2' || strpos($namaLower, 'tahun berjalan') !== false) {
+                    $stBkKatNetTahun->execute(['%[B.4.2]%', '%Tahun Berjalan%', $tglMulai, $tglSelesai]);
+                    $saldoReal = $saldoAwal + $shuTahunBerjalan + (float)$stBkKatNetTahun->fetchColumn();
+                    $saldoB42 = $saldoReal;
+                } else {
+                    $stBkKatNet->execute(['%[B.4.1]%', '%Tahun Sebelumnya%', $tglSelesai]);
+                    $saldoReal = $saldoAwal + $shuPindahanSebelum + (float)$stBkKatNet->fetchColumn();
+                    $saldoB41 = $saldoReal;
+                }
+            }
+
+            if ($grpKey === 'A1') {
+                $totalAktiva += $saldoReal;
+            } elseif ($grpKey === 'A2') {
+                $totalAktiva += $isKontra ? -abs($saldoReal) : $saldoReal;
+            } else {
+                $totalPasiva += $saldoReal;
+            }
+        }
+    }
+
+    // 3. Cek kontrak pinjaman yang statusnya tidak sinkron
+    $unsyncedLoans = (int)$db->query("
+        SELECT COUNT(*) FROM (
+            SELECT p.id, p.jumlah_pinjaman, p.status, COALESCE(SUM(a.angsuran_pokok), 0) AS paid
+            FROM pinjaman p
+            LEFT JOIN angsuran a ON p.id = a.pinjaman_id
+            WHERE COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) <= '{$tglSelesai}'
+            GROUP BY p.id
+            HAVING ((p.jumlah_pinjaman - paid) <= 0.5 AND p.status != 'lunas')
+                OR ((p.jumlah_pinjaman - paid) > 0.5 AND p.status = 'lunas')
+        ) t
+    ")->fetchColumn();
+
+    $selisih = abs($totalAktiva - $totalPasiva);
+    return [
+        'tahun'            => $tahun,
+        'total_pendapatan' => $totalPendapatan,
+        'total_pengeluaran'=> $totalPengeluaran,
+        'shu_tahun_berjalan' => $shuTahunBerjalan,
+        'shu_pindahan_sebelum' => $shuPindahanSebelum,
+        'saldo_b41'        => $saldoB41,
+        'saldo_b42'        => $saldoB42,
+        'total_aktiva'     => $totalAktiva,
+        'total_pasiva'     => $totalPasiva,
+        'selisih'          => $selisih,
+        'is_balance'       => ($selisih < 1.0),
+        'unsynced_loans'   => $unsyncedLoans
+    ];
 }
 
 

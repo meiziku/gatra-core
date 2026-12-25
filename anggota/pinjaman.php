@@ -1,6 +1,6 @@
 <?php
 /**
- * Rincian Sisa Pinjaman & Jadwal Angsuran Anggota - Koperasi Gatra Mandiri
+ * Rincian Sisa Pinjaman & Jadwal Angsuran Anggota - Koperasi Gatra Teknika
  */
 $pageTitle = 'Sisa Pinjaman & Tagihan';
 $pageSubtitle = 'Rincian pinjaman aktif, jadwal angsuran bulanan, dan sisa kewajiban Anda';
@@ -62,9 +62,11 @@ if ($pinjaman) {
 
 <?php else: ?>
   <!-- Print Header -->
+  <?php $kopInfo = get_koperasi_info(); ?>
   <div class="print-header">
-    <h2 style="font-size: 1.4rem; font-weight:800;">KOPERASI SIMPAN PINJAM GATRA TEKNIKA</h2>
-    <p style="font-size: 0.9rem;">RINCIAN KONTRAK & JADWAL ANGSURAN PINJAMAN</p>
+    <h2 style="font-size: 1.4rem; font-weight:800;"><?= strtoupper(htmlspecialchars($kopInfo['nama'])) ?></h2>
+    <p style="font-size: 0.85rem; margin-bottom: 4px;"><?= htmlspecialchars($kopInfo['alamat']) ?><?= !empty($kopInfo['telp']) ? ' &bull; Telp: ' . htmlspecialchars($kopInfo['telp']) : '' ?></p>
+    <p style="font-size: 0.9rem; font-weight: 700;">RINCIAN KONTRAK & JADWAL ANGSURAN PINJAMAN</p>
     <div style="display: flex; justify-content: space-between; margin-top: 14px; font-size: 0.85rem; text-align: left;">
       <div>
         <div>No. Kontrak : <strong><?= htmlspecialchars($pinjaman['no_pinjaman']) ?></strong></div>
@@ -78,11 +80,11 @@ if ($pinjaman) {
   </div>
 
   <!-- Stat Cards Sisa Pinjaman -->
-  <div class="stats-grid">
+  <div class="stats-row-4">
     <div class="stat-card" style="border-left: 4px solid var(--danger);">
       <div>
         <div class="stat-title" style="color:var(--danger); font-weight:700;">TOTAL SISA PINJAMAN</div>
-        <div class="stat-value text-red"><?= rupiah(max(0, $sisaTagihanTotal)) ?></div>
+        <div class="stat-value text-red"><?= rupiah($sisaTagihanTotal) ?></div>
         <div class="stat-hint">Sisa <?= $sisaBulan ?> bulan angsuran lagi</div>
       </div>
       <div class="stat-icon red">
@@ -93,7 +95,7 @@ if ($pinjaman) {
     <div class="stat-card">
       <div>
         <div class="stat-title">Sisa Pokok Pinjaman</div>
-        <div class="stat-value text-blue"><?= rupiah(max(0, $sisaPokok)) ?></div>
+        <div class="stat-value text-blue"><?= rupiah($sisaPokok) ?></div>
         <div class="stat-hint">Dari total plafon <?= rupiah($pinjaman['jumlah_pinjaman']) ?></div>
       </div>
       <div class="stat-icon blue">
@@ -136,7 +138,7 @@ if ($pinjaman) {
       <div class="card-header-actions">
         <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">
           <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-          Cetak Kartu Angsuran
+          Cetak
         </button>
       </div>
     </div>
@@ -148,7 +150,7 @@ if ($pinjaman) {
             <th>Bulan Ke-</th>
             <th>Tagihan Bulanan</th>
             <th>Pokok</th>
-            <th>Jasa Bunga (<?= $pinjaman['bunga_persen'] ?>%)</th>
+            <th>Bunga (<?= $pinjaman['bunga_persen'] ?>%)</th>
             <th>Tgl Bayar</th>
             <th>Status</th>
             <th>Penerima</th>
@@ -168,9 +170,9 @@ if ($pinjaman) {
           ?>
             <tr style="<?= $isPaid ? 'background-color: #fbfdfc;' : '' ?>">
               <td><strong>Angsuran ke-<?= $k ?></strong></td>
-              <td class="table-amount"><?= rupiah($pinjaman['total_angsuran_bulanan']) ?></td>
-              <td class="table-amount"><?= rupiah($pinjaman['angsuran_pokok']) ?></td>
-              <td class="table-amount"><?= rupiah($pinjaman['angsuran_bunga']) ?></td>
+              <td class="table-amount"><?= nominal($pinjaman['total_angsuran_bulanan']) ?></td>
+              <td class="table-amount"><?= nominal($pinjaman['angsuran_pokok']) ?></td>
+              <td class="table-amount"><?= nominal($pinjaman['angsuran_bunga']) ?></td>
               <td><?= $isPaid ? date('d/m/Y', strtotime($bayarData['tanggal_bayar'])) : '-' ?></td>
               <td>
                 <?php if ($isPaid): ?>

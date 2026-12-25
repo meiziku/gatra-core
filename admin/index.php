@@ -1,6 +1,6 @@
 <?php
 /**
- * Dashboard Admin - Koperasi Gatra Mandiri
+ * Dashboard Admin - Koperasi Gatra Teknika
  */
 $pageTitle = 'Dashboard Ringkasan';
 $pageSubtitle = 'Ringkasan operasional dan status keuangan koperasi';
@@ -11,22 +11,34 @@ require_once __DIR__ . '/header.php';
 // 1. Hitung Total Anggota
 $totalAnggota = $db->query("SELECT COUNT(*) FROM anggota WHERE status = 'aktif'")->fetchColumn() ?: 0;
 
-// 2. Hitung Total Simpanan
-$setorSimpanan = $db->query("SELECT SUM(nominal) FROM simpanan WHERE tipe_transaksi = 'setor'")->fetchColumn() ?: 0;
-$tarikSimpanan = $db->query("SELECT SUM(nominal) FROM simpanan WHERE tipe_transaksi = 'tarik'")->fetchColumn() ?: 0;
+// 2. Hitung Total Simpanan (1 query agregat)
+$simpAgg = $db->query("
+    SELECT
+        COALESCE(SUM(CASE WHEN tipe_transaksi = 'setor' THEN nominal ELSE 0 END), 0) AS total_setor,
+        COALESCE(SUM(CASE WHEN tipe_transaksi = 'tarik' THEN nominal ELSE 0 END), 0) AS total_tarik
+    FROM simpanan
+")->fetch(PDO::FETCH_ASSOC);
+$setorSimpanan = (float)($simpAgg['total_setor'] ?? 0);
+$tarikSimpanan = (float)($simpAgg['total_tarik'] ?? 0);
 $totalSimpanan = $setorSimpanan - $tarikSimpanan;
 
-// 3. Hitung Pinjaman & Sisa Pinjaman
-$totalPinjamanDiberikan = $db->query("SELECT SUM(jumlah_pinjaman) FROM pinjaman WHERE status IN ('berjalan', 'lunas')")->fetchColumn() ?: 0;
-$totalKewajibanPinjaman = $db->query("SELECT SUM(total_harus_dibayar) FROM pinjaman WHERE status = 'berjalan'")->fetchColumn() ?: 0;
-$totalAngsuranMasuk = $db->query("SELECT SUM(jumlah_bayar) FROM angsuran")->fetchColumn() ?: 0;
+// 3. Hitung Pinjaman & Sisa Pinjaman (1 query untuk agregat pinjaman)
+$pinjAgg = $db->query("
+    SELECT
+        COALESCE(SUM(CASE WHEN status IN ('berjalan', 'lunas') THEN jumlah_pinjaman ELSE 0 END), 0) AS tot_diberikan,
+        COALESCE(SUM(CASE WHEN status = 'berjalan' THEN total_harus_dibayar ELSE 0 END), 0) AS tot_kewajiban
+    FROM pinjaman
+")->fetch(PDO::FETCH_ASSOC);
+$totalPinjamanDiberikan = (float)($pinjAgg['tot_diberikan'] ?? 0);
+$totalKewajibanPinjaman = (float)($pinjAgg['tot_kewajiban'] ?? 0);
+$totalAngsuranMasuk = (float)($db->query("SELECT COALESCE(SUM(jumlah_bayar), 0) FROM angsuran")->fetchColumn() ?: 0);
 
-// Hitung sisa pinjaman berjalan
+// Hitung sisa pokok pinjaman berjalan (konsisten dengan Neraca & Rekap SHU)
 $stmtSisa = $db->query("
     SELECT 
         p.id,
-        p.total_harus_dibayar,
-        COALESCE(SUM(a.jumlah_bayar), 0) as terbayar
+        p.jumlah_pinjaman,
+        COALESCE(SUM(a.angsuran_pokok), 0) as pokok_terbayar
     FROM pinjaman p
     LEFT JOIN angsuran a ON p.id = a.pinjaman_id
     WHERE p.status = 'berjalan'
@@ -34,7 +46,7 @@ $stmtSisa = $db->query("
 ");
 $sisaPinjamanBerjalan = 0;
 while ($row = $stmtSisa->fetch()) {
-    $sisa = $row['total_harus_dibayar'] - $row['terbayar'];
+    $sisa = $row['jumlah_pinjaman'] - $row['pokok_terbayar'];
     if ($sisa > 0) $sisaPinjamanBerjalan += $sisa;
 }
 
@@ -50,6 +62,7 @@ $recentSimpanan = $db->query("
 $recentPinjaman = $db->query("
     SELECT p.*, a.nama as nama_anggota, a.no_anggota,
            COALESCE(SUM(ag.jumlah_bayar), 0) as total_dibayar,
+           COALESCE(SUM(ag.angsuran_pokok), 0) as pokok_dibayar,
            COUNT(ag.id) as angsuran_terbayar
     FROM pinjaman p
     JOIN anggota a ON p.anggota_id = a.id
@@ -61,37 +74,54 @@ $recentPinjaman = $db->query("
 
 // 6. Logs Input Terbaru (15 aktivitas lintas modul)
 $isSqliteDash = ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite');
-$sqlAksiSimp = $isSqliteDash ? "(UPPER(s.tipe_transaksi) || ' ' || UPPER(s.jenis_simpanan))" : "CONCAT(UPPER(s.tipe_transaksi), ' ', UPPER(s.jenis_simpanan))";
+$sqlJenisSimpDash = "CASE WHEN LOWER(s.jenis_simpanan) = 'sukarela' THEN 'MANASUKA' ELSE UPPER(s.jenis_simpanan) END";
+$sqlAksiSimp = $isSqliteDash ? "(UPPER(s.tipe_transaksi) || ' ' || $sqlJenisSimpDash)" : "CONCAT(UPPER(s.tipe_transaksi), ' ', $sqlJenisSimpDash)";
 $sqlAksiPinj = $isSqliteDash ? "('PENGAJUAN/CAIR ' || p.no_pinjaman)" : "CONCAT('PENGAJUAN/CAIR ', p.no_pinjaman)";
 $sqlAksiAngs = $isSqliteDash ? "('ANGSURAN KE-' || ag.angsuran_ke)" : "CONCAT('ANGSURAN KE-', ag.angsuran_ke)";
 $logsInput = $db->query("
     SELECT * FROM (
-        SELECT 'Simpanan' AS modul, s.tanggal AS tgl, s.created_at AS waktu,
-               a.nama AS nama, $sqlAksiSimp AS aksi,
-               s.nominal AS nominal, COALESCE(s.petugas, 'Admin') AS petugas
-        FROM simpanan s
-        LEFT JOIN anggota a ON s.anggota_id = a.id
+        SELECT * FROM (
+            SELECT 'Simpanan' AS modul, s.tanggal AS tgl, s.created_at AS waktu,
+                   a.nama AS nama, $sqlAksiSimp AS aksi,
+                   s.nominal AS nominal, COALESCE(s.petugas, 'Admin') AS petugas
+            FROM simpanan s
+            LEFT JOIN anggota a ON s.anggota_id = a.id
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT 15
+        )
         UNION ALL
-        SELECT 'Simp. Pendidikan' AS modul, sps.tanggal_bayar AS tgl, sps.created_at AS waktu,
-               a.nama AS nama,
-               CASE WHEN sps.nominal < 0 THEN 'PENGEMBALIAN' ELSE 'SETORAN' END AS aksi,
-               ABS(sps.nominal) AS nominal, COALESCE(sps.petugas, 'Admin') AS petugas
-        FROM simpanan_pendidikan_setoran sps
-        LEFT JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
-        LEFT JOIN anggota a ON sp.anggota_id = a.id
+        SELECT * FROM (
+            SELECT 'Simp. Pendidikan' AS modul, sps.tanggal_bayar AS tgl, sps.created_at AS waktu,
+                   a.nama AS nama,
+                   CASE WHEN sps.nominal < 0 THEN 'PENGEMBALIAN' ELSE 'SETORAN' END AS aksi,
+                   ABS(sps.nominal) AS nominal, COALESCE(sps.petugas, 'Admin') AS petugas
+            FROM simpanan_pendidikan_setoran sps
+            LEFT JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
+            LEFT JOIN anggota a ON sp.anggota_id = a.id
+            ORDER BY sps.created_at DESC, sps.id DESC
+            LIMIT 15
+        )
         UNION ALL
-        SELECT 'Pinjaman' AS modul, COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) AS tgl, p.created_at AS waktu,
-               a.nama AS nama, $sqlAksiPinj AS aksi,
-               p.jumlah_pinjaman AS nominal, 'Admin' AS petugas
-        FROM pinjaman p
-        LEFT JOIN anggota a ON p.anggota_id = a.id
+        SELECT * FROM (
+            SELECT 'Pinjaman' AS modul, COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) AS tgl, p.created_at AS waktu,
+                   a.nama AS nama, $sqlAksiPinj AS aksi,
+                   p.jumlah_pinjaman AS nominal, 'Admin' AS petugas
+            FROM pinjaman p
+            LEFT JOIN anggota a ON p.anggota_id = a.id
+            ORDER BY p.created_at DESC, p.id DESC
+            LIMIT 15
+        )
         UNION ALL
-        SELECT 'Angsuran' AS modul, ag.tanggal_bayar AS tgl, ag.created_at AS waktu,
-               a.nama AS nama, $sqlAksiAngs AS aksi,
-               ag.jumlah_bayar AS nominal, COALESCE(ag.petugas, 'Admin') AS petugas
-        FROM angsuran ag
-        LEFT JOIN pinjaman p ON ag.pinjaman_id = p.id
-        LEFT JOIN anggota a ON p.anggota_id = a.id
+        SELECT * FROM (
+            SELECT 'Angsuran' AS modul, ag.tanggal_bayar AS tgl, ag.created_at AS waktu,
+                   a.nama AS nama, $sqlAksiAngs AS aksi,
+                   ag.jumlah_bayar AS nominal, COALESCE(ag.petugas, 'Admin') AS petugas
+            FROM angsuran ag
+            LEFT JOIN pinjaman p ON ag.pinjaman_id = p.id
+            LEFT JOIN anggota a ON p.anggota_id = a.id
+            ORDER BY ag.created_at DESC, ag.id DESC
+            LIMIT 15
+        )
     ) t
     ORDER BY waktu DESC, tgl DESC
     LIMIT 15
@@ -122,13 +152,13 @@ $logsInput = $db->query("
   </div>
 </div>
 
-<!-- Stats Grid -->
-<div class="stats-grid">
+<!-- Stats Grid (1 Baris Full & Split) -->
+<div class="stats-row-4">
   <!-- Total Anggota -->
   <div class="stat-card">
     <div>
       <div class="stat-title">Anggota Aktif</div>
-      <div class="stat-value"><?= number_format($totalAnggota) ?> <span style="font-size:0.9rem; font-weight:600; color:var(--text-muted);">Orang</span></div>
+      <div class="stat-value"><?= number_format($totalAnggota, 0, ',', '.') ?> <span style="font-size:0.85rem; font-weight:600; color:var(--text-muted);">Orang</span></div>
       <div class="stat-hint"><a href="anggota.php" style="color:var(--primary); font-weight:600;">Lihat Semua &rarr;</a></div>
     </div>
     <div class="stat-icon green">
@@ -141,7 +171,7 @@ $logsInput = $db->query("
     <div>
       <div class="stat-title">Total Simpanan Anggota</div>
       <div class="stat-value text-green"><?= rupiah($totalSimpanan) ?></div>
-      <div class="stat-hint">Pokok, Wajib & Sukarela</div>
+      <div class="stat-hint">Pokok, Wajib & Manasuka</div>
     </div>
     <div class="stat-icon blue">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
@@ -160,12 +190,12 @@ $logsInput = $db->query("
     </div>
   </div>
 
-  <!-- Sisa Tagihan Pinjaman -->
+  <!-- Sisa Pokok Pinjaman -->
   <div class="stat-card">
     <div>
-      <div class="stat-title">Sisa Pinjaman Belum Lunas</div>
+      <div class="stat-title">Sisa Pokok Pinjaman</div>
       <div class="stat-value text-red"><?= rupiah($sisaPinjamanBerjalan) ?></div>
-      <div class="stat-hint">Dari seluruh pinjaman aktif</div>
+      <div class="stat-hint">Piutang pokok pinjaman aktif</div>
     </div>
     <div class="stat-icon red">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
@@ -173,7 +203,7 @@ $logsInput = $db->query("
   </div>
 </div>
 
-<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 28px;">
+<div class="neraca-grid-2" style="gap: 24px; margin-bottom: 28px;">
   <!-- Pinjaman Berjalan & Sisa Tagihan -->
   <div class="card" style="margin-bottom:0;">
     <div class="card-header">
@@ -186,8 +216,8 @@ $logsInput = $db->query("
           <tr>
             <th>No. Pinjaman</th>
             <th>Anggota</th>
-            <th style="text-align: right;">Pinjaman (Rp)</th>
-            <th style="text-align: right;">Sisa Tagihan (Rp)</th>
+            <th style="text-align: right;">Pinjaman</th>
+            <th style="text-align: right;">Sisa Pokok</th>
             <th>Progress</th>
           </tr>
         </thead>
@@ -196,8 +226,8 @@ $logsInput = $db->query("
             <tr><td colspan="5" style="text-align:center; color:var(--text-subtle); padding:24px;">Belum ada data pinjaman berjalan.</td></tr>
           <?php else: ?>
             <?php foreach ($recentPinjaman as $p): 
-              $sisa = $p['total_harus_dibayar'] - $p['total_dibayar'];
-              $percent = ($p['total_harus_dibayar'] > 0) ? round(($p['total_dibayar'] / $p['total_harus_dibayar']) * 100) : 0;
+              $sisa = (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar'];
+              $percent = ($p['jumlah_pinjaman'] > 0) ? min(100, round(((float)$p['pokok_dibayar'] / (float)$p['jumlah_pinjaman']) * 100)) : 0;
             ?>
               <tr>
                 <td><strong><?= htmlspecialchars($p['no_pinjaman']) ?></strong></td>
@@ -236,7 +266,7 @@ $logsInput = $db->query("
             <th>Tanggal</th>
             <th>Anggota</th>
             <th>Jenis</th>
-            <th style="text-align: right;">Nominal (Rp)</th>
+            <th style="text-align: right;">Nominal</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -252,7 +282,7 @@ $logsInput = $db->query("
                   <small style="color:var(--text-subtle)"><?= htmlspecialchars($s['no_anggota']) ?></small>
                 </td>
                 <td>
-                  <span class="badge badge-info"><?= ucfirst($s['jenis_simpanan']) ?></span>
+                  <span class="badge badge-info"><?= htmlspecialchars(label_jenis_simpanan($s['jenis_simpanan'])) ?></span>
                 </td>
                 <td class="table-amount <?= $s['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>">
                   <?= ($s['tipe_transaksi'] === 'setor' ? '+' : '-') ?> <?= nominal($s['nominal']) ?>
@@ -288,7 +318,7 @@ $logsInput = $db->query("
           <th style="width: 130px;">Modul</th>
           <th>Anggota</th>
           <th>Aktivitas</th>
-          <th style="text-align: right; width: 140px;">Nominal (Rp)</th>
+          <th style="text-align: right; width: 140px;">Nominal</th>
           <th style="width: 120px;">Petugas</th>
         </tr>
       </thead>

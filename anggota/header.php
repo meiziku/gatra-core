@@ -1,10 +1,10 @@
 <?php
 /**
- * Header Layout Portal Anggota - Koperasi Gatra Mandiri
+ * Header Layout Portal Anggota - Koperasi Gatra Teknika
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
-require_login();
+require_anggota();
 
 $currentUser = current_user();
 $activePage = $activePage ?? 'dashboard';
@@ -23,9 +23,25 @@ if (!$memberProfile) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="<?= htmlspecialchars(csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
   <title><?= htmlspecialchars($pageTitle ?? 'Portal Anggota') ?> - Gatra Teknika</title>
+  <link rel="preload" href="../assets/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>">
   <link rel="icon" type="image/png" href="../assets/img/logo.png">
+  <script type="speculationrules">
+  {
+    "prefetch": [{
+      "source": "document",
+      "where": {
+        "and": [
+          { "href_matches": "/*" },
+          { "not": { "href_matches": "*logout.php*" } }
+        ]
+      },
+      "eagerness": "moderate"
+    }]
+  }
+  </script>
 </head>
 <body>
 

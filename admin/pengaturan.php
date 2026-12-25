@@ -11,7 +11,7 @@ require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
 $tab = $_GET['tab'] ?? 'koperasi';
-if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'backup'])) {
+if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'tutup_buku', 'backup'])) {
     $tab = 'koperasi';
 }
 
@@ -204,6 +204,122 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 // =========================================================================
+// 4B. HANDLE GET: DOWNLOAD BACKUP FILE SQLITE LANGSUNG
+// =========================================================================
+if (isset($_GET['action']) && $_GET['action'] === 'download_sqlite') {
+    $sqlitePath = realpath(__DIR__ . '/../data/koperasi.sqlite');
+    if (!$sqlitePath || !is_file($sqlitePath)) {
+        set_flash('error', 'File database SQLite tidak ditemukan (sistem mungkin berjalan pada MySQL). Gunakan Backup JSON.');
+        redirect('pengaturan.php?tab=tutup_buku');
+    }
+    $thnAktif = get_tahun_buku_aktif();
+    $fname = 'koperasi_backup_' . $thnAktif . '_' . date('Ymd_His') . '.sqlite';
+    // Flush WAL agar file .sqlite memuat transaksi paling mutakhir
+    try { $db->exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch (Exception $e) {}
+    if (ob_get_level()) ob_end_clean();
+    header('Content-Type: application/octet-stream');
+    header('Content-Disposition: attachment; filename="' . $fname . '"');
+    header('Content-Length: ' . filesize($sqlitePath));
+    readfile($sqlitePath);
+    exit;
+}
+
+// =========================================================================
+// 4C. HANDLE POST: TUTUP BUKU TAHUNAN, KUNCI/BUKA KUNCI, BATAL TUTUP BUKU
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'tutup_buku') {
+    $tahunTutup = (int)($_POST['tahun_tutup'] ?? get_tahun_buku_aktif());
+    $catatan = trim($_POST['catatan_tutup'] ?? '');
+    $currentUser = current_user();
+    $petugas = $currentUser['nama_lengkap'] ?? 'Administrator';
+
+    if ($tahunTutup < 2020 || $tahunTutup > 2100) {
+        set_flash('error', 'Tahun buku yang akan ditutup tidak valid.');
+        redirect('pengaturan.php?tab=tutup_buku');
+    }
+
+    $ringkasan = hitung_ringkasan_tutup_buku($db, $tahunTutup);
+    if (!$ringkasan['is_balance']) {
+        set_flash('error', 'Tutup buku ditolak: Neraca Tahun ' . $tahunTutup . ' masih berselisih ' . rupiah($ringkasan['selisih']) . '. Pastikan Neraca SEIMBANG (Rp 0) terlebih dahulu.');
+        redirect('pengaturan.php?tab=tutup_buku');
+    }
+
+    try {
+        $db->beginTransaction();
+        $stmtTb = $db->prepare("
+            REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
+            VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+        ");
+        $stmtTb->execute([
+            $tahunTutup,
+            $ringkasan['saldo_b42'],
+            $ringkasan['total_aktiva'],
+            $ringkasan['total_pasiva'],
+            date('Y-m-d H:i:s'),
+            $petugas,
+            $catatan
+        ]);
+
+        // Naikkan Tahun Buku Aktif otomatis ke tahun berikutnya jika masih <= tahun yang ditutup
+        $rawKopNow = get_setting('data_koperasi');
+        $kopNow = $rawKopNow ? json_decode($rawKopNow, true) : [];
+        if (!is_array($kopNow)) $kopNow = [];
+        $tahunBaru = $tahunTutup + 1;
+        if ((int)($kopNow['tahun_buku'] ?? $tahunTutup) <= $tahunTutup) {
+            $kopNow['tahun_buku'] = (string)$tahunBaru;
+            set_setting('data_koperasi', json_encode($kopNow, JSON_UNESCAPED_UNICODE));
+        }
+
+        $db->commit();
+        // Reset filter tahun di sesi agar halaman transaksi langsung mengarah ke tahun buku baru
+        unset($_SESSION['gatra_filters']);
+        set_flash('success', "Tutup Buku Tahun {$tahunTutup} berhasil! SHU Tahun Berjalan sebesar <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dipindahkan ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong>, periode ≤ 31/12/{$tahunTutup} dikunci, dan Tahun Buku aktif kini <strong>{$tahunBaru}</strong>.");
+    } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        set_flash('error', 'Gagal memproses tutup buku: ' . $e->getMessage());
+    }
+    redirect('pengaturan.php?tab=tutup_buku');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'toggle_kunci_buku') {
+    $tahun = (int)($_POST['tahun'] ?? 0);
+    $mode = $_POST['mode'] ?? 'unlock';
+    if ($tahun >= 2020 && $tahun <= 2100) {
+        if ($mode === 'lock') {
+            // Saat dikunci kembali, hitung ulang SHU & Neraca agar revisi audit langsung tersinkron ke tahun berikutnya
+            $ringkasan = hitung_ringkasan_tutup_buku($db, $tahun);
+            if (!$ringkasan['is_balance']) {
+                set_flash('error', "Gagal mengunci kembali Tahun {$tahun}: Neraca berselisih " . rupiah($ringkasan['selisih']) . ". Perbaiki selisih terlebih dahulu.");
+                redirect('pengaturan.php?tab=tutup_buku');
+            }
+            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 1, shu_dipindahkan = ?, total_aktiva = ?, total_pasiva = ?, tanggal_tutup = ? WHERE tahun = ?")
+               ->execute([$ringkasan['saldo_b42'], $ringkasan['total_aktiva'], $ringkasan['total_pasiva'], date('Y-m-d H:i:s'), $tahun]);
+            set_flash('success', "Tahun Buku {$tahun} berhasil dikunci kembali dan nilai SHU pindahan diperbarui menjadi <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong>.");
+        } else {
+            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 0 WHERE tahun = ?")->execute([$tahun]);
+            set_flash('info', "Kunci periode Tahun Buku {$tahun} dibuka sementara untuk revisi audit. Jangan lupa klik <strong>Kunci Ulang</strong> setelah selesai revisi.");
+        }
+    }
+    redirect('pengaturan.php?tab=tutup_buku');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'batal_tutup_buku') {
+    $tahun = (int)($_POST['tahun'] ?? 0);
+    if ($tahun >= 2020 && $tahun <= 2100) {
+        $db->prepare("DELETE FROM tutup_buku_tahunan WHERE tahun = ?")->execute([$tahun]);
+        $rawKopNow = get_setting('data_koperasi');
+        $kopNow = $rawKopNow ? json_decode($rawKopNow, true) : [];
+        if (is_array($kopNow) && (int)($kopNow['tahun_buku'] ?? 0) === $tahun + 1) {
+            $kopNow['tahun_buku'] = (string)$tahun;
+            set_setting('data_koperasi', json_encode($kopNow, JSON_UNESCAPED_UNICODE));
+        }
+        unset($_SESSION['gatra_filters']);
+        set_flash('info', "Tutup Buku Tahun {$tahun} telah dibatalkan, kunci periode dibuka, dan Tahun Buku aktif dikembalikan ke {$tahun}.");
+    }
+    redirect('pengaturan.php?tab=tutup_buku');
+}
+
+// =========================================================================
 // LOAD DATA DARI DATABASE (DENGAN FALLBACK DEFAULT RESMI)
 // =========================================================================
 
@@ -286,7 +402,9 @@ $defaultNeraca = [
         'items' => [
             ['kode' => 'B.3.1', 'nama' => 'Simpanan Pokok', 'saldo' => 0, 'is_kontra' => false],
             ['kode' => 'B.3.2', 'nama' => 'Simpanan Wajib', 'saldo' => 0, 'is_kontra' => false],
-            ['kode' => 'B.3.3', 'nama' => 'Seragam', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.3', 'nama' => 'Cadangan Modal', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.4', 'nama' => 'Dana Asuransi', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.5', 'nama' => 'Seragam', 'saldo' => 0, 'is_kontra' => false],
         ]
     ],
     'B4' => [
@@ -311,7 +429,7 @@ $defaultLr = [
         ['kode' => 'A.5', 'nama' => 'Pendapatan Lain-Lain'],
     ],
     'pengeluaran' => [
-        ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Sukarela'],
+        ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Manasuka'],
         ['kode' => 'B.2', 'nama' => 'Jasa Bank'],
         ['kode' => 'B.3', 'nama' => 'Beban Asuransi'],
         ['kode' => 'B.4', 'nama' => 'Beban Audit'],
@@ -346,8 +464,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'download_backup') {
         'users',
         'anggota',
         'pengaturan',
+        'tutup_buku_tahunan',
         'buku_kas',
-        'kas_transaksi',
         'pinjaman',
         'angsuran',
         'simpanan',
@@ -410,8 +528,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         'angsuran',
         'pinjaman',
         'simpanan',
-        'kas_transaksi',
         'buku_kas',
+        'tutup_buku_tahunan',
         'pengaturan',
         'anggota',
         'users'
@@ -422,8 +540,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         'users',
         'anggota',
         'pengaturan',
+        'tutup_buku_tahunan',
         'buku_kas',
-        'kas_transaksi',
         'pinjaman',
         'angsuran',
         'simpanan',
@@ -525,11 +643,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 $tableStats = [
     'users'                       => ['label' => 'Akun Pengguna & Admin', 'icon' => '👤', 'count' => 0],
     'anggota'                     => ['label' => 'Data Anggota Koperasi', 'icon' => '👥', 'count' => 0],
-    'simpanan'                    => ['label' => 'Transaksi Simpanan (Pokok, Wajib, Sukarela)', 'icon' => '💰', 'count' => 0],
+    'simpanan'                    => ['label' => 'Transaksi Simpanan (Pokok, Wajib, Manasuka)', 'icon' => '💰', 'count' => 0],
     'pinjaman'                    => ['label' => 'Data Pinjaman Anggota', 'icon' => '📋', 'count' => 0],
     'angsuran'                    => ['label' => 'Riwayat Pembayaran Angsuran', 'icon' => '💳', 'count' => 0],
     'buku_kas'                    => ['label' => 'Buku Kas (Umum, Bank, Toko & Mutasi)', 'icon' => '📖', 'count' => 0],
-    'kas_transaksi'               => ['label' => 'Kas SP Transaksi Operasional', 'icon' => '🏷️', 'count' => 0],
     'simpanan_pendidikan'         => ['label' => 'Rekening Simpanan Pendidikan', 'icon' => '🎓', 'count' => 0],
     'simpanan_pendidikan_setoran' => ['label' => 'Setoran Simpanan Pendidikan', 'icon' => '📥', 'count' => 0],
     'pengaturan'                  => ['label' => 'Konfigurasi Sistem, SHU & Rekening', 'icon' => '⚙️', 'count' => 0],
@@ -582,7 +699,13 @@ require_once __DIR__ . '/header.php';
         Laba / Rugi
       </a>
 
-      <!-- Tab 5: Backup & Restore -->
+      <!-- Tab 5: Tutup Buku Tahunan -->
+      <a href="pengaturan.php?tab=tutup_buku" class="btn <?= $tab === 'tutup_buku' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
+        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+        Tutup Buku Tahunan
+      </a>
+
+      <!-- Tab 6: Backup & Restore -->
       <a href="pengaturan.php?tab=backup" class="btn <?= $tab === 'backup' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
         Backup & Restore
@@ -618,6 +741,7 @@ require_once __DIR__ . '/header.php';
     </div>
     <div class="card-body">
       <form method="POST" action="pengaturan.php?tab=koperasi" autocomplete="off">
+      <?= csrf_field() ?>
         <input type="hidden" name="action" value="save_koperasi">
 
         <!-- Bagian 1: Identitas Lembaga -->
@@ -704,6 +828,7 @@ require_once __DIR__ . '/header.php';
   .shu-compact .card-body { padding: 10px 18px !important; }
   .shu-compact .table th, .shu-compact .table td { padding: 4px 8px !important; font-size: 0.8rem !important; }
   .shu-compact .form-control { padding: 4px 8px !important; font-size: 0.82rem !important; }
+  .shu-compact .shu-input-persen { padding: 4px 28px 4px 8px !important; }
   </style>
   <div class="card shu-compact" style="margin-bottom: 0;">
     <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
@@ -727,6 +852,7 @@ require_once __DIR__ . '/header.php';
       </div>
 
       <form method="POST" action="pengaturan.php?tab=shu" id="formShu">
+      <?= csrf_field() ?>
         <input type="hidden" name="action" value="save_shu">
 
         <div class="table-responsive">
@@ -998,6 +1124,7 @@ require_once __DIR__ . '/header.php';
       </div>
 
       <form method="POST" action="pengaturan.php?tab=neraca" id="formNeraca">
+      <?= csrf_field() ?>
         <input type="hidden" name="action" value="save_neraca">
 
         <!-- ===============================================================
@@ -1040,7 +1167,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1109,7 +1236,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1203,7 +1330,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1272,7 +1399,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1341,7 +1468,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1410,7 +1537,7 @@ require_once __DIR__ . '/header.php';
                   <tr style="background: var(--bg-subtle);">
                     <th style="width: 140px;">Kode Akun</th>
                     <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal (Rp)</th>
+                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
                     <th style="width: 60px; text-align: center;">Aksi</th>
                   </tr>
                 </thead>
@@ -1652,6 +1779,7 @@ require_once __DIR__ . '/header.php';
       </div>
 
       <form method="POST" action="pengaturan.php?tab=labarugi" id="formLabaRugi">
+      <?= csrf_field() ?>
         <input type="hidden" name="action" value="save_labarugi">
 
         <!-- ===============================================================
@@ -1827,6 +1955,267 @@ require_once __DIR__ . '/header.php';
   }
   </script>
 
+<?php elseif ($tab === 'tutup_buku'):
+  $tahunAktif = (int)($koperasi['tahun_buku'] ?? date('Y'));
+  $ringkasanAktif = hitung_ringkasan_tutup_buku($db, $tahunAktif);
+  $riwayatTutupBuku = get_tutup_buku_records(true);
+  $lockedUntil = get_locked_until_date(true);
+  $proyeksiB41TahunDepan = $ringkasanAktif['saldo_b41'] + $ringkasanAktif['saldo_b42'];
+?>
+  <!-- =========================================================================
+       TAB 5: TUTUP BUKU TAHUNAN & KUNCI PERIODE
+       ========================================================================= -->
+  <style>
+  .tutup-buku-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 16px;
+    align-items: flex-start;
+  }
+  .tb-check-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: #fff;
+    margin-bottom: 8px;
+  }
+  .tb-check-item.ok { border-color: #bbf7d0; background: #f0fdf4; }
+  .tb-check-item.warn { border-color: #fde68a; background: #fffbeb; }
+  .tb-check-item.err { border-color: #fecaca; background: #fef2f2; }
+  @media (max-width: 1080px) {
+    .tutup-buku-grid { grid-template-columns: 1fr; }
+  }
+  </style>
+
+  <div class="tutup-buku-grid">
+    <!-- KIRI: PRA-CEK & PROSES TUTUP BUKU -->
+    <div class="card" style="margin-bottom: 0;">
+      <div class="card-header" style="background: linear-gradient(to right, #ecfdf5, #ffffff);">
+        <div>
+          <h3 style="margin: 0; font-size: 1.05rem; color: var(--secondary);">Tutup Buku Tahun <?= $tahunAktif ?> → Buka Tahun Buku <?= $tahunAktif + 1 ?></h3>
+          <p style="margin: 2px 0 0; font-size: 0.8rem; color: var(--text-muted);">
+            Pindahkan SHU Tahun Berjalan <?= $tahunAktif ?> ke [B.4.1] SHU Tahun Sebelumnya & kunci transaksi ≤ 31/12/<?= $tahunAktif ?>
+          </p>
+        </div>
+        <span class="badge <?= $ringkasanAktif['is_balance'] ? 'badge-success' : 'badge-danger' ?>" style="font-size: 0.76rem;">
+          <?= $ringkasanAktif['is_balance'] ? 'Siap Tutup Buku' : 'Neraca Belum Seimbang' ?>
+        </span>
+      </div>
+      <div class="card-body">
+        <!-- Pra-cek Otomatis -->
+        <div style="font-size: 0.8rem; font-weight: 700; color: var(--secondary); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.03em;">
+          1. Pra-Cek Otomatis Tahun Buku <?= $tahunAktif ?>
+        </div>
+
+        <div class="tb-check-item <?= $ringkasanAktif['is_balance'] ? 'ok' : 'err' ?>">
+          <div>
+            <div style="font-weight: 700; font-size: 0.85rem; color: var(--secondary);">Keseimbangan Neraca <?= $tahunAktif ?></div>
+            <div style="font-size: 0.77rem; color: var(--text-muted);">
+              Aktiva: <strong><?= rupiah($ringkasanAktif['total_aktiva']) ?></strong> • Pasiva: <strong><?= rupiah($ringkasanAktif['total_pasiva']) ?></strong>
+            </div>
+          </div>
+          <span class="badge <?= $ringkasanAktif['is_balance'] ? 'badge-success' : 'badge-danger' ?>">
+            <?= $ringkasanAktif['is_balance'] ? 'SEIMBANG (Rp 0)' : 'Selisih ' . rupiah($ringkasanAktif['selisih']) ?>
+          </span>
+        </div>
+
+        <div class="tb-check-item ok">
+          <div>
+            <div style="font-weight: 700; font-size: 0.85rem; color: var(--secondary);">SHU Tahun Berjalan <?= $tahunAktif ?> ([B.4.2])</div>
+            <div style="font-size: 0.77rem; color: var(--text-muted);">
+              Otomatis pindah ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong> pada Neraca <?= $tahunAktif + 1 ?> (Proyeksi B.4.1: <strong><?= rupiah($proyeksiB41TahunDepan) ?></strong>)
+            </div>
+          </div>
+          <strong class="text-green" style="font-size: 0.92rem; white-space: nowrap;"><?= rupiah($ringkasanAktif['saldo_b42']) ?></strong>
+        </div>
+
+        <div class="tb-check-item <?= $ringkasanAktif['unsynced_loans'] === 0 ? 'ok' : 'warn' ?>">
+          <div>
+            <div style="font-weight: 700; font-size: 0.85rem; color: var(--secondary);">Sinkronisasi Status Kontrak Pinjaman</div>
+            <div style="font-size: 0.77rem; color: var(--text-muted);">
+              Memastikan seluruh kontrak lunas tidak lagi berstatus berjalan
+            </div>
+          </div>
+          <span class="badge <?= $ringkasanAktif['unsynced_loans'] === 0 ? 'badge-success' : 'badge-warning' ?>">
+            <?= $ringkasanAktif['unsynced_loans'] === 0 ? 'Semua Sinkron' : $ringkasanAktif['unsynced_loans'] . ' Kontrak Perlu Cek' ?>
+          </span>
+        </div>
+
+        <!-- Backup Sebelum Tutup Buku -->
+        <div style="font-size: 0.8rem; font-weight: 700; color: var(--secondary); margin: 14px 0 8px; text-transform: uppercase; letter-spacing: 0.03em;">
+          2. Unduh Cadangan Data Sebelum Tutup Buku
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
+          <a href="pengaturan.php?action=download_sqlite" class="btn btn-secondary btn-sm" style="font-weight: 600;">
+            Unduh Database SQLite (.sqlite)
+          </a>
+          <a href="pengaturan.php?action=download_backup" class="btn btn-secondary btn-sm" style="font-weight: 600;">
+            Unduh Backup JSON (.json)
+          </a>
+          <a href="laporan.php?tab=neraca&tahun=<?= $tahunAktif ?>" class="btn btn-secondary btn-sm" style="font-weight: 600;">
+            Cek Neraca <?= $tahunAktif ?>
+          </a>
+        </div>
+
+        <!-- Penjelasan Mekanisme RAT -->
+        <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 11px 14px; font-size: 0.8rem; color: var(--secondary); line-height: 1.55; margin-bottom: 14px;">
+          <strong>Alur setelah Tutup Buku <?= $tahunAktif ?>:</strong>
+          <ul style="margin: 6px 0 0 18px; padding: 0;">
+            <li>Saldo Kas, Piutang, Simpanan, dan Dana akhir <?= $tahunAktif ?> otomatis terbawa ke <?= $tahunAktif + 1 ?>.</li>
+            <li>SHU Tahun Berjalan <?= $tahunAktif ?> otomatis berpindah ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong> sehingga Neraca 01/01/<?= $tahunAktif + 1 ?> langsung <strong>SEIMBANG (Rp 0)</strong> dan <strong>[B.4.2]</strong> mulai dari Rp 0.</li>
+            <li>Saat pembagian SHU / RAT di awal <?= $tahunAktif + 1 ?>, silakan input manual di Kas Umum/Kas Bank dengan kategori <strong>[B.4.1] SHU Tahun Sebelumnya</strong> (kas keluar), lalu pemasukan pos dana (<strong>[B.2.x] / [B.3.3]</strong>) dan Bunga Manasuka secara manual.</li>
+            <li>Laporan Tahun <?= $tahunAktif ?> tetap bisa dilihat & dicetak kapan saja lewat pemilih Tahun Buku di halaman Laporan.</li>
+          </ul>
+        </div>
+
+        <!-- Form Eksekusi Tutup Buku -->
+        <form method="POST" action="pengaturan.php?tab=tutup_buku" id="formTutupBuku">
+          <?= csrf_field() ?>
+          <input type="hidden" name="action" value="tutup_buku">
+          <input type="hidden" name="tahun_tutup" value="<?= $tahunAktif ?>">
+
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="font-size: 0.8rem;">Catatan Tutup Buku (Opsional)</label>
+            <input type="text" name="catatan_tutup" class="form-control form-control-sm" placeholder="Contoh: Tutup buku akhir tahun <?= $tahunAktif ?> menjelang RAT">
+          </div>
+
+          <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 0.82rem; color: var(--secondary); margin-bottom: 12px;">
+            <input type="checkbox" id="chkKonfirmasiTutupBuku" style="margin-top: 3px;" onchange="document.getElementById('btnEksekusiTutupBuku').disabled = !this.checked;">
+            <span>Saya sudah menyelesaikan seluruh input transaksi Tahun <?= $tahunAktif ?>, memastikan Neraca SEIMBANG, dan mengunduh cadangan data.</span>
+          </label>
+
+          <button type="button" id="btnEksekusiTutupBuku" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 11px 18px; font-weight: 700;"
+                  disabled
+                  onclick="konfirmasiTutupBuku(<?= $tahunAktif ?>, '<?= htmlspecialchars(rupiah($ringkasanAktif['saldo_b42']), ENT_QUOTES) ?>')"
+                  <?= !$ringkasanAktif['is_balance'] ? 'title="Neraca harus seimbang terlebih dahulu"' : '' ?>>
+            Tutup Buku Tahun <?= $tahunAktif ?> & Aktifkan Tahun Buku <?= $tahunAktif + 1 ?>
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- KANAN: STATUS KUNCI PERIODE & RIWAYAT TUTUP BUKU -->
+    <div class="card" style="margin-bottom: 0;">
+      <div class="card-header">
+        <div>
+          <h3 style="margin: 0; font-size: 1.05rem; color: var(--secondary);">Riwayat Tutup Buku & Kunci Periode</h3>
+          <p style="margin: 2px 0 0; font-size: 0.8rem; color: var(--text-muted);">
+            Kontrol penguncian transaksi tahun lalu agar laporan RAT tetap aman
+          </p>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="tb-check-item <?= $lockedUntil ? 'ok' : 'warn' ?>" style="margin-bottom: 14px;">
+          <div>
+            <div style="font-weight: 700; font-size: 0.85rem; color: var(--secondary);">Status Kunci Periode Saat Ini</div>
+            <div style="font-size: 0.78rem; color: var(--text-muted);">
+              <?php if ($lockedUntil): ?>
+                Seluruh tambah/edit/hapus transaksi bertanggal <strong>≤ <?= tgl_dmy($lockedUntil) ?></strong> dikunci otomatis.
+              <?php else: ?>
+                Belum ada periode yang dikunci. Semua tanggal transaksi masih dapat diinput/diubah.
+              <?php endif; ?>
+            </div>
+          </div>
+          <span class="badge <?= $lockedUntil ? 'badge-success' : 'badge-warning' ?>" style="white-space: nowrap;">
+            <?= $lockedUntil ? 'Terkunci ≤ ' . substr($lockedUntil, 0, 4) : 'Terbuka' ?>
+          </span>
+        </div>
+
+        <?php if (empty($riwayatTutupBuku)): ?>
+          <div style="text-align: center; padding: 28px 16px; color: var(--text-subtle); border: 1px dashed var(--border-color); border-radius: 8px; font-size: 0.84rem;">
+            Belum ada tahun buku yang ditutup.<br>
+            Setelah Anda menjalankan Tutup Buku Tahun <?= $tahunAktif ?>, riwayat dan tombol kontrol kunci akan muncul di sini.
+          </div>
+        <?php else: ?>
+          <div class="table-responsive">
+            <table class="table" style="margin-bottom: 0; font-size: 0.82rem;">
+              <thead>
+                <tr style="background: var(--bg-subtle);">
+                  <th>Tahun</th>
+                  <th style="text-align: right;">SHU → B.4.1</th>
+                  <th style="text-align: center;">Kunci</th>
+                  <th style="text-align: center;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                <?php
+                  $maxClosedYear = max(array_keys($riwayatTutupBuku));
+                  foreach ($riwayatTutupBuku as $thn => $tb):
+                    $isLck = !empty($tb['is_locked']);
+                ?>
+                  <tr>
+                    <td>
+                      <strong><?= (int)$thn ?></strong>
+                      <div style="font-size: 0.72rem; color: var(--text-muted);"><?= !empty($tb['tanggal_tutup']) ? date('d/m/Y', strtotime($tb['tanggal_tutup'])) : '-' ?></div>
+                    </td>
+                    <td style="text-align: right; font-weight: 700; white-space: nowrap;" class="text-green">
+                      <?= nominal($tb['shu_dipindahkan']) ?>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="badge <?= $isLck ? 'badge-success' : 'badge-warning' ?>" style="font-size: 0.72rem;">
+                        <?= $isLck ? 'Terkunci' : 'Dibuka' ?>
+                      </span>
+                    </td>
+                    <td style="text-align: center; white-space: nowrap;">
+                      <div style="display: inline-flex; gap: 4px;">
+                        <a href="laporan.php?tab=neraca&tahun=<?= (int)$thn ?>" class="btn btn-secondary btn-sm" style="padding: 3px 8px; font-size: 0.74rem;" title="Lihat Laporan Arsip <?= (int)$thn ?>">Laporan</a>
+                        <form method="POST" action="pengaturan.php?tab=tutup_buku" style="display:inline;" id="formToggleLock_<?= (int)$thn ?>">
+                          <?= csrf_field() ?>
+                          <input type="hidden" name="action" value="toggle_kunci_buku">
+                          <input type="hidden" name="tahun" value="<?= (int)$thn ?>">
+                          <input type="hidden" name="mode" value="<?= $isLck ? 'unlock' : 'lock' ?>">
+                          <button type="button" class="btn <?= $isLck ? 'btn-secondary' : 'btn-primary' ?> btn-sm" style="padding: 3px 8px; font-size: 0.74rem;"
+                                  onclick="showAppConfirm('<?= $isLck ? "Buka kunci sementara Tahun Buku {$thn} untuk revisi audit?" : "Kunci kembali Tahun Buku {$thn} dan hitung ulang SHU pindahan ke tahun berikutnya?" ?>', function(){ document.getElementById('formToggleLock_<?= (int)$thn ?>').submit(); }, '<?= $isLck ? 'Buka Kunci Sementara' : 'Kunci Kembali' ?>', 'Ya, Lanjutkan')">
+                            <?= $isLck ? 'Buka Kunci' : 'Kunci Ulang' ?>
+                          </button>
+                        </form>
+                        <?php if ((int)$thn === (int)$maxClosedYear): ?>
+                          <form method="POST" action="pengaturan.php?tab=tutup_buku" style="display:inline;" id="formBatalTB_<?= (int)$thn ?>">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="batal_tutup_buku">
+                            <input type="hidden" name="tahun" value="<?= (int)$thn ?>">
+                            <button type="button" class="btn btn-danger btn-sm" style="padding: 3px 8px; font-size: 0.74rem;"
+                                    onclick="showAppConfirm('Batalkan Tutup Buku Tahun <?= (int)$thn ?>? Kunci periode akan dibuka dan Tahun Buku aktif dikembalikan ke <?= (int)$thn ?>.', function(){ document.getElementById('formBatalTB_<?= (int)$thn ?>').submit(); }, 'Batalkan Tutup Buku', 'Ya, Batalkan')">
+                              Batal
+                            </button>
+                          </form>
+                        <?php endif; ?>
+                      </div>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+              </tbody>
+            </table>
+          </div>
+        <?php endif; ?>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  function konfirmasiTutupBuku(tahun, shuLabel) {
+    <?php if (!$ringkasanAktif['is_balance']): ?>
+      showAppAlert('Neraca Tahun ' + tahun + ' belum seimbang (masih berselisih). Perbaiki selisih Neraca terlebih dahulu sebelum menutup buku.');
+      return;
+    <?php endif; ?>
+    showAppConfirm(
+      'Tutup Buku Tahun ' + tahun + ' sekarang?\n\n' +
+      '• SHU Tahun Berjalan (' + shuLabel + ') akan dipindahkan ke [B.4.1] SHU Tahun Sebelumnya.\n' +
+      '• Transaksi ≤ 31/12/' + tahun + ' akan dikunci otomatis.\n' +
+      '• Tahun Buku aktif akan berpindah ke ' + (tahun + 1) + '.',
+      function() {
+        document.getElementById('formTutupBuku').submit();
+      },
+      'Konfirmasi Tutup Buku ' + tahun,
+      'Ya, Tutup Buku ' + tahun
+    );
+  }
+  </script>
+
 <?php elseif ($tab === 'backup'): ?>
   <!-- =========================================================================
        TAB 5: BACKUP & RESTORE DATA MANUAL
@@ -1938,6 +2327,7 @@ require_once __DIR__ . '/header.php';
         </div>
 
         <form method="POST" action="pengaturan.php?tab=backup" enctype="multipart/form-data" id="formRestoreBackup">
+      <?= csrf_field() ?>
           <input type="hidden" name="action" value="restore_backup">
 
           <div class="form-group">
@@ -2026,7 +2416,7 @@ require_once __DIR__ . '/header.php';
     e.preventDefault();
     const fileInput = document.getElementById('inputBackupFile');
     if (!fileInput || !fileInput.files || !fileInput.files[0]) {
-      alert('Silakan pilih file cadangan .json terlebih dahulu.');
+      showAppAlert('Silakan pilih file cadangan .json terlebih dahulu.');
       return;
     }
     document.getElementById('modalRestoreFileName').textContent = fileInput.files[0].name;

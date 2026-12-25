@@ -1,0 +1,48 @@
+# ==========================================================================
+# KOPERASI GATRA TEKNIKA - PERFORMANCE & SECURITY (.htaccess)
+# ==========================================================================
+
+# 1. Proteksi folder sensitif, backup & file database SQLite
+<FilesMatch "\.(sqlite|sqlite3|db|sql|log|bak|zip)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+Options -Indexes
+
+# 2. Kompresi Gzip (mod_deflate) untuk HTML, PHP output, CSS, JS, JSON, SVG
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css
+  AddOutputFilterByType DEFLATE text/javascript application/javascript application/x-javascript
+  AddOutputFilterByType DEFLATE application/json image/svg+xml
+  AddOutputFilterByType DEFLATE font/ttf font/otf application/font-woff application/font-woff2 font/woff2
+</IfModule>
+
+# 3. Browser Caching untuk Aset Statis (CSS & JS sudah pakai ?v=filemtime)
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/css "access plus 1 year"
+  ExpiresByType application/javascript "access plus 1 year"
+  ExpiresByType text/javascript "access plus 1 year"
+  ExpiresByType font/woff2 "access plus 1 year"
+  ExpiresByType application/font-woff2 "access plus 1 year"
+  ExpiresByType image/png "access plus 6 months"
+  ExpiresByType image/jpeg "access plus 6 months"
+  ExpiresByType image/webp "access plus 6 months"
+  ExpiresByType image/svg+xml "access plus 6 months"
+  ExpiresByType image/x-icon "access plus 6 months"
+</IfModule>
+
+<IfModule mod_headers.c>
+  <FilesMatch "\.(css|js|woff2|png|jpg|jpeg|webp|svg|ico)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+  <FilesMatch "\.(php)$">
+    Header set Cache-Control "no-cache, private"
+  </FilesMatch>
+</IfModule>

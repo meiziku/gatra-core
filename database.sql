@@ -1,16 +1,19 @@
 -- ============================================================
--- SQL Schema & Data Awal untuk Koperasi Simpan Pinjam Gatra Mandiri
+-- SQL Schema & Data Awal untuk Koperasi Simpan Pinjam Gatra Teknika
 -- Cocok untuk diimpor langsung ke phpMyAdmin Rumahweb / Laragon MySQL
 -- ============================================================
 
-CREATE DATABASE IF NOT EXISTS `koperasi_gatra` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE `koperasi_gatra`;
+CREATE DATABASE IF NOT EXISTS `gatra_core` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE `gatra_core`;
 
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS `simpanan_pendidikan_setoran`;
+DROP TABLE IF EXISTS `simpanan_pendidikan`;
 DROP TABLE IF EXISTS `angsuran`;
 DROP TABLE IF EXISTS `pinjaman`;
 DROP TABLE IF EXISTS `simpanan`;
-DROP TABLE IF EXISTS `kas_transaksi`;
+DROP TABLE IF EXISTS `buku_kas`;
+DROP TABLE IF EXISTS `pengaturan`;
 DROP TABLE IF EXISTS `anggota`;
 DROP TABLE IF EXISTS `users`;
 SET FOREIGN_KEY_CHECKS = 1;
@@ -51,7 +54,10 @@ CREATE TABLE `simpanan` (
   `tanggal` DATE NOT NULL,
   `keterangan` VARCHAR(255) NULL,
   `petugas` VARCHAR(100) NULL,
+  `urutan_input` BIGINT NULL,
   `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_simpanan_ag_jenis_tgl` (`anggota_id`, `jenis_simpanan`, `tanggal`),
+  INDEX `idx_simpanan_tgl` (`tanggal`),
   FOREIGN KEY (`anggota_id`) REFERENCES `anggota`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -73,6 +79,7 @@ CREATE TABLE `pinjaman` (
   `keterangan` TEXT NULL,
   `asuransi` DECIMAL(15,2) DEFAULT 0,
   `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_pinjaman_ag_status_tgl` (`anggota_id`, `status`, `tanggal_pencairan`),
   FOREIGN KEY (`anggota_id`) REFERENCES `anggota`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -88,23 +95,14 @@ CREATE TABLE `angsuran` (
   `tanggal_bayar` DATE NOT NULL,
   `petugas` VARCHAR(100) NULL,
   `keterangan` VARCHAR(255) NULL,
+  `urutan_input` BIGINT NULL,
   `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_angsuran_pinj_tgl` (`pinjaman_id`, `tanggal_bayar`),
+  INDEX `idx_angsuran_tgl` (`tanggal_bayar`),
   FOREIGN KEY (`pinjaman_id`) REFERENCES `pinjaman`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 6. Tabel Kas Transaksi
-CREATE TABLE `kas_transaksi` (
-  `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `kategori` ENUM('pemasukan', 'pengeluaran') NOT NULL,
-  `jenis` VARCHAR(100) NOT NULL,
-  `nominal` DECIMAL(15,2) NOT NULL,
-  `tanggal` DATE NOT NULL,
-  `keterangan` TEXT NULL,
-  `petugas` VARCHAR(100) NULL,
-  `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- 7. Tabel Simpanan Pendidikan
+-- 6. Tabel Simpanan Pendidikan
 CREATE TABLE IF NOT EXISTS `simpanan_pendidikan` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `no_rekening` VARCHAR(40) UNIQUE NOT NULL,
@@ -130,7 +128,10 @@ CREATE TABLE IF NOT EXISTS `simpanan_pendidikan_setoran` (
   `keterangan` VARCHAR(50) DEFAULT 'Langsung',
   `petugas` VARCHAR(100) NULL,
   `catatan` VARCHAR(255) NULL,
+  `urutan_input` BIGINT NULL,
   `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_sps_sp_tgl` (`simpanan_pendidikan_id`, `tanggal_bayar`),
+  INDEX `idx_sps_tgl` (`tanggal_bayar`),
   FOREIGN KEY (`simpanan_pendidikan_id`) REFERENCES `simpanan_pendidikan`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

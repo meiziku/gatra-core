@@ -4,7 +4,7 @@
  * 
  * 6 Tab Laporan Utama:
  * 1. Laporan Simpanan Wajib
- * 2. Laporan Simpanan Manasuka (Sukarela)
+ * 2. Laporan Simpanan Manasuka
  * 3. Laporan Hasil Usaha (Laba / Rugi) - Kolom bulanan Jan - Des & Total
  * 4. Neraca - Kategori dari tab=neraca, isi dari transaksi
  * 5. Rekap SHU - Rincian hak SHU per anggota (Pokok, Wajib, Pinjaman, Bunga Manasuka 3%/thn)
@@ -38,12 +38,57 @@ $tab = array_key_exists($rawTab, $validTabs) ? $rawTab : 'simpanan_wajib';
 $pageTitle = $validTabs[$tab];
 $pageSubtitle = 'Laporan keuangan dan pertanggungjawaban operasional koperasi';
 
-// Periode tanggal & Tahun Pembukuan
-$tglMulaiRaw = $_GET['tgl_mulai'] ?? date('Y-01-01');
-$tglSelesaiRaw = $_GET['tgl_selesai'] ?? date('Y-12-31');
-$tglMulai = parse_dmy_to_ymd($tglMulaiRaw);
-$tglSelesai = parse_dmy_to_ymd($tglSelesaiRaw);
+// Periode tanggal & Tahun Pembukuan (Default dari Tahun Buku Aktif di Pengaturan, persist di sesi)
+$tahunBukuAktif = get_tahun_buku_aktif();
+$tutupBukuMap = get_tutup_buku_records();
+
+if (isset($_GET['tahun']) && is_numeric($_GET['tahun'])) {
+    $tahunSelected = (int)$_GET['tahun'];
+    if ($tahunSelected >= 2020 && $tahunSelected <= 2100) {
+        $_SESSION['gatra_filters']['laporan_tahun'] = $tahunSelected;
+    }
+} elseif (!empty($_GET['tgl_mulai'])) {
+    $tahunFromTgl = (int)date('Y', strtotime(parse_dmy_to_ymd($_GET['tgl_mulai'])));
+    if ($tahunFromTgl >= 2020 && $tahunFromTgl <= 2100) {
+        $_SESSION['gatra_filters']['laporan_tahun'] = $tahunFromTgl;
+    }
+}
+
+$tahunBuku = (int)($_SESSION['gatra_filters']['laporan_tahun'] ?? $tahunBukuAktif);
+$tglMulai = !empty($_GET['tgl_mulai']) ? parse_dmy_to_ymd($_GET['tgl_mulai']) : sprintf('%04d-01-01', $tahunBuku);
+$tglSelesai = !empty($_GET['tgl_selesai']) ? parse_dmy_to_ymd($_GET['tgl_selesai']) : sprintf('%04d-12-31', $tahunBuku);
 $tahunBuku = (int)date('Y', strtotime($tglMulai));
+
+// Daftar tahun buku yang tersedia untuk pemilih arsip laporan
+$availYrSet = [$tahunBukuAktif => true, $tahunBuku => true];
+foreach (array_keys($tutupBukuMap) as $cy) {
+    $availYrSet[(int)$cy] = true;
+}
+try {
+    foreach ($db->query("SELECT DISTINCT substr(tanggal, 1, 4) FROM simpanan WHERE tanggal >= '2026-01-01' UNION SELECT DISTINCT substr(tanggal, 1, 4) FROM buku_kas WHERE tanggal >= '2026-01-01'")->fetchAll(PDO::FETCH_COLUMN) as $yRow) {
+        $yi = (int)$yRow;
+        if ($yi >= 2020 && $yi <= 2100) $availYrSet[$yi] = true;
+    }
+} catch (Exception $e) {}
+$availableReportYears = array_keys($availYrSet);
+rsort($availableReportYears);
+
+// Render HTML pemilih Tahun Buku yang ringkas (pakai tombol OK, tanpa tombol reset)
+ob_start();
+?>
+<form method="GET" action="laporan.php" class="no-print" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+  <input type="hidden" name="tab" value="<?= htmlspecialchars($tab) ?>">
+  <select name="tahun" class="form-control" title="Pilih Tahun Buku Laporan" style="width:auto;padding:5px 8px;font-size:0.78rem;font-weight:700;height:auto;border:1px solid #cbd5e1;background:#fff;">
+    <?php foreach ($availableReportYears as $yrOpt): ?>
+      <option value="<?= (int)$yrOpt ?>" <?= ((int)$yrOpt === $tahunBuku) ? 'selected' : '' ?>>
+        <?= (int)$yrOpt ?><?= isset($tutupBukuMap[$yrOpt]) ? ' (Ditutup)' : ((int)$yrOpt === $tahunBukuAktif ? ' (Aktif)' : '') ?>
+      </option>
+    <?php endforeach; ?>
+  </select>
+  <button type="submit" class="btn btn-primary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
+</form>
+<?php
+$tahunSwitcherHtml = trim(ob_get_clean());
 
 $monthNames = [
     1 => 'Jan', 2 => 'Feb', 3 => 'Mar', 4 => 'Apr', 5 => 'Mei', 6 => 'Jun',
@@ -113,7 +158,7 @@ if (!function_exists('hitung_bunga_manasuka_harian')) {
 $dataSimpananWajib = [];
 $totWajibAwal = 0; $totWajibSetor = 0; $totWajibTarik = 0; $totWajibAkhir = 0;
 $totWajibBln = array_fill(1, 12, 0);
-if ($tab === 'simpanan_wajib' || isset($_GET['export'])) {
+if ($tab === 'simpanan_wajib') {
     $stmtSW = $db->prepare("
         SELECT a.id, a.no_anggota, a.nama, a.pekerjaan, a.no_telp,
                COALESCE(SUM(CASE WHEN s.jenis_simpanan = 'wajib' AND s.tanggal < ? AND s.tipe_transaksi = 'setor' THEN s.nominal
@@ -126,7 +171,7 @@ if ($tab === 'simpanan_wajib' || isset($_GET['export'])) {
         FROM anggota a
         LEFT JOIN simpanan s ON a.id = s.anggota_id AND s.jenis_simpanan = 'wajib'
         GROUP BY a.id
-        ORDER BY a.no_anggota ASC
+        ORDER BY " . get_anggota_order_sql($tahunBuku, 'a') . "
     ");
     $stmtSW->execute([$tglMulai, $tglMulai, $tglMulai, $tglSelesai, $tglMulai, $tglSelesai]);
     $dataSimpananWajib = $stmtSW->fetchAll(PDO::FETCH_ASSOC);
@@ -165,7 +210,7 @@ if ($tab === 'simpanan_wajib' || isset($_GET['export'])) {
 $dataSimpananManasuka = [];
 $totManasukaAwal = 0; $totManasukaSetor = 0; $totManasukaTarik = 0; $totManasukaAkhir = 0;
 $totManasukaBln = array_fill(1, 12, 0);
-if ($tab === 'simpanan_manasuka' || isset($_GET['export'])) {
+if ($tab === 'simpanan_manasuka') {
     $stmtSM = $db->prepare("
         SELECT a.id, a.no_anggota, a.nama, a.pekerjaan, a.no_telp,
                COALESCE(SUM(CASE WHEN s.jenis_simpanan IN ('sukarela', 'manasuka') AND s.tanggal < ? AND s.tipe_transaksi = 'setor' THEN s.nominal
@@ -178,7 +223,7 @@ if ($tab === 'simpanan_manasuka' || isset($_GET['export'])) {
         FROM anggota a
         LEFT JOIN simpanan s ON a.id = s.anggota_id AND s.jenis_simpanan IN ('sukarela', 'manasuka')
         GROUP BY a.id
-        ORDER BY a.no_anggota ASC
+        ORDER BY " . get_anggota_order_sql($tahunBuku, 'a') . "
     ");
     $stmtSM->execute([$tglMulai, $tglMulai, $tglMulai, $tglSelesai, $tglMulai, $tglSelesai]);
     $dataSimpananManasuka = $stmtSM->fetchAll(PDO::FETCH_ASSOC);
@@ -213,72 +258,20 @@ if ($tab === 'simpanan_manasuka' || isset($_GET['export'])) {
     unset($sm);
 }
 
-// Preload Detail Mutasi Simpanan untuk Modal Detail Simpanan Anggota
-$simpananAnggotaStore = [];
-if ($tab === 'simpanan_wajib' || $tab === 'simpanan_manasuka') {
-    $stmtSimpDetail = $db->prepare("
-        SELECT s.id, s.anggota_id, s.jenis_simpanan, s.tanggal, s.tipe_transaksi, s.nominal, s.keterangan, s.petugas,
-               a.nama as nama_anggota, a.no_anggota, a.pekerjaan
-        FROM simpanan s
-        JOIN anggota a ON s.anggota_id = a.id
-        WHERE s.tanggal BETWEEN ? AND ?
-        ORDER BY s.tanggal ASC, s.id ASC
-    ");
-    $stmtSimpDetail->execute([$tglMulai, $tglSelesai]);
-    $allSimpRows = $stmtSimpDetail->fetchAll(PDO::FETCH_ASSOC);
+// Detail mutasi simpanan anggota kini dimuat on-demand via admin/ajax_detail.php?type=simpanan_anggota
 
-    $simpananWajibDetailMap = [];
-    $simpananManasukaDetailMap = [];
-    foreach ($allSimpRows as $sr) {
-        $aggId = (int)$sr['anggota_id'];
-        $item = [
-            'tanggal'    => date('d/m/Y', strtotime($sr['tanggal'])),
-            'tipe'       => $sr['tipe_transaksi'],
-            'nominal'    => nominal($sr['nominal']),
-            'keterangan' => !empty($sr['keterangan']) ? $sr['keterangan'] : '-',
-            'petugas'    => !empty($sr['petugas']) ? $sr['petugas'] : '-'
-        ];
-        if ($sr['jenis_simpanan'] === 'wajib') {
-            $simpananWajibDetailMap[$aggId][] = $item;
-        } elseif (in_array($sr['jenis_simpanan'], ['sukarela', 'manasuka'])) {
-            $simpananManasukaDetailMap[$aggId][] = $item;
-        }
-    }
+// C. LAPORAN HASIL USAHA (LABA / RUGI) - HANYA DIHITUNG UNTUK TAB YANG MEMBUTUHKAN
+$listPendapatanBulanan = [];
+$subtotalPendBln = array_fill(1, 12, 0.0);
+$totalHasilPendapatan = 0;
+$listPengeluaranBulanan = [];
+$subtotalBebanBln = array_fill(1, 12, 0.0);
+$totalHasilPengeluaran = 0;
+$shuBulanan = array_fill(1, 12, 0.0);
+$shuTahunBerjalan = 0;
+$marginShu = 0;
 
-    foreach ($dataSimpananWajib as $sw) {
-        $aggId = (int)$sw['id'];
-        $simpananAnggotaStore['wajib_' . $aggId] = [
-            'id'          => $aggId,
-            'nama'        => $sw['nama'],
-            'no_anggota'  => $sw['no_anggota'],
-            'pekerjaan'   => $sw['pekerjaan'] ?? '-',
-            'jenis_label' => 'Simpanan Wajib',
-            'saldo_awal'  => rupiah($sw['saldo_awal']),
-            'setor'       => rupiah($sw['setor_periode']),
-            'tarik'       => rupiah($sw['tarik_periode']),
-            'saldo_akhir' => rupiah($sw['saldo_akhir']),
-            'transaksi'   => $simpananWajibDetailMap[$aggId] ?? []
-        ];
-    }
-    foreach ($dataSimpananManasuka as $sm) {
-        $aggId = (int)$sm['id'];
-        $simpananAnggotaStore['manasuka_' . $aggId] = [
-            'id'          => $aggId,
-            'nama'        => $sm['nama'],
-            'no_anggota'  => $sm['no_anggota'],
-            'pekerjaan'   => $sm['pekerjaan'] ?? '-',
-            'jenis_label' => 'Simpanan Manasuka (Sukarela)',
-            'saldo_awal'  => rupiah($sm['saldo_awal']),
-            'setor'       => rupiah($sm['setor_periode']),
-            'tarik'       => rupiah($sm['tarik_periode']),
-            'saldo_akhir' => rupiah($sm['saldo_akhir']),
-            'transaksi'   => $simpananManasukaDetailMap[$aggId] ?? []
-        ];
-    }
-}
-
-// C. LAPORAN HASIL USAHA (LABA / RUGI) - BULANAN JANUARI S/D DESEMBER
-// Kategori diambil dari pengaturan.php?tab=labarugi, isi dihitung dari input transaksi
+if (in_array($tab, ['laporan_hasil_usaha', 'neraca', 'rekap_shu', 'pembagian_shu'], true)) {
 $defaultLr = [
     'pendapatan' => [
         ['kode' => 'A.1', 'nama' => 'Pendapatan Bunga Pinjaman'],
@@ -288,7 +281,7 @@ $defaultLr = [
         ['kode' => 'A.5', 'nama' => 'Pendapatan Lain-Lain'],
     ],
     'pengeluaran' => [
-        ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Sukarela'],
+        ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Manasuka'],
         ['kode' => 'B.2', 'nama' => 'Jasa Bank'],
         ['kode' => 'B.3', 'nama' => 'Beban Asuransi'],
         ['kode' => 'B.4', 'nama' => 'Beban Audit'],
@@ -315,39 +308,35 @@ $rawLr = get_setting('akun_labarugi');
 $lrConfig = $rawLr ? json_decode($rawLr, true) : $defaultLr;
 if (!is_array($lrConfig) || empty($lrConfig)) $lrConfig = $defaultLr;
 
-// Preload seluruh data angsuran dan buku_kas dalam 1 tahun buku
+// Agregasi bunga angsuran per bulan langsung di SQL (rincian transaksi dimuat on-demand via AJAX)
 $stmtAngsuranTahun = $db->prepare("
-    SELECT a.tanggal_bayar, a.angsuran_bunga, a.angsuran_pokok, a.jumlah_bayar, a.angsuran_ke,
-           p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, a.keterangan
-    FROM angsuran a
-    JOIN pinjaman p ON a.pinjaman_id = p.id
-    JOIN anggota ag ON p.anggota_id = ag.id
-    WHERE a.tanggal_bayar BETWEEN ? AND ?
-    ORDER BY a.tanggal_bayar ASC, a.id ASC
+    SELECT substr(tanggal_bayar, 6, 2) AS bln, COALESCE(SUM(angsuran_bunga), 0) AS total_bunga
+    FROM angsuran
+    WHERE tanggal_bayar BETWEEN ? AND ?
+    GROUP BY substr(tanggal_bayar, 6, 2)
 ");
 $stmtAngsuranTahun->execute(["$tahunBuku-01-01", "$tahunBuku-12-31"]);
-$rowsAngsuranTahun = $stmtAngsuranTahun->fetchAll(PDO::FETCH_ASSOC);
 
 $bungaAngsuranPerBulan = array_fill(1, 12, 0.0);
-foreach ($rowsAngsuranTahun as $ra) {
-    $m = (int)date('n', strtotime($ra['tanggal_bayar']));
-    $bungaAngsuranPerBulan[$m] += (float)$ra['angsuran_bunga'];
+foreach ($stmtAngsuranTahun->fetchAll(PDO::FETCH_ASSOC) as $ra) {
+    $m = (int)$ra['bln'];
+    if ($m >= 1 && $m <= 12) {
+        $bungaAngsuranPerBulan[$m] += (float)$ra['total_bunga'];
+    }
 }
 
 $stmtBKTahun = $db->prepare("
-    SELECT id, tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas 
-    FROM buku_kas 
+    SELECT tanggal, kategori, kas_masuk, kas_keluar
+    FROM buku_kas
     WHERE tanggal BETWEEN ? AND ?
-    ORDER BY tanggal ASC, id ASC
 ");
 $stmtBKTahun->execute(["$tahunBuku-01-01", "$tahunBuku-12-31"]);
 $rowsBKTahun = $stmtBKTahun->fetchAll(PDO::FETCH_ASSOC);
 
-// Hitung data Pendapatan Bulanan & Rincian Transaksi
+// Hitung data Pendapatan Bulanan
 $listPendapatanBulanan = [];
 $subtotalPendBln = array_fill(1, 12, 0.0);
 $totalHasilPendapatan = 0;
-$lrDetailStore = [];
 
 foreach ($lrConfig['pendapatan'] ?? [] as $p) {
     $kode = trim($p['kode'] ?? '');
@@ -355,24 +344,11 @@ foreach ($lrConfig['pendapatan'] ?? [] as $p) {
     if ($kode === '' && $nama === '') continue;
 
     $blnData = array_fill(1, 12, 0.0);
-    $txItems = [];
 
     // Jika Pendapatan Bunga Pinjaman (A.1), akumulasikan angsuran bunga
     if ($kode === 'A.1' || stripos($nama, 'bunga pinjaman') !== false) {
         for ($m = 1; $m <= 12; $m++) {
             $blnData[$m] += $bungaAngsuranPerBulan[$m];
-        }
-        foreach ($rowsAngsuranTahun as $ra) {
-            if ((float)$ra['angsuran_bunga'] > 0) {
-                $txItems[] = [
-                    'tanggal' => date('d/m/Y', strtotime($ra['tanggal_bayar'])),
-                    'sumber' => 'Angsuran SP',
-                    'no_bukti' => $ra['no_pinjaman'] . ' (Ke-' . $ra['angsuran_ke'] . ')',
-                    'keterangan' => $ra['nama_anggota'] . ' (' . $ra['no_anggota'] . ')' . ($ra['keterangan'] ? ' - ' . $ra['keterangan'] : ''),
-                    'nominal' => nominal($ra['angsuran_bunga']),
-                    'nominal_raw' => (float)$ra['angsuran_bunga']
-                ];
-            }
         }
     }
 
@@ -380,25 +356,9 @@ foreach ($lrConfig['pendapatan'] ?? [] as $p) {
     foreach ($rowsBKTahun as $bk) {
         $kat = $bk['kategori'];
         if ((strpos($kat, "[$kode]") !== false) || (stripos($kat, $nama) !== false)) {
-            $m = (int)date('n', strtotime($bk['tanggal']));
-            $masuk = (float)$bk['kas_masuk'];
-            $blnData[$m] += $masuk;
-            if ($masuk > 0) {
-                $sumber = match($bk['tipe_kas']) {
-                    'kas_umum' => 'Kas Umum',
-                    'kas_bank' => 'Kas Bank',
-                    'kas_toko' => 'Kas Toko',
-                    'kas_sp' => 'Kas SP',
-                    default => 'Buku Kas'
-                };
-                $txItems[] = [
-                    'tanggal' => date('d/m/Y', strtotime($bk['tanggal'])),
-                    'sumber' => $sumber,
-                    'no_bukti' => $bk['no_bukti'] ?: '-',
-                    'keterangan' => $bk['keterangan'] ?: '-',
-                    'nominal' => nominal($masuk),
-                    'nominal_raw' => $masuk
-                ];
+            $m = (int)substr($bk['tanggal'], 5, 2);
+            if ($m >= 1 && $m <= 12) {
+                $blnData[$m] += (float)$bk['kas_masuk'];
             }
         }
     }
@@ -415,17 +375,9 @@ foreach ($lrConfig['pendapatan'] ?? [] as $p) {
         'bln'   => $blnData,
         'total' => $totAkun
     ];
-
-    $lrDetailStore[$kode] = [
-        'kode' => $kode,
-        'nama' => $nama,
-        'jenis' => 'Pendapatan',
-        'total' => rupiah($totAkun),
-        'transaksi' => $txItems
-    ];
 }
 
-// Hitung data Beban Bulanan & Rincian Transaksi
+// Hitung data Beban Bulanan
 $listPengeluaranBulanan = [];
 $subtotalBebanBln = array_fill(1, 12, 0.0);
 $totalHasilPengeluaran = 0;
@@ -436,30 +388,13 @@ foreach ($lrConfig['pengeluaran'] ?? [] as $p) {
     if ($kode === '' && $nama === '') continue;
 
     $blnData = array_fill(1, 12, 0.0);
-    $txItems = [];
 
     foreach ($rowsBKTahun as $bk) {
         $kat = $bk['kategori'];
         if ((strpos($kat, "[$kode]") !== false) || (stripos($kat, $nama) !== false)) {
-            $m = (int)date('n', strtotime($bk['tanggal']));
-            $keluar = (float)$bk['kas_keluar'];
-            $blnData[$m] += $keluar;
-            if ($keluar > 0) {
-                $sumber = match($bk['tipe_kas']) {
-                    'kas_umum' => 'Kas Umum',
-                    'kas_bank' => 'Kas Bank',
-                    'kas_toko' => 'Kas Toko',
-                    'kas_sp' => 'Kas SP',
-                    default => 'Buku Kas'
-                };
-                $txItems[] = [
-                    'tanggal' => date('d/m/Y', strtotime($bk['tanggal'])),
-                    'sumber' => $sumber,
-                    'no_bukti' => $bk['no_bukti'] ?: '-',
-                    'keterangan' => $bk['keterangan'] ?: '-',
-                    'nominal' => nominal($keluar),
-                    'nominal_raw' => $keluar
-                ];
+            $m = (int)substr($bk['tanggal'], 5, 2);
+            if ($m >= 1 && $m <= 12) {
+                $blnData[$m] += (float)$bk['kas_keluar'];
             }
         }
     }
@@ -476,14 +411,6 @@ foreach ($lrConfig['pengeluaran'] ?? [] as $p) {
         'bln'   => $blnData,
         'total' => $totAkun
     ];
-
-    $lrDetailStore[$kode] = [
-        'kode' => $kode,
-        'nama' => $nama,
-        'jenis' => 'Beban Operasional & Usaha',
-        'total' => rupiah($totAkun),
-        'transaksi' => $txItems
-    ];
 }
 
 $shuBulanan = array_fill(1, 12, 0.0);
@@ -492,8 +419,16 @@ for ($m = 1; $m <= 12; $m++) {
 }
 $shuTahunBerjalan = $totalHasilPendapatan - $totalHasilPengeluaran;
 $marginShu = $totalHasilPendapatan > 0 ? ($shuTahunBerjalan / $totalHasilPendapatan) * 100 : 0;
+} // End if tab needs LHU
 
-// D. NERACA SALDO BERJALAN
+// D. NERACA SALDO BERJALAN (HANYA DIHITUNG SAAT TAB NERACA AKTIF & MEMAKAI PREPARED STATEMENT)
+$neracaCalculated = [];
+$totalAktivaNeraca = 0;
+$totalPasivaNeraca = 0;
+$selisihNeraca = 0;
+$isNeracaBalance = true;
+
+if ($tab === 'neraca') {
 $defaultNeraca = [
     'A1' => [
         'nama_kategori' => 'A.1. Aset Lancar',
@@ -535,7 +470,9 @@ $defaultNeraca = [
         'items' => [
             ['kode' => 'B.3.1', 'nama' => 'Simpanan Pokok', 'saldo' => 0, 'is_kontra' => false],
             ['kode' => 'B.3.2', 'nama' => 'Simpanan Wajib', 'saldo' => 0, 'is_kontra' => false],
-            ['kode' => 'B.3.3', 'nama' => 'Seragam', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.3', 'nama' => 'Cadangan Modal', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.4', 'nama' => 'Dana Asuransi', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.3.5', 'nama' => 'Seragam', 'saldo' => 0, 'is_kontra' => false],
         ]
     ],
     'B4' => [
@@ -550,9 +487,46 @@ $rawNeraca = get_setting('neraca_saldo');
 $neracaConfig = $rawNeraca ? json_decode($rawNeraca, true) : $defaultNeraca;
 if (!is_array($neracaConfig) || empty($neracaConfig)) $neracaConfig = $defaultNeraca;
 
-$neracaCalculated = [];
-$totalAktivaNeraca = 0;
-$totalPasivaNeraca = 0;
+// Pre-aggregate simpanan, pinjaman, angsuran, simpanan pendidikan & buku_kas (Prepared Statements)
+$stmtNerSimp = $db->prepare("SELECT jenis_simpanan, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_val FROM simpanan WHERE tanggal <= ? GROUP BY jenis_simpanan");
+$stmtNerSimp->execute([$tglSelesai]);
+$nerSimpMap = ['pokok' => 0.0, 'wajib' => 0.0, 'manasuka' => 0.0, 'all' => 0.0];
+foreach ($stmtNerSimp->fetchAll(PDO::FETCH_ASSOC) as $ns) {
+    $v = (float)$ns['net_val'];
+    $nerSimpMap['all'] += $v;
+    if ($ns['jenis_simpanan'] === 'pokok') $nerSimpMap['pokok'] += $v;
+    elseif ($ns['jenis_simpanan'] === 'wajib') $nerSimpMap['wajib'] += $v;
+    elseif (in_array($ns['jenis_simpanan'], ['sukarela', 'manasuka'], true)) $nerSimpMap['manasuka'] += $v;
+}
+
+$stmtNerSp = $db->prepare("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= ?");
+$stmtNerSp->execute([$tglSelesai]);
+$nerTotalSp = (float)$stmtNerSp->fetchColumn();
+
+$stmtNerPinj = $db->prepare("SELECT COALESCE(SUM(jumlah_pinjaman), 0) AS tot_cair, COALESCE(SUM(asuransi), 0) AS tot_asur FROM pinjaman WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')");
+$stmtNerPinj->execute([$tglSelesai]);
+$nerPinjRow = $stmtNerPinj->fetch(PDO::FETCH_ASSOC);
+$nerTotalCair = (float)($nerPinjRow['tot_cair'] ?? 0);
+$nerTotalAsuransi = (float)($nerPinjRow['tot_asur'] ?? 0);
+
+$stmtNerAngs = $db->prepare("SELECT COALESCE(SUM(jumlah_bayar), 0) AS tot_bayar, COALESCE(SUM(angsuran_pokok), 0) AS tot_pokok FROM angsuran WHERE tanggal_bayar <= ?");
+$stmtNerAngs->execute([$tglSelesai]);
+$nerAngsRow = $stmtNerAngs->fetch(PDO::FETCH_ASSOC);
+$nerTotalAngsBayar = (float)($nerAngsRow['tot_bayar'] ?? 0);
+$nerTotalAngsPokok = (float)($nerAngsRow['tot_pokok'] ?? 0);
+
+$stmtNerBkTipe = $db->prepare("SELECT tipe_kas, COALESCE(SUM(kas_masuk - kas_keluar), 0) AS net_val FROM buku_kas WHERE tanggal <= ? GROUP BY tipe_kas");
+$stmtNerBkTipe->execute([$tglSelesai]);
+$nerBkTipeMap = [];
+foreach ($stmtNerBkTipe->fetchAll(PDO::FETCH_ASSOC) as $nb) {
+    $nerBkTipeMap[$nb['tipe_kas']] = (float)$nb['net_val'];
+}
+
+$stmtBkKatNet = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal <= ?");
+$stmtBkKatNetTahun = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal BETWEEN ? AND ?");
+$stmtBkKatKontra = $db->prepare("SELECT COALESCE(SUM(ABS(kas_masuk - kas_keluar)), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+$stmtBkKatAT = $db->prepare("SELECT COALESCE(SUM(kas_keluar - kas_masuk), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+$shuPindahanSebelum = get_shu_pindahan_sebelum($tahunBuku);
 
 foreach ($neracaConfig as $grpKey => $grp) {
     $grpItems = [];
@@ -565,96 +539,64 @@ foreach ($neracaConfig as $grpKey => $grp) {
         $saldoAwal = (float)($item['saldo'] ?? 0);
         $isKontra = !empty($item['is_kontra']);
         $saldoReal = $saldoAwal;
+        $likeKode = "%[{$kode}]%";
+        $likeNama = "%{$nama}%";
 
         if ($grpKey === 'A1') {
             if ($kode === 'A.1.1' || strpos($namaLower, 'simpan pinjam') !== false || strpos($namaLower, 'kas sp') !== false) {
-                $mutasiSP = (float)$db->query("
-                    SELECT (
-                        (SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE tanggal <= '$tglSelesai') +
-                        (SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= '$tglSelesai') -
-                        (SELECT COALESCE(SUM(jumlah_pinjaman), 0) FROM pinjaman WHERE tanggal_pencairan <= '$tglSelesai' AND status IN ('berjalan', 'lunas')) +
-                        (SELECT COALESCE(SUM(jumlah_bayar), 0) FROM angsuran WHERE tanggal_bayar <= '$tglSelesai') +
-                        (SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE tipe_kas = 'kas_sp' AND tanggal <= '$tglSelesai')
-                    )
-                ")->fetchColumn();
+                $mutasiSP = $nerSimpMap['all'] + $nerTotalSp - $nerTotalCair + $nerTotalAngsBayar + $nerTotalAsuransi + ($nerBkTipeMap['kas_sp'] ?? 0.0);
                 $saldoReal = $saldoAwal + $mutasiSP;
             } elseif ($kode === 'A.1.2' || strpos($namaLower, 'pusat') !== false || strpos($namaLower, 'kas umum') !== false) {
-                $mutasiKU = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE tipe_kas = 'kas_umum' AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiKU;
+                $saldoReal = $saldoAwal + ($nerBkTipeMap['kas_umum'] ?? 0.0);
             } elseif ($kode === 'A.1.3' || strpos($namaLower, 'bank') !== false) {
-                $mutasiKB = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE tipe_kas = 'kas_bank' AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiKB;
+                $saldoReal = $saldoAwal + ($nerBkTipeMap['kas_bank'] ?? 0.0);
             } elseif ($kode === 'A.1.4' || strpos($namaLower, 'toko') !== false) {
-                $mutasiKT = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE tipe_kas = 'kas_toko' AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiKT;
+                $saldoReal = $saldoAwal + ($nerBkTipeMap['kas_toko'] ?? 0.0);
             } elseif ($kode === 'A.1.5' || strpos($namaLower, 'piutang') !== false) {
-                $totCair = (float)$db->query("SELECT COALESCE(SUM(jumlah_pinjaman), 0) FROM pinjaman WHERE tanggal_pencairan <= '$tglSelesai' AND status IN ('berjalan', 'lunas')")->fetchColumn();
-                $totPokok = (float)$db->query("SELECT COALESCE(SUM(angsuran_pokok), 0) FROM angsuran WHERE tanggal_bayar <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + max(0, $totCair - $totPokok);
+                $saldoReal = $saldoAwal + max(0, $nerTotalCair - $nerTotalAngsPokok);
             } else {
-                $mutasiLain = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE '%[$kode]%' OR kategori LIKE '%$nama%') AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiLain;
+                $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn();
             }
         } elseif ($grpKey === 'A2') {
             if ($isKontra) {
-                // Akun Kontra Aset (misal A.2.2 Akumulasi Penyusutan)
-                $mutasiKontra = (float)$db->query("
-                    SELECT COALESCE(SUM(ABS(kas_masuk - kas_keluar)), 0) 
-                    FROM buku_kas 
-                    WHERE (kategori LIKE '%[$kode]%' OR kategori = '$nama') 
-                      AND tanggal <= '$tglSelesai'
-                ")->fetchColumn();
-                $saldoReal = abs($saldoAwal) + $mutasiKontra;
+                $stmtBkKatKontra->execute([$likeKode, $nama, $tglSelesai]);
+                $saldoReal = abs($saldoAwal) + (float)$stmtBkKatKontra->fetchColumn();
             } else {
-                // Aset Tetap (misal A.2.1 Inventaris)
-                $mutasiAT = (float)$db->query("
-                    SELECT COALESCE(SUM(kas_keluar - kas_masuk), 0) 
-                    FROM buku_kas 
-                    WHERE (kategori LIKE '%[$kode]%' OR kategori = '$nama') 
-                      AND tanggal <= '$tglSelesai'
-                ")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiAT;
+                $stmtBkKatAT->execute([$likeKode, $nama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stmtBkKatAT->fetchColumn();
             }
         } elseif ($grpKey === 'B1') {
             if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
-                $saldoReal = $saldoAwal + (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan IN ('sukarela', 'manasuka') AND tanggal <= '$tglSelesai'")->fetchColumn();
+                $saldoReal = $saldoAwal + $nerSimpMap['manasuka'];
             } elseif (strpos($namaLower, 'pendidikan') !== false) {
-                $saldoReal = $saldoAwal + (float)$db->query("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= '$tglSelesai'")->fetchColumn();
+                $saldoReal = $saldoAwal + $nerTotalSp;
             } else {
-                $mutasiKew = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE '%[$kode]%' OR kategori LIKE '%$nama%') AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiKew;
+                $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn();
             }
         } elseif ($grpKey === 'B2') {
-            $mutasiDana = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE '%[$kode]%' OR kategori LIKE '%$nama%') AND tanggal <= '$tglSelesai'")->fetchColumn();
-            $saldoReal = $saldoAwal + $mutasiDana;
+            $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+            $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn();
         } elseif ($grpKey === 'B3') {
             if (strpos($namaLower, 'simpanan pokok') !== false) {
-                $saldoReal = $saldoAwal + (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan = 'pokok' AND tanggal <= '$tglSelesai'")->fetchColumn();
+                $saldoReal = $saldoAwal + $nerSimpMap['pokok'];
             } elseif (strpos($namaLower, 'simpanan wajib') !== false) {
-                $saldoReal = $saldoAwal + (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan = 'wajib' AND tanggal <= '$tglSelesai'")->fetchColumn();
+                $saldoReal = $saldoAwal + $nerSimpMap['wajib'];
+            } elseif ($kode === 'B.3.4' || strpos($namaLower, 'asuransi') !== false) {
+                $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + $nerTotalAsuransi + (float)$stmtBkKatNet->fetchColumn();
             } else {
-                $mutasiMod = (float)$db->query("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE '%[$kode]%' OR kategori LIKE '%$nama%') AND tanggal <= '$tglSelesai'")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiMod;
+                $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn();
             }
         } elseif ($grpKey === 'B4') {
             if ($kode === 'B.4.2' || strpos($namaLower, 'tahun berjalan') !== false) {
-                // SHU Tahun Berjalan: Laporan Hasil Usaha + input transaksi buku_kas kategori SHU Tahun Berjalan
-                $mutasiSHUBrjl = (float)$db->query("
-                    SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) 
-                    FROM buku_kas 
-                    WHERE (kategori LIKE '%[B.4.2]%' OR kategori LIKE '%Tahun Berjalan%') 
-                      AND tanggal <= '$tglSelesai'
-                ")->fetchColumn();
-                $saldoReal = $saldoAwal + $shuTahunBerjalan + $mutasiSHUBrjl;
+                $stmtBkKatNetTahun->execute(['%[B.4.2]%', '%Tahun Berjalan%', "$tahunBuku-01-01", $tglSelesai]);
+                $saldoReal = $saldoAwal + $shuTahunBerjalan + (float)$stmtBkKatNetTahun->fetchColumn();
             } else {
-                // SHU Tahun Sebelumnya: Saldo Awal + input transaksi buku_kas kategori SHU Tahun Sebelumnya
-                $mutasiSHUSblm = (float)$db->query("
-                    SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) 
-                    FROM buku_kas 
-                    WHERE (kategori LIKE '%[B.4.1]%' OR kategori LIKE '%Tahun Sebelumnya%') 
-                      AND tanggal <= '$tglSelesai'
-                ")->fetchColumn();
-                $saldoReal = $saldoAwal + $mutasiSHUSblm;
+                $stmtBkKatNet->execute(['%[B.4.1]%', '%Tahun Sebelumnya%', $tglSelesai]);
+                $saldoReal = $saldoAwal + $shuPindahanSebelum + (float)$stmtBkKatNet->fetchColumn();
             }
         }
 
@@ -691,8 +633,17 @@ foreach ($neracaConfig as $grpKey => $grp) {
 
 $selisihNeraca = abs($totalAktivaNeraca - $totalPasivaNeraca);
 $isNeracaBalance = ($selisihNeraca < 1.0);
+} // End if tab === neraca
 
 // E. PENGATURAN PEMBAGIAN SHU RESMI (AD/ART)
+$shuPembagianCalculated = [];
+$totalAlokasiShuRp = 0;
+$totalPersenShu = 0;
+$alokasiJasaModalRp = 0;
+$alokasiJasaUsahaRp = 0;
+$dasarShuBagi = max(0, $shuTahunBerjalan);
+
+if (in_array($tab, ['rekap_shu', 'pembagian_shu'], true)) {
 $defaultShu = [
     ['id' => 1, 'nama' => 'Jasa Modal (Simpanan) Anggota', 'persen' => 25.00, 'locked' => true],
     ['id' => 2, 'nama' => 'Jasa Usaha Anggota - Simpan Pinjam', 'persen' => 25.00, 'locked' => true],
@@ -706,13 +657,6 @@ $defaultShu = [
 $rawShu = get_setting('pembagian_shu');
 $shuListConfig = $rawShu ? json_decode($rawShu, true) : $defaultShu;
 if (!is_array($shuListConfig) || empty($shuListConfig)) $shuListConfig = $defaultShu;
-
-$shuPembagianCalculated = [];
-$totalAlokasiShuRp = 0;
-$totalPersenShu = 0;
-$alokasiJasaModalRp = 0;
-$alokasiJasaUsahaRp = 0;
-$dasarShuBagi = max(0, $shuTahunBerjalan);
 
 foreach ($shuListConfig as $pos) {
     $persen = (float)($pos['persen'] ?? 0);
@@ -730,8 +674,9 @@ foreach ($shuListConfig as $pos) {
         'nominal' => $nominalAlokasi
     ];
 }
+} // End if tab needs pembagian_shu
 
-// F. REKAP SHU PER ANGGOTA (POKOK, WAJIB, JASA PINJAMAN, BUNGA MANASUKA 3%/THN)
+// F. REKAP SHU PER ANGGOTA (OPTIMASI BATCH QUERY - TANPA N+1 QUERY)
 $dataRekapShuAnggota = [];
 $totAllSP = 0; $totAllSHUSP = 0;
 $totAllSW = 0; $totAllSHUSW = 0;
@@ -743,73 +688,157 @@ $totAllJP = 0; $totAllSHUJP = 0;
 $totAllBungaManasuka = 0;
 $totAllSHUAnggota = 0;
 
-if ($tab === 'rekap_shu' || $tab === 'pembagian_shu' || isset($_GET['export'])) {
-    // Total Pokok & Wajib seluruh anggota s/d akhir periode
-    $totPokokAll = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan = 'pokok' AND tanggal <= '$tglSelesai'")->fetchColumn();
-    $totWajibAll = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan = 'wajib' AND tanggal <= '$tglSelesai'")->fetchColumn();
+if ($tab === 'rekap_shu') {
+    // 1. Batch Simpanan per anggota (Pokok, Wajib, Manasuka) s/d $tglSelesai
+    $stmtBatchSimp = $db->prepare("
+        SELECT anggota_id, jenis_simpanan,
+               COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_val
+        FROM simpanan
+        WHERE tanggal <= ?
+        GROUP BY anggota_id, jenis_simpanan
+    ");
+    $stmtBatchSimp->execute([$tglSelesai]);
+    $spByAg = []; $swByAg = []; $smByAg = [];
+    $totPokokAll = 0.0; $totWajibAll = 0.0;
+    foreach ($stmtBatchSimp->fetchAll(PDO::FETCH_ASSOC) as $bs) {
+        $aid = (int)$bs['anggota_id'];
+        $val = (float)$bs['net_val'];
+        if ($bs['jenis_simpanan'] === 'pokok') {
+            $spByAg[$aid] = ($spByAg[$aid] ?? 0.0) + $val;
+            $totPokokAll += $val;
+        } elseif ($bs['jenis_simpanan'] === 'wajib') {
+            $swByAg[$aid] = ($swByAg[$aid] ?? 0.0) + $val;
+            $totWajibAll += $val;
+        } elseif (in_array($bs['jenis_simpanan'], ['sukarela', 'manasuka'], true)) {
+            $smByAg[$aid] = ($smByAg[$aid] ?? 0.0) + $val;
+        }
+    }
     $totPokokWajibAll = $totPokokAll + $totWajibAll;
 
-    // Total Jasa Pinjaman (Bunga Angsuran) seluruh anggota s/d akhir periode
-    $totBungaPinjamanAll = (float)$db->query("SELECT COALESCE(SUM(angsuran_bunga), 0) FROM angsuran WHERE tanggal_bayar <= '$tglSelesai'")->fetchColumn();
+    // 2. Batch Simpanan Pendidikan per anggota s/d $tglSelesai
+    $stmtBatchSp = $db->prepare("
+        SELECT sp.anggota_id, COALESCE(SUM(sps.nominal), 0) AS net_val
+        FROM simpanan_pendidikan_setoran sps
+        JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
+        WHERE sps.tanggal_bayar <= ?
+        GROUP BY sp.anggota_id
+    ");
+    $stmtBatchSp->execute([$tglSelesai]);
+    $sPendByAg = [];
+    foreach ($stmtBatchSp->fetchAll(PDO::FETCH_ASSOC) as $bsp) {
+        $sPendByAg[(int)$bsp['anggota_id']] = (float)$bsp['net_val'];
+    }
 
-    // Query anggota
-    $anggotaList = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota ORDER BY no_anggota ASC")->fetchAll(PDO::FETCH_ASSOC);
+    // 3. Batch Pinjaman Cair per anggota s/d $tglSelesai
+    $stmtBatchPinj = $db->prepare("
+        SELECT anggota_id, COALESCE(SUM(jumlah_pinjaman), 0) AS tot_cair
+        FROM pinjaman
+        WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')
+        GROUP BY anggota_id
+    ");
+    $stmtBatchPinj->execute([$tglSelesai]);
+    $cairByAg = [];
+    foreach ($stmtBatchPinj->fetchAll(PDO::FETCH_ASSOC) as $bp) {
+        $cairByAg[(int)$bp['anggota_id']] = (float)$bp['tot_cair'];
+    }
+
+    // 4. Batch Angsuran Pokok (kumulatif s/d akhir periode untuk Sisa Pinjaman) & Bunga Pinjaman (khusus Tahun Buku aktif untuk SHU Jasa Usaha)
+    $stmtBatchAngs = $db->prepare("
+        SELECT p.anggota_id,
+               COALESCE(SUM(ag.angsuran_pokok), 0) AS tot_pokok,
+               COALESCE(SUM(CASE WHEN ag.tanggal_bayar BETWEEN ? AND ? THEN ag.angsuran_bunga ELSE 0 END), 0) AS tot_bunga
+        FROM angsuran ag
+        JOIN pinjaman p ON ag.pinjaman_id = p.id
+        WHERE ag.tanggal_bayar <= ?
+        GROUP BY p.anggota_id
+    ");
+    $stmtBatchAngs->execute(["$tahunBuku-01-01", $tglSelesai, $tglSelesai]);
+    $angsPokokByAg = []; $jpByAg = [];
+    $totBungaPinjamanAll = 0.0;
+    foreach ($stmtBatchAngs->fetchAll(PDO::FETCH_ASSOC) as $ba) {
+        $aid = (int)$ba['anggota_id'];
+        $angsPokokByAg[$aid] = (float)$ba['tot_pokok'];
+        $bungaVal = (float)$ba['tot_bunga'];
+        $jpByAg[$aid] = $bungaVal;
+        $totBungaPinjamanAll += $bungaVal;
+    }
+
+    // 5. Batch Preload Saldo Awal & Mutasi Manasuka (untuk hitung bunga harian 3%/thn di memori)
+    $startBunga = "$tahunBuku-01-01";
+    $endBunga = "$tahunBuku-12-31";
+    $stmtManAwal = $db->prepare("
+        SELECT anggota_id,
+               COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS saldo_awal
+        FROM simpanan
+        WHERE jenis_simpanan IN ('sukarela', 'manasuka') AND tanggal < ?
+        GROUP BY anggota_id
+    ");
+    $stmtManAwal->execute([$startBunga]);
+    $manAwalByAg = [];
+    foreach ($stmtManAwal->fetchAll(PDO::FETCH_ASSOC) as $ma) {
+        $manAwalByAg[(int)$ma['anggota_id']] = (float)$ma['saldo_awal'];
+    }
+
+    $stmtManMut = $db->prepare("
+        SELECT anggota_id, tanggal, tipe_transaksi, nominal
+        FROM simpanan
+        WHERE jenis_simpanan IN ('sukarela', 'manasuka') AND tanggal BETWEEN ? AND ?
+        ORDER BY anggota_id ASC, tanggal ASC, id ASC
+    ");
+    $stmtManMut->execute([$startBunga, $endBunga]);
+    $manMutByAg = [];
+    foreach ($stmtManMut->fetchAll(PDO::FETCH_ASSOC) as $mm) {
+        $manMutByAg[(int)$mm['anggota_id']][] = $mm;
+    }
+
+    $dailyRate = 0.03 / 365.0;
+    $tsStartBunga = new DateTime($startBunga);
+    $tsEndBunga = new DateTime($endBunga);
+
+    // 6. Query daftar anggota & rakit hasil di memori (0 query di dalam loop!)
+    $anggotaList = $db->query("SELECT a.id, a.no_anggota, a.nama, a.pekerjaan FROM anggota a ORDER BY " . get_anggota_order_sql($tahunBuku, 'a'))->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($anggotaList as $a) {
-        $aid = $a['id'];
+        $aid = (int)$a['id'];
+        $sp = $spByAg[$aid] ?? 0.0;
+        $sw = $swByAg[$aid] ?? 0.0;
+        $sm = $smByAg[$aid] ?? 0.0;
+        $sPend = $sPendByAg[$aid] ?? 0.0;
+        $totAngsuranPokok = $angsPokokByAg[$aid] ?? 0.0;
+        $totCairAnggota = $cairByAg[$aid] ?? 0.0;
+        $sisaPinjaman = $totCairAnggota - $totAngsuranPokok;
+        $jp = $jpByAg[$aid] ?? 0.0;
 
-        // 1. Simpanan Pokok Anggota
-        $sp = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = $aid AND jenis_simpanan = 'pokok' AND tanggal <= '$tglSelesai'")->fetchColumn();
-
-        // 2. Simpanan Wajib Anggota
-        $sw = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = $aid AND jenis_simpanan = 'wajib' AND tanggal <= '$tglSelesai'")->fetchColumn();
-
-        // 2b. Simpanan Manasuka (Sukarela) Anggota
-        $sm = (float)$db->query("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = $aid AND jenis_simpanan IN ('sukarela', 'manasuka') AND tanggal <= '$tglSelesai'")->fetchColumn();
-
-        // 2c. Simpanan Pendidikan Anggota (net: setoran positif - pengembalian negatif)
-        $sPend = (float)$db->query("
-            SELECT COALESCE(SUM(sps.nominal), 0)
-            FROM simpanan_pendidikan_setoran sps
-            JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
-            WHERE sp.anggota_id = $aid AND sps.tanggal_bayar <= '$tglSelesai'
-        ")->fetchColumn();
-
-        // 2d. Total Pembayaran Angsuran Pokok & Total Sisa Pinjaman Anggota
-        $totAngsuranPokok = (float)$db->query("
-            SELECT COALESCE(SUM(ag.angsuran_pokok), 0)
-            FROM angsuran ag
-            JOIN pinjaman p ON ag.pinjaman_id = p.id
-            WHERE p.anggota_id = $aid AND ag.tanggal_bayar <= '$tglSelesai'
-        ")->fetchColumn();
-
-        $totCairAnggota = (float)$db->query("
-            SELECT COALESCE(SUM(jumlah_pinjaman), 0)
-            FROM pinjaman
-            WHERE anggota_id = $aid AND tanggal_pencairan <= '$tglSelesai' AND status IN ('berjalan', 'lunas')
-        ")->fetchColumn();
-
-        $sisaPinjaman = max(0, $totCairAnggota - $totAngsuranPokok);
-
-        // 3. Jasa Pinjaman (Bunga yang dibayar anggota)
-        $jp = (float)$db->query("
-            SELECT COALESCE(SUM(ag.angsuran_bunga), 0) 
-            FROM angsuran ag 
-            JOIN pinjaman p ON ag.pinjaman_id = p.id
-            WHERE p.anggota_id = $aid AND ag.tanggal_bayar <= '$tglSelesai'
-        ")->fetchColumn();
-
-        // SHU Simpanan Pokok = sp * jasa_modal / (total_pokok + total_wajib)
+        // SHU Simpanan Pokok, Wajib & Jasa Pinjaman
         $shuSP = ($totPokokWajibAll > 0) ? ($sp * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
-
-        // SHU Simpanan Wajib = sw * jasa_modal / (total_pokok + total_wajib)
         $shuSW = ($totPokokWajibAll > 0) ? ($sw * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
-
-        // SHU Jasa Pinjaman = jp * jasa_usaha / total_jasa_pinjaman
         $shuJP = ($totBungaPinjamanAll > 0) ? ($jp * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0;
 
-        // Bunga Manasuka = 3%/tahun dihitung harian
-        $bungaManasuka = hitung_bunga_manasuka_harian($db, $aid, "$tahunBuku-01-01", "$tahunBuku-12-31", 0.03);
+        // Bunga Manasuka = 3%/tahun dihitung harian (in-memory, identik dengan rumus sebelumnya)
+        $currentBalance = $manAwalByAg[$aid] ?? 0.0;
+        $tglCurrent = clone $tsStartBunga;
+        $bungaManasuka = 0.0;
+        foreach ($manMutByAg[$aid] ?? [] as $mut) {
+            $tglMut = new DateTime($mut['tanggal']);
+            if ($tglMut > $tglCurrent) {
+                $diffDays = $tglCurrent->diff($tglMut)->days;
+                if ($currentBalance > 0 && $diffDays > 0) {
+                    $bungaManasuka += $currentBalance * $dailyRate * $diffDays;
+                }
+                $tglCurrent = clone $tglMut;
+            }
+            if ($mut['tipe_transaksi'] === 'setor') {
+                $currentBalance += (float)$mut['nominal'];
+            } else {
+                $currentBalance -= (float)$mut['nominal'];
+            }
+        }
+        if ($tsEndBunga >= $tglCurrent) {
+            $diffDays = $tglCurrent->diff($tsEndBunga)->days + 1;
+            if ($currentBalance > 0 && $diffDays > 0) {
+                $bungaManasuka += $currentBalance * $dailyRate * $diffDays;
+            }
+        }
 
         // Total SHU Diterima Anggota
         $totalDiterima = $shuSP + $shuSW + $shuJP + $bungaManasuka;
@@ -851,196 +880,179 @@ if ($tab === 'rekap_shu' || $tab === 'pembagian_shu' || isset($_GET['export'])) 
 // =========================================================================
 // 3. EXPORT EXCEL (CSV) PER TAB
 // =========================================================================
-if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-    if (ob_get_level()) {
-        ob_end_clean();
-    }
-    ini_set('display_errors', '0');
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=Laporan_' . ucfirst($tab) . '_' . date('Ymd_His') . '.csv');
-    $out = fopen('php://output', 'w');
-    fputs($out, "\xEF\xBB\xBF"); // BOM UTF-8
-
-    fputcsv($out, ['KOPERASI SIMPAN PINJAM GATRA TEKNIKA'], ';', '"', '\\');
-    fputcsv($out, [strtoupper($validTabs[$tab])], ';', '"', '\\');
-    fputcsv($out, ['Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai) . ' (Tahun ' . $tahunBuku . ')'], ';', '"', '\\');
-    fputcsv($out, ['Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)], ';', '"', '\\');
-    fputcsv($out, [], ';', '"', '\\');
+if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) {
+    require_once __DIR__ . '/../config/xlsx_helper.php';
+    $metaLines = [
+        'KOPERASI SIMPAN PINJAM GATRA TEKNIKA — ' . strtoupper($validTabs[$tab]),
+        'Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai) . ' (Tahun ' . $tahunBuku . ')  |  Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)
+    ];
+    $headers = [];
+    $rows = [];
+    $opts = ['sheetName' => $validTabs[$tab], 'orientation' => 'landscape', 'centerCols' => [0]];
 
     if ($tab === 'simpanan_wajib') {
-        $hdr = ['No', 'No. Anggota', 'Nama Anggota', 'Saldo Awal'];
-        for ($m = 1; $m <= 12; $m++) $hdr[] = $monthNames[$m];
-        $hdr[] = 'Setoran Periode';
-        $hdr[] = 'Saldo Akhir';
-        fputcsv($out, $hdr, ';', '"', '\\');
+        $headers = ['No', 'Status', 'Nama Anggota', 'Saldo Awal'];
+        for ($m = 1; $m <= 12; $m++) $headers[] = $monthNames[$m];
+        $headers[] = 'Setoran Periode';
+        $headers[] = 'Saldo Akhir';
+        $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataSimpananWajib as $r) {
-            $rowCsv = [$no++, $r['no_anggota'], $r['nama'], $r['saldo_awal']];
-            for ($m = 1; $m <= 12; $m++) $rowCsv[] = $r['bln'][$m];
-            $rowCsv[] = $r['setor_periode'];
-            $rowCsv[] = $r['saldo_akhir'];
-            fputcsv($out, $rowCsv, ';', '"', '\\');
+            $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
+            $rowX = [$no++, $stSingkat, $r['nama'], (float)$r['saldo_awal']];
+            for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$r['bln'][$m];
+            $rowX[] = (float)$r['setor_periode'];
+            $rowX[] = (float)$r['saldo_akhir'];
+            $rows[] = $rowX;
         }
-        $totCsv = ['TOTAL KESELURUHAN', '', '', $totWajibAwal];
-        for ($m = 1; $m <= 12; $m++) $totCsv[] = $totWajibBln[$m];
-        $totCsv[] = $totWajibSetor;
-        $totCsv[] = $totWajibAkhir;
-        fputcsv($out, $totCsv, ';', '"', '\\');
+        $totX = ['TOTAL KESELURUHAN', '', '', (float)$totWajibAwal];
+        for ($m = 1; $m <= 12; $m++) $totX[] = (float)$totWajibBln[$m];
+        $totX[] = (float)$totWajibSetor;
+        $totX[] = (float)$totWajibAkhir;
+        $rows[] = ['_type' => 'total', 'cells' => $totX];
     } elseif ($tab === 'simpanan_manasuka') {
-        $hdr = ['No', 'No. Anggota', 'Nama Anggota', 'Saldo Awal'];
-        for ($m = 1; $m <= 12; $m++) $hdr[] = $monthNames[$m];
-        $hdr[] = 'Setoran Periode';
-        $hdr[] = 'Saldo Akhir';
-        fputcsv($out, $hdr, ';', '"', '\\');
+        $headers = ['No', 'Status', 'Nama Anggota', 'Saldo Awal'];
+        for ($m = 1; $m <= 12; $m++) $headers[] = $monthNames[$m];
+        $headers[] = 'Setoran Periode';
+        $headers[] = 'Saldo Akhir';
+        $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataSimpananManasuka as $r) {
-            $rowCsv = [$no++, $r['no_anggota'], $r['nama'], $r['saldo_awal']];
-            for ($m = 1; $m <= 12; $m++) $rowCsv[] = $r['bln'][$m];
-            $rowCsv[] = $r['setor_periode'];
-            $rowCsv[] = $r['saldo_akhir'];
-            fputcsv($out, $rowCsv, ';', '"', '\\');
+            $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
+            $rowX = [$no++, $stSingkat, $r['nama'], (float)$r['saldo_awal']];
+            for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$r['bln'][$m];
+            $rowX[] = (float)$r['setor_periode'];
+            $rowX[] = (float)$r['saldo_akhir'];
+            $rows[] = $rowX;
         }
-        $totCsv = ['TOTAL KESELURUHAN', '', '', $totManasukaAwal];
-        for ($m = 1; $m <= 12; $m++) $totCsv[] = $totManasukaBln[$m];
-        $totCsv[] = $totManasukaSetor;
-        $totCsv[] = $totManasukaAkhir;
-        fputcsv($out, $totCsv, ';', '"', '\\');
+        $totX = ['TOTAL KESELURUHAN', '', '', (float)$totManasukaAwal];
+        for ($m = 1; $m <= 12; $m++) $totX[] = (float)$totManasukaBln[$m];
+        $totX[] = (float)$totManasukaSetor;
+        $totX[] = (float)$totManasukaAkhir;
+        $rows[] = ['_type' => 'total', 'cells' => $totX];
     } elseif ($tab === 'laporan_hasil_usaha') {
-        $header = ['Kode Akun', 'Nama Rekening Pendapatan & Beban'];
-        for ($m = 1; $m <= 12; $m++) $header[] = $monthNames[$m];
-        $header[] = 'Total (Rp)';
-        fputcsv($out, $header, ';', '"', '\\');
-
-        fputcsv($out, ['I. PENDAPATAN USAHA', ''], ';', '"', '\\');
+        $headers = ['Kode', 'Nama Rekening Pendapatan & Beban'];
+        for ($m = 1; $m <= 12; $m++) $headers[] = $monthNames[$m];
+        $headers[] = 'Total (Rp)';
+        $rows[] = ['_type' => 'section', 'cells' => ['I.', 'PENDAPATAN USAHA']];
         foreach ($listPendapatanBulanan as $p) {
-            $row = [$p['kode'], $p['nama']];
-            for ($m = 1; $m <= 12; $m++) $row[] = $p['bln'][$m];
-            $row[] = $p['total'];
-            fputcsv($out, $row, ';', '"', '\\');
+            $rowX = [$p['kode'], $p['nama']];
+            for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$p['bln'][$m];
+            $rowX[] = (float)$p['total'];
+            $rows[] = $rowX;
         }
         $rowSubPend = ['', 'TOTAL PENDAPATAN USAHA'];
-        for ($m = 1; $m <= 12; $m++) $rowSubPend[] = $subtotalPendBln[$m];
-        $rowSubPend[] = $totalHasilPendapatan;
-        fputcsv($out, $rowSubPend, ';', '"', '\\');
-        fputcsv($out, [], ';', '"', '\\');
+        for ($m = 1; $m <= 12; $m++) $rowSubPend[] = (float)$subtotalPendBln[$m];
+        $rowSubPend[] = (float)$totalHasilPendapatan;
+        $rows[] = ['_type' => 'subtotal', 'cells' => $rowSubPend];
+        $rows[] = ['_type' => 'blank'];
 
-        fputcsv($out, ['II. BEBAN OPERASIONAL', ''], ';', '"', '\\');
+        $rows[] = ['_type' => 'section', 'cells' => ['II.', 'BEBAN OPERASIONAL']];
         foreach ($listPengeluaranBulanan as $p) {
-            $row = [$p['kode'], $p['nama']];
-            for ($m = 1; $m <= 12; $m++) $row[] = $p['bln'][$m];
-            $row[] = $p['total'];
-            fputcsv($out, $row, ';', '"', '\\');
+            $rowX = [$p['kode'], $p['nama']];
+            for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$p['bln'][$m];
+            $rowX[] = (float)$p['total'];
+            $rows[] = $rowX;
         }
         $rowSubBeban = ['', 'TOTAL BEBAN OPERASIONAL'];
-        for ($m = 1; $m <= 12; $m++) $rowSubBeban[] = $subtotalBebanBln[$m];
-        $rowSubBeban[] = $totalHasilPengeluaran;
-        fputcsv($out, $rowSubBeban, ';', '"', '\\');
-        fputcsv($out, [], ';', '"', '\\');
+        for ($m = 1; $m <= 12; $m++) $rowSubBeban[] = (float)$subtotalBebanBln[$m];
+        $rowSubBeban[] = (float)$totalHasilPengeluaran;
+        $rows[] = ['_type' => 'subtotal', 'cells' => $rowSubBeban];
+        $rows[] = ['_type' => 'blank'];
 
         $rowSHU = ['', 'SISA HASIL USAHA (SHU) BULANAN'];
-        for ($m = 1; $m <= 12; $m++) $rowSHU[] = $shuBulanan[$m];
-        $rowSHU[] = $shuTahunBerjalan;
-        fputcsv($out, $rowSHU, ';', '"', '\\');
+        for ($m = 1; $m <= 12; $m++) $rowSHU[] = (float)$shuBulanan[$m];
+        $rowSHU[] = (float)$shuTahunBerjalan;
+        $rows[] = ['_type' => 'total', 'cells' => $rowSHU];
     } elseif ($tab === 'neraca') {
-        fputcsv($out, ['NERACA KOPERASI SIMPAN PINJAM GATRA TEKNIKA'], ';', '"', '\\');
-        fputcsv($out, ['Kode', 'Akun Neraca', 'Saldo (Rp)'], ';', '"', '\\');
+        $headers = ['Kode', 'Akun Neraca', 'Saldo (Rp)'];
+        $opts['orientation'] = 'portrait';
         foreach ($neracaCalculated as $gk => $g) {
-            fputcsv($out, [$gk, $g['nama_kategori'], $g['subtotal']], ';', '"', '\\');
+            $rows[] = ['_type' => 'subtotal', 'cells' => [$gk, $g['nama_kategori'], (float)$g['subtotal']]];
             foreach ($g['items'] as $it) {
-                fputcsv($out, ['  ' . $it['kode'], '  ' . $it['nama'] . ($it['is_kontra'] ? ' (Kontra)' : ''), $it['saldo']], ';', '"', '\\');
+                $rows[] = [$it['kode'], '  ' . $it['nama'] . ($it['is_kontra'] ? ' (Kontra)' : ''), (float)$it['saldo']];
             }
         }
-        fputcsv($out, [], ';', '"', '\\');
-        fputcsv($out, ['TOTAL AKTIVA', '', $totalAktivaNeraca], ';', '"', '\\');
-        fputcsv($out, ['TOTAL PASIVA', '', $totalPasivaNeraca], ';', '"', '\\');
-        fputcsv($out, ['STATUS NERACA', '', $isNeracaBalance ? 'SEIMBANG (BALANCE)' : 'SELISIH: ' . rupiah($selisihNeraca)], ';', '"', '\\');
+        $rows[] = ['_type' => 'blank'];
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL AKTIVA', (float)$totalAktivaNeraca]];
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL PASIVA', (float)$totalPasivaNeraca]];
+        $rows[] = ['_type' => 'subtotal', 'cells' => ['', 'STATUS NERACA', $isNeracaBalance ? 'SEIMBANG (BALANCE)' : 'SELISIH: ' . rupiah($selisihNeraca)]];
     } elseif ($tab === 'rekap_shu') {
-        fputcsv($out, ['REKAPITULASI HAK SISA HASIL USAHA (SHU) PER ANGGOTA'], ';', '"', '\\');
-        fputcsv($out, ['No', 'Status', 'Nama Anggota', 'Simp. Pokok', 'Simp. Wajib', 'Simp. Manasuka', 'Simp. Pendidikan', 'Total Angsuran Pokok', 'Total Sisa Pinjaman', 'Jasa Pinjaman', 'SHU Pokok', 'SHU Wajib', 'SHU Pinjaman', 'Bunga Manasuka', 'Total Diterima'], ';', '"', '\\');
+        $headers = ['No', 'Status', 'Nama Anggota', 'Simp. Pokok', 'Simp. Wajib', 'Simp. Manasuka', 'Simp. Pendidikan', 'Angsuran Pokok', 'Sisa Pinjaman', 'Jasa Pinjaman', 'SHU Pokok', 'SHU Wajib', 'SHU Pinjaman', 'Bunga Manasuka', 'Total Diterima'];
+        $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataRekapShuAnggota as $r) {
             $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
-            fputcsv($out, [
+            $rows[] = [
                 $no++,
                 $stSingkat,
                 $r['nama'],
-                $r['sp'],
-                $r['sw'],
-                $r['sm'],
-                $r['s_pend'],
-                $r['tot_angsuran_pokok'],
-                $r['sisa_pinjaman'],
-                $r['jp'],
-                round($r['shu_sp']),
-                round($r['shu_sw']),
-                round($r['shu_jp']),
-                round($r['bunga_manasuka']),
-                round($r['total_diterima'])
-            ], ';', '"', '\\');
+                (float)$r['sp'],
+                (float)$r['sw'],
+                (float)$r['sm'],
+                (float)$r['s_pend'],
+                (float)$r['tot_angsuran_pokok'],
+                (float)$r['sisa_pinjaman'],
+                (float)$r['jp'],
+                (float)round($r['shu_sp']),
+                (float)round($r['shu_sw']),
+                (float)round($r['shu_jp']),
+                (float)round($r['bunga_manasuka']),
+                (float)round($r['total_diterima'])
+            ];
         }
-        fputcsv($out, [
-            'TOTAL KESELURUHAN', '', '',
-            $totAllSP,
-            $totAllSW,
-            $totAllSM,
-            $totAllSPend,
-            $totAllAngsuranPokok,
-            $totAllSisaPinjaman,
-            $totAllJP,
-            round($totAllSHUSP),
-            round($totAllSHUSW),
-            round($totAllSHUJP),
-            round($totAllBungaManasuka),
-            round($totAllSHUAnggota)
-        ], ';', '"', '\\');
+        $rows[] = ['_type' => 'total', 'cells' => [
+            'TOTAL', '', '',
+            (float)$totAllSP,
+            (float)$totAllSW,
+            (float)$totAllSM,
+            (float)$totAllSPend,
+            (float)$totAllAngsuranPokok,
+            (float)$totAllSisaPinjaman,
+            (float)$totAllJP,
+            (float)round($totAllSHUSP),
+            (float)round($totAllSHUSW),
+            (float)round($totAllSHUJP),
+            (float)round($totAllBungaManasuka),
+            (float)round($totAllSHUAnggota)
+        ]];
     } elseif ($tab === 'pembagian_shu') {
-        fputcsv($out, ['ALOKASI POS PEMBAGIAN SHU RESMI (AD/ART)'], ';', '"', '\\');
-        fputcsv($out, ['No', 'Pos Alokasi SHU', 'Persentase (%)', 'Alokasi Dana (Rp)'], ';', '"', '\\');
+        $headers = ['No', 'Pos Alokasi SHU', 'Persentase (%)', 'Alokasi Dana (Rp)'];
+        $opts['orientation'] = 'portrait';
+        $opts['centerCols'] = [0, 2];
         $no = 1;
         foreach ($shuPembagianCalculated as $pos) {
-            fputcsv($out, [$no++, $pos['nama'], $pos['persen'] . '%', $pos['nominal']], ';', '"', '\\');
+            $rows[] = [$no++, $pos['nama'], $pos['persen'] . '%', (float)round($pos['nominal'])];
         }
-        fputcsv($out, ['TOTAL PEMBAGIAN SHU', '', '100%', $totalAlokasiShuRp], ';', '"', '\\');
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL PEMBAGIAN SHU', '100%', (float)round($totalAlokasiShuRp)]];
     }
 
-    fclose($out);
-    exit;
+    xlsx_send_download('Laporan_' . ucfirst($tab) . '_' . date('Ymd_His') . '.xlsx', $metaLines, $headers, $rows, $opts);
 }
 
 $pageSelf = 'laporan.php';
-$csvUrl = "laporan.php?tab=" . urlencode($tab) . "&tgl_mulai=" . urlencode($tglMulai) . "&tgl_selesai=" . urlencode($tglSelesai) . "&export=csv";
+$csvUrl = "laporan.php?tab=" . urlencode($tab) . "&tahun=" . (int)$tahunBuku . "&tgl_mulai=" . urlencode($tglMulai) . "&tgl_selesai=" . urlencode($tglSelesai) . "&export=xlsx";
 
 $activePage = 'laporan';
 $activeTab = $tab;
+$autoHideSidebar = in_array($tab, ['simpanan_wajib', 'simpanan_manasuka'], true);
 include __DIR__ . '/header.php';
 ?>
 
-<!-- Header Halaman & Action Buttons -->
-<div class="row" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
-  <div>
-    <h2 style="font-size: 1.45rem; font-weight: 800; color: var(--secondary); margin-bottom: 4px;">
-      <?= htmlspecialchars($pageTitle) ?>
-    </h2>
-    <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0;">
-      <?= htmlspecialchars($pageSubtitle) ?> &bull; Tahun Buku <strong><?= $tahunBuku ?></strong>
-    </p>
-  </div>
-  <div style="display: flex; gap: 10px; flex-wrap: wrap;" class="no-print">
-    <a href="<?= $csvUrl ?>" class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-      Unduh Excel (CSV)
-    </a>
-    <button type="button" class="btn btn-secondary" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-      Cetak / PDF
-    </button>
-  </div>
-</div>
-
 <!-- Print-Only Header Resmi Koperasi (Tanpa Kolom Tanda Tangan) -->
+<?php $isPortraitPrint = in_array($tab, ['neraca', 'pembagian_shu'], true); ?>
+<style>
+@media print {
+  @page { size: A4 <?= $isPortraitPrint ? 'portrait' : 'landscape' ?>; margin: <?= $isPortraitPrint ? '10mm' : '7mm' ?>; }
+  <?php if (in_array($tab, ['simpanan_wajib', 'simpanan_manasuka', 'laporan_hasil_usaha', 'rekap_shu'], true)): ?>
+  .table, .table th, .table td { font-size: 6.5pt !important; padding: 2px 3px !important; }
+  <?php endif; ?>
+}
+</style>
+<?php $kopInfo = get_koperasi_info(); ?>
 <div class="print-header">
-  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;">KOPERASI SIMPAN PINJAM GATRA TEKNIKA</h2>
-  <p style="font-size: 0.88rem; margin-bottom: 4px;">Jl. By Pass Sunyaragi No. 45, Cirebon, Jawa Barat &bull; Telp: (0231) 482910</p>
+  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;"><?= strtoupper(htmlspecialchars($kopInfo['nama'])) ?></h2>
+  <p style="font-size: 0.88rem; margin-bottom: 4px;"><?= htmlspecialchars($kopInfo['alamat']) ?><?= !empty($kopInfo['telp']) ? ' &bull; Telp: ' . htmlspecialchars($kopInfo['telp']) : '' ?></p>
   <div style="border-bottom: 2px solid #0f172a; margin: 12px 0;"></div>
   <p style="font-size: 1.05rem; font-weight: 800; text-transform: uppercase; margin: 4px 0;">
     <?= strtoupper($pageTitle) ?>
@@ -1071,132 +1083,195 @@ include __DIR__ . '/header.php';
 .lr-row-clickable:hover td {
   background-color: #f1f5f9 !important;
 }
-/* Excel-Style Table Header Sort & AutoFilter (Shared for Simpanan & Rekap SHU) */
-.th-excel-filter {
-  cursor: pointer;
-  user-select: none;
-  transition: background-color 0.15s ease;
+/* Compact Header Overrides untuk Tabel Matriks Laporan (menggunakan shared excel-filter.js) */
+.table-compact-grid th.th-excel-filter {
   border-right: 1px solid #cbd5e1;
   padding: 5px 5px !important;
   font-size: 0.72rem;
   line-height: 1.2;
   vertical-align: middle;
 }
-.th-excel-filter:hover {
-  background-color: #eef2f6 !important;
-}
-.th-excel-filter.is-filtered,
-.th-excel-filter.is-sorted {
-  background-color: #ecfdf5 !important;
-  color: #065f46 !important;
-}
-.th-excel-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.table-compact-grid .th-excel-wrap {
   gap: 3px;
-  width: 100%;
 }
-.th-excel-wrap.right {
-  justify-content: flex-end;
-}
-.th-excel-wrap.center {
-  justify-content: center;
-}
-.th-excel-label {
+.table-compact-grid .th-excel-label {
   display: inline-block;
   line-height: 1.2;
 }
-.excel-th-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.table-compact-grid .excel-th-btn {
   width: 16px;
   height: 16px;
-  padding: 0;
-  flex-shrink: 0;
-  border: 1px solid #cbd5e1;
   border-radius: 3px;
-  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
-  color: #475569;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.th-excel-filter:hover .excel-th-btn {
-  border-color: #94a3b8;
-  color: #0f172a;
-}
-.th-excel-filter.is-filtered .excel-th-btn,
-.th-excel-filter.is-sorted .excel-th-btn {
-  border-color: #10b981;
-  background: #d1fae5;
-  color: #047857;
-}
-.excel-filter-popover {
-  position: fixed;
-  z-index: 9999;
-  width: 260px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
-  font-size: 0.8rem;
-  color: #1e293b;
-  display: none;
-  overflow: hidden;
-}
-.excel-filter-popover.open {
-  display: block;
-}
-.excel-pop-section {
-  padding: 6px;
-  border-bottom: 1px solid #e2e8f0;
-}
-.excel-pop-action {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: #1e293b;
-  font-size: 0.8rem;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-.excel-pop-action:hover {
-  background-color: #f1f5f9;
-}
-.excel-pop-action.active {
-  background-color: #ecfdf5;
-  color: #047857;
-  font-weight: 700;
-}
-.excel-pop-list {
-  max-height: 180px;
-  overflow-y: auto;
-  padding: 4px 6px;
-}
-.excel-pop-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 0.78rem;
-}
-.excel-pop-item:hover {
-  background: #f1f5f9;
 }
 .table-compact-grid td {
   padding: 5px 5px !important;
   font-size: 0.74rem;
   white-space: nowrap;
 }
+
+/* Laporan Simpanan Wajib & Manasuka: Full Screen Fit 100% tanpa scroll samping + Split Freeze Nama */
+.simpanan-rekap-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+@media (min-width: 1280px) {
+  .simpanan-rekap-table {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+  .simpanan-rekap-table th.th-excel-filter {
+    padding: 4px 2px !important;
+    font-size: 0.69rem !important;
+    letter-spacing: 0;
+  }
+  .simpanan-rekap-table th.th-excel-filter .th-excel-wrap {
+    gap: 2px;
+  }
+  .simpanan-rekap-table th.th-excel-filter .excel-th-btn {
+    width: 13px !important;
+    height: 13px !important;
+  }
+  .simpanan-rekap-table th.th-excel-filter .excel-th-btn svg {
+    width: 8px !important;
+    height: 8px !important;
+  }
+  .simpanan-rekap-table td {
+    padding: 4px 2px !important;
+    font-size: 0.76rem !important;
+  }
+  .simpanan-rekap-table td.table-amount,
+  .simpanan-rekap-table tfoot td {
+    font-size: 0.75rem !important;
+    padding: 4px 2px !important;
+  }
+  .simpanan-rekap-table td.col-freeze-nama {
+    max-width: 165px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .simpanan-rekap-table .badge {
+    font-size: 0.65rem !important;
+    padding: 1px 4px !important;
+  }
+}
+@media (min-width: 1600px) {
+  .simpanan-rekap-table th.th-excel-filter {
+    padding: 5px 3px !important;
+    font-size: 0.74rem !important;
+  }
+  .simpanan-rekap-table td {
+    padding: 5px 3px !important;
+    font-size: 0.84rem !important;
+  }
+  .simpanan-rekap-table td.table-amount,
+  .simpanan-rekap-table tfoot td {
+    font-size: 0.83rem !important;
+    padding: 5px 3px !important;
+  }
+  .simpanan-rekap-table td.col-freeze-nama {
+    max-width: 210px;
+  }
+  .simpanan-rekap-table .badge {
+    font-size: 0.7rem !important;
+    padding: 2px 5px !important;
+  }
+}
+@media (max-width: 1279px) {
+  .simpanan-rekap-table {
+    min-width: 1080px !important;
+  }
+  .simpanan-rekap-table thead th.col-freeze-nama,
+  #tableRekapShu thead th.col-freeze-nama {
+    position: sticky !important;
+    left: 0 !important;
+    z-index: 40 !important;
+    background-color: #f8fafc !important;
+    box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.14), inset 0 -1px 0 var(--border-color) !important;
+  }
+  .simpanan-rekap-table tbody td.col-freeze-nama,
+  #tableRekapShu tbody td.col-freeze-nama {
+    position: sticky !important;
+    left: 0 !important;
+    z-index: 6 !important;
+    background-color: #ffffff !important;
+    box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.14);
+    max-width: 155px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .simpanan-rekap-table tbody tr:hover td.col-freeze-nama,
+  #tableRekapShu tbody tr:hover td.col-freeze-nama {
+    background-color: #f1f5f9 !important;
+  }
+}
+
+/* Laporan Hasil Usaha: Sticky Kode & Uraian Solid tanpa Tabrakan saat Scroll Samping */
+.lhu-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 1280px;
+  font-size: 0.8rem;
+}
+.lhu-table .lhu-col-kode {
+  position: sticky !important;
+  left: 0 !important;
+  width: 62px;
+  min-width: 62px;
+  max-width: 62px;
+  box-sizing: border-box;
+  background-color: #ffffff;
+  z-index: 6;
+}
+.lhu-table .lhu-col-nama {
+  position: sticky !important;
+  left: 62px !important;
+  width: 225px;
+  min-width: 210px;
+  max-width: 240px;
+  box-sizing: border-box;
+  background-color: #ffffff;
+  z-index: 6;
+  box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.14);
+}
+.lhu-table thead th.lhu-col-kode,
+.lhu-table thead th.lhu-col-nama {
+  z-index: 45 !important;
+  background-color: #f8fafc !important;
+}
+.lhu-table tbody tr.lhu-sec td {
+  background-color: #f1f5f9 !important;
+}
+.lhu-table tbody tr.lhu-sub-in td {
+  background-color: #ecfdf5 !important;
+}
+.lhu-table tbody tr.lhu-sub-out td {
+  background-color: #fef2f2 !important;
+}
+.lhu-table tfoot tr.lhu-total td {
+  position: sticky !important;
+  bottom: 0 !important;
+  z-index: 25 !important;
+  background-color: #eff6ff !important;
+  border-top: 2px solid #93c5fd !important;
+  box-shadow: 0 -2px 6px rgba(15, 23, 42, 0.08) !important;
+}
+.lhu-table tfoot tr.lhu-total td.lhu-col-kode {
+  left: 0 !important;
+  z-index: 38 !important;
+}
+.lhu-table tfoot tr.lhu-total td.lhu-col-nama {
+  left: 62px !important;
+  z-index: 38 !important;
+  box-shadow: 3px 0 6px -2px rgba(15, 23, 42, 0.14), 0 -2px 6px rgba(15, 23, 42, 0.08) !important;
+}
+.lhu-table tfoot tr.lhu-total td.lhu-total-grand {
+  background-color: #dbeafe !important;
+}
+.lhu-table tbody tr.lr-row-clickable:hover td {
+  background-color: #f1f5f9 !important;
+}
+
 @media print {
   .excel-th-btn, .excel-filter-popover {
     display: none !important;
@@ -1204,67 +1279,11 @@ include __DIR__ . '/header.php';
 }
 </style>
 
-<!-- Card Filter Parameter Periode (No-Print) -->
-<div class="card no-print" style="margin-bottom: 24px;">
-  <div class="card-header" style="padding: 12px 20px;">
-    <h3 style="font-size: 0.95rem; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
-      Filter Tahun & Periode Pembukuan
-    </h3>
-    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-      <a href="laporan.php?tab=<?= urlencode($tab) ?>&tgl_mulai=2026-01-01&tgl_selesai=2026-12-31" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Tahun 2026</a>
-      <a href="laporan.php?tab=<?= urlencode($tab) ?>&tgl_mulai=2025-01-01&tgl_selesai=2025-12-31" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Tahun 2025</a>
-      <a href="laporan.php?tab=<?= urlencode($tab) ?>&tgl_mulai=<?= date('Y-01-01') ?>&tgl_selesai=<?= date('Y-12-31') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Tahun <?= date('Y') ?></a>
-      <a href="laporan.php?tab=<?= urlencode($tab) ?>&tgl_mulai=<?= date('Y-m-01') ?>&tgl_selesai=<?= date('Y-m-t') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Bulan Ini</a>
-      <a href="laporan.php?tab=<?= urlencode($tab) ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Reset</a>
-    </div>
-  </div>
-
-  <form method="GET" action="laporan.php" style="padding: 16px 20px;">
-    <input type="hidden" name="tab" value="<?= htmlspecialchars($tab) ?>">
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end;">
-      
-      <!-- Dari Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Dari Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_mulai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglMulai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglMulai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Sampai Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Sampai Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_selesai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglSelesai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglSelesai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Tombol Submit -->
-      <div style="margin: 0;">
-        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 9px 16px; font-size: 0.88rem;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          Tampilkan Laporan
-        </button>
-      </div>
-
-    </div>
-  </form>
-</div>
-
 <!-- ========================================================================= -->
 <!-- TAB 1: LAPORAN SIMPANAN WAJIB                                             -->
 <!-- ========================================================================= -->
 <?php if ($tab === 'simpanan_wajib'): ?>
-  <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 24px;">
+  <div class="stats-row-4">
     <div class="stat-card">
       <div>
         <div class="stat-title">Saldo Awal Simpanan Wajib</div>
@@ -1296,43 +1315,52 @@ include __DIR__ . '/header.php';
   </div>
 
   <div class="card">
-    <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
+    <div class="card-header no-print" style="flex-wrap: wrap; gap: 10px; padding: 12px 16px;">
       <div>
         <h3 style="margin: 0; font-weight: 800;">Daftar Rekap Simpanan Wajib per Anggota</h3>
-        <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
+        <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: var(--text-muted);">
           Total <strong><?= count($dataSimpananWajib) ?></strong> anggota koperasi terdaftar
         </p>
       </div>
-      <div>
-        <input type="text" class="form-control" style="width: 250px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no. anggota..." data-table-search="tableSimpananWajib">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <input type="text" id="swQuickSearch" class="form-control" style="width: 200px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari nama, status...">
+        <?= $tahunSwitcherHtml ?>
+        <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 11px; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 11px; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
       </div>
     </div>
 
     <div class="table-freeze-container" style="overflow-x: auto; max-width: 100%;">
-      <table class="table table-compact-grid" id="tableSimpananWajib" style="min-width: 1320px;">
+      <table class="table table-compact-grid simpanan-rekap-table" id="tableSimpananWajib">
         <thead>
           <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
-            <th class="th-excel-filter" data-excel-col="0" data-excel-type="number" data-excel-label="No" style="width: 44px; text-align: center;">
+            <th class="th-excel-filter" data-excel-col="c0" data-excel-label="No" style="width: 34px; text-align: center;">
               <div class="th-excel-wrap center"><span class="th-excel-label">No</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="1" data-excel-type="text" data-excel-label="No. Anggota" style="white-space: nowrap;">
-              <div class="th-excel-wrap"><span class="th-excel-label">No.<br>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+            <th class="th-excel-filter" data-excel-col="c1" data-excel-label="Status" style="width: 48px; text-align: center;">
+              <div class="th-excel-wrap center"><span class="th-excel-label">Status</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="2" data-excel-type="text" data-excel-label="Nama Anggota" style="min-width: 145px;">
+            <th class="th-excel-filter col-freeze-nama" data-excel-col="c2" data-excel-label="Nama Anggota" style="min-width: 135px;">
               <div class="th-excel-wrap"><span class="th-excel-label">Nama<br>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="3" data-excel-type="amount" data-excel-label="Saldo Awal" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c3" data-excel-label="Saldo Awal" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Saldo<br>Awal</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
             <?php for ($m = 1; $m <= 12; $m++): ?>
-              <th class="th-excel-filter" data-excel-col="<?= 3 + $m ?>" data-excel-type="amount" data-excel-label="<?= $monthNames[$m] ?>" style="text-align: right;">
+              <th class="th-excel-filter" data-excel-col="c<?= 3 + $m ?>" data-excel-label="<?= $monthNames[$m] ?>" style="text-align: right;">
                 <div class="th-excel-wrap right"><span class="th-excel-label"><?= $monthNames[$m] ?></span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
               </th>
             <?php endfor; ?>
-            <th class="th-excel-filter" data-excel-col="16" data-excel-type="amount" data-excel-label="Setoran Periode" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c16" data-excel-label="Setoran Periode" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Setoran<br>Periode</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="17" data-excel-type="amount" data-excel-label="Saldo Akhir" style="text-align: right; background: #eff6ff;">
+            <th class="th-excel-filter" data-excel-col="c17" data-excel-label="Saldo Akhir" style="text-align: right; background: #eff6ff;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Saldo<br>Akhir</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
           </tr>
@@ -1341,23 +1369,40 @@ include __DIR__ . '/header.php';
           <?php if (empty($dataSimpananWajib)): ?>
             <tr><td colspan="18" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data simpanan wajib anggota.</td></tr>
           <?php else: ?>
-            <?php $no = 1; foreach ($dataSimpananWajib as $sw): ?>
-              <tr class="simpanan-row-clickable" onclick="openDetailSimpanan('wajib_<?= $sw['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan wajib <?= htmlspecialchars($sw['nama']) ?> tahun <?= $tahunBuku ?>">
-                <td style="text-align: center;"><?= $no++ ?></td>
-                <td style="white-space: nowrap;"><strong><?= htmlspecialchars($sw['no_anggota']) ?></strong></td>
-                <td style="font-weight: 600; color: var(--text-main);"><?= htmlspecialchars($sw['nama']) ?></td>
+            <?php $no = 1; foreach ($dataSimpananWajib as $sw):
+              $isAsnSw = (strtoupper(trim($sw['pekerjaan'] ?? '')) === 'ASN');
+              $stBadgeSw = $isAsnSw ? 'ASN' : 'NON';
+              $rowNo = $no++;
+            ?>
+              <tr class="simpanan-row-clickable" data-excel-row
+                  data-c0="<?= $rowNo ?>"
+                  data-c1="<?= $stBadgeSw ?>"
+                  data-c2="<?= htmlspecialchars($sw['nama']) ?>"
+                  data-c3="<?= round((float)$sw['saldo_awal']) ?>"
+                  <?php for ($m = 1; $m <= 12; $m++): ?>data-c<?= 3 + $m ?>="<?= round((float)$sw['bln'][$m]) ?>" <?php endfor; ?>
+                  data-c16="<?= round((float)$sw['setor_periode']) ?>"
+                  data-c17="<?= round((float)$sw['saldo_akhir']) ?>"
+                  onclick="openDetailSimpanan('wajib_<?= $sw['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan wajib <?= htmlspecialchars($sw['nama']) ?> tahun <?= $tahunBuku ?>">
+                <td style="text-align: center;"><?= $rowNo ?></td>
+                <td style="text-align: center;">
+                  <span class="badge <?= $isAsnSw ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSw ?></span>
+                </td>
+                <td class="col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($sw['nama']) ?>"><?= htmlspecialchars($sw['nama']) ?></td>
                 <td class="table-amount"><?= nominal($sw['saldo_awal']) ?></td>
                 <?php for ($m = 1; $m <= 12; $m++): $mv = (float)$sw['bln'][$m]; ?>
-                  <td class="table-amount <?= $mv > 0 ? 'text-green' : ($mv < 0 ? 'text-red' : '') ?>"><?= $mv != 0 ? number_format($mv, 0, ',', '.') : '-' ?></td>
+                  <td class="table-amount <?= $mv > 0 ? 'text-green' : ($mv < 0 ? 'text-red' : '') ?>"><?= $mv != 0 ? number_format($mv, 0, ',', '.') : '0' ?></td>
                 <?php endfor; ?>
                 <td class="table-amount <?= $sw['setor_periode'] > 0 ? 'text-green' : '' ?>" style="font-weight: 600;">
-                  <?= $sw['setor_periode'] > 0 ? nominal($sw['setor_periode']) : '-' ?>
+                  <?= $sw['setor_periode'] > 0 ? nominal($sw['setor_periode']) : '0' ?>
                 </td>
                 <td class="table-amount text-blue" style="font-weight: 800; background: #f8fafc;">
                   <?= nominal($sw['saldo_akhir']) ?>
                 </td>
               </tr>
             <?php endforeach; ?>
+            <tr id="swFilterEmptyRow" style="display: none;">
+              <td colspan="18" style="text-align:center; padding: 28px; color: var(--text-subtle);">Tidak ada data yang cocok dengan filter / pencarian.</td>
+            </tr>
           <?php endif; ?>
         </tbody>
         <tfoot>
@@ -1365,7 +1410,7 @@ include __DIR__ . '/header.php';
             <td colspan="3" style="padding: 8px 6px; text-transform: uppercase;">TOTAL SIMPANAN WAJIB</td>
             <td class="table-amount"><?= nominal($totWajibAwal) ?></td>
             <?php for ($m = 1; $m <= 12; $m++): ?>
-              <td class="table-amount"><?= $totWajibBln[$m] != 0 ? number_format($totWajibBln[$m], 0, ',', '.') : '-' ?></td>
+              <td class="table-amount"><?= $totWajibBln[$m] != 0 ? number_format($totWajibBln[$m], 0, ',', '.') : '0' ?></td>
             <?php endfor; ?>
             <td class="table-amount text-green"><?= nominal($totWajibSetor) ?></td>
             <td class="table-amount text-blue" style="background: #dbeafe;"><?= nominal($totWajibAkhir) ?></td>
@@ -1379,7 +1424,7 @@ include __DIR__ . '/header.php';
 <!-- TAB 2: LAPORAN SIMPANAN MANASUKA (SUKARELA)                              -->
 <!-- ========================================================================= -->
 <?php elseif ($tab === 'simpanan_manasuka'): ?>
-  <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 24px;">
+  <div class="stats-row-4">
     <div class="stat-card">
       <div>
         <div class="stat-title">Saldo Awal Manasuka</div>
@@ -1391,14 +1436,14 @@ include __DIR__ . '/header.php';
       <div>
         <div class="stat-title">Setoran Periode Ini</div>
         <div class="stat-value text-green">+ <?= rupiah($totManasukaSetor) ?></div>
-        <div class="stat-hint">Tabungan sukarela masuk</div>
+        <div class="stat-hint">Tabungan manasuka masuk</div>
       </div>
     </div>
     <div class="stat-card">
       <div>
         <div class="stat-title">Penarikan Periode Ini</div>
         <div class="stat-value text-red">- <?= rupiah($totManasukaTarik) ?></div>
-        <div class="stat-hint">Pengambilan sukarela</div>
+        <div class="stat-hint">Pengambilan manasuka</div>
       </div>
     </div>
     <div class="stat-card">
@@ -1411,43 +1456,52 @@ include __DIR__ . '/header.php';
   </div>
 
   <div class="card">
-    <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
+    <div class="card-header no-print" style="flex-wrap: wrap; gap: 10px; padding: 12px 16px;">
       <div>
-        <h3 style="margin: 0; font-weight: 800;">Daftar Rekap Simpanan Manasuka (Sukarela) per Anggota</h3>
-        <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
+        <h3 style="margin: 0; font-weight: 800;">Daftar Rekap Simpanan Manasuka per Anggota</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: var(--text-muted);">
           Total <strong><?= count($dataSimpananManasuka) ?></strong> anggota terdaftar
         </p>
       </div>
-      <div>
-        <input type="text" class="form-control" style="width: 250px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no. anggota..." data-table-search="tableSimpananManasuka">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <input type="text" id="smQuickSearch" class="form-control" style="width: 200px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari nama, status...">
+        <?= $tahunSwitcherHtml ?>
+        <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 11px; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 11px; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
       </div>
     </div>
 
     <div class="table-freeze-container" style="overflow-x: auto; max-width: 100%;">
-      <table class="table table-compact-grid" id="tableSimpananManasuka" style="min-width: 1320px;">
+      <table class="table table-compact-grid simpanan-rekap-table" id="tableSimpananManasuka">
         <thead>
           <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
-            <th class="th-excel-filter" data-excel-col="0" data-excel-type="number" data-excel-label="No" style="width: 44px; text-align: center;">
+            <th class="th-excel-filter" data-excel-col="c0" data-excel-label="No" style="width: 34px; text-align: center;">
               <div class="th-excel-wrap center"><span class="th-excel-label">No</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="1" data-excel-type="text" data-excel-label="No. Anggota" style="white-space: nowrap;">
-              <div class="th-excel-wrap"><span class="th-excel-label">No.<br>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+            <th class="th-excel-filter" data-excel-col="c1" data-excel-label="Status" style="width: 48px; text-align: center;">
+              <div class="th-excel-wrap center"><span class="th-excel-label">Status</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="2" data-excel-type="text" data-excel-label="Nama Anggota" style="min-width: 145px;">
+            <th class="th-excel-filter col-freeze-nama" data-excel-col="c2" data-excel-label="Nama Anggota" style="min-width: 135px;">
               <div class="th-excel-wrap"><span class="th-excel-label">Nama<br>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="3" data-excel-type="amount" data-excel-label="Saldo Awal" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c3" data-excel-label="Saldo Awal" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Saldo<br>Awal</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
             <?php for ($m = 1; $m <= 12; $m++): ?>
-              <th class="th-excel-filter" data-excel-col="<?= 3 + $m ?>" data-excel-type="amount" data-excel-label="<?= $monthNames[$m] ?>" style="text-align: right;">
+              <th class="th-excel-filter" data-excel-col="c<?= 3 + $m ?>" data-excel-label="<?= $monthNames[$m] ?>" style="text-align: right;">
                 <div class="th-excel-wrap right"><span class="th-excel-label"><?= $monthNames[$m] ?></span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
               </th>
             <?php endfor; ?>
-            <th class="th-excel-filter" data-excel-col="16" data-excel-type="amount" data-excel-label="Setoran Periode" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c16" data-excel-label="Setoran Periode" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Setoran<br>Periode</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="17" data-excel-type="amount" data-excel-label="Saldo Akhir" style="text-align: right; background: #eff6ff;">
+            <th class="th-excel-filter" data-excel-col="c17" data-excel-label="Saldo Akhir" style="text-align: right; background: #eff6ff;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Saldo<br>Akhir</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
           </tr>
@@ -1456,23 +1510,40 @@ include __DIR__ . '/header.php';
           <?php if (empty($dataSimpananManasuka)): ?>
             <tr><td colspan="18" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data simpanan manasuka anggota.</td></tr>
           <?php else: ?>
-            <?php $no = 1; foreach ($dataSimpananManasuka as $sm): ?>
-              <tr class="simpanan-row-clickable" onclick="openDetailSimpanan('manasuka_<?= $sm['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan manasuka <?= htmlspecialchars($sm['nama']) ?> tahun <?= $tahunBuku ?>">
-                <td style="text-align: center;"><?= $no++ ?></td>
-                <td style="white-space: nowrap;"><strong><?= htmlspecialchars($sm['no_anggota']) ?></strong></td>
-                <td style="font-weight: 600; color: var(--text-main);"><?= htmlspecialchars($sm['nama']) ?></td>
+            <?php $no = 1; foreach ($dataSimpananManasuka as $sm):
+              $isAsnSm = (strtoupper(trim($sm['pekerjaan'] ?? '')) === 'ASN');
+              $stBadgeSm = $isAsnSm ? 'ASN' : 'NON';
+              $rowNoSm = $no++;
+            ?>
+              <tr class="simpanan-row-clickable" data-excel-row
+                  data-c0="<?= $rowNoSm ?>"
+                  data-c1="<?= $stBadgeSm ?>"
+                  data-c2="<?= htmlspecialchars($sm['nama']) ?>"
+                  data-c3="<?= round((float)$sm['saldo_awal']) ?>"
+                  <?php for ($m = 1; $m <= 12; $m++): ?>data-c<?= 3 + $m ?>="<?= round((float)$sm['bln'][$m]) ?>" <?php endfor; ?>
+                  data-c16="<?= round((float)$sm['setor_periode']) ?>"
+                  data-c17="<?= round((float)$sm['saldo_akhir']) ?>"
+                  onclick="openDetailSimpanan('manasuka_<?= $sm['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan manasuka <?= htmlspecialchars($sm['nama']) ?> tahun <?= $tahunBuku ?>">
+                <td style="text-align: center;"><?= $rowNoSm ?></td>
+                <td style="text-align: center;">
+                  <span class="badge <?= $isAsnSm ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSm ?></span>
+                </td>
+                <td class="col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($sm['nama']) ?>"><?= htmlspecialchars($sm['nama']) ?></td>
                 <td class="table-amount"><?= nominal($sm['saldo_awal']) ?></td>
                 <?php for ($m = 1; $m <= 12; $m++): $mv = (float)$sm['bln'][$m]; ?>
-                  <td class="table-amount <?= $mv > 0 ? 'text-green' : ($mv < 0 ? 'text-red' : '') ?>"><?= $mv != 0 ? number_format($mv, 0, ',', '.') : '-' ?></td>
+                  <td class="table-amount <?= $mv > 0 ? 'text-green' : ($mv < 0 ? 'text-red' : '') ?>"><?= $mv != 0 ? number_format($mv, 0, ',', '.') : '0' ?></td>
                 <?php endfor; ?>
                 <td class="table-amount <?= $sm['setor_periode'] > 0 ? 'text-green' : '' ?>" style="font-weight: 600;">
-                  <?= $sm['setor_periode'] > 0 ? nominal($sm['setor_periode']) : '-' ?>
+                  <?= $sm['setor_periode'] > 0 ? nominal($sm['setor_periode']) : '0' ?>
                 </td>
                 <td class="table-amount text-blue" style="font-weight: 800; background: #f8fafc;">
                   <?= nominal($sm['saldo_akhir']) ?>
                 </td>
               </tr>
             <?php endforeach; ?>
+            <tr id="smFilterEmptyRow" style="display: none;">
+              <td colspan="18" style="text-align:center; padding: 28px; color: var(--text-subtle);">Tidak ada data yang cocok dengan filter / pencarian.</td>
+            </tr>
           <?php endif; ?>
         </tbody>
         <tfoot>
@@ -1480,7 +1551,7 @@ include __DIR__ . '/header.php';
             <td colspan="3" style="padding: 8px 6px; text-transform: uppercase;">TOTAL SIMPANAN MANASUKA</td>
             <td class="table-amount"><?= nominal($totManasukaAwal) ?></td>
             <?php for ($m = 1; $m <= 12; $m++): ?>
-              <td class="table-amount"><?= $totManasukaBln[$m] != 0 ? number_format($totManasukaBln[$m], 0, ',', '.') : '-' ?></td>
+              <td class="table-amount"><?= $totManasukaBln[$m] != 0 ? number_format($totManasukaBln[$m], 0, ',', '.') : '0' ?></td>
             <?php endfor; ?>
             <td class="table-amount text-green"><?= nominal($totManasukaSetor) ?></td>
             <td class="table-amount text-blue" style="background: #dbeafe;"><?= nominal($totManasukaAkhir) ?></td>
@@ -1494,7 +1565,7 @@ include __DIR__ . '/header.php';
 <!-- TAB 3: LAPORAN HASIL USAHA (LABA / RUGI) - PER BULAN JANUARI - DESEMBER  -->
 <!-- ========================================================================= -->
 <?php elseif ($tab === 'laporan_hasil_usaha'): ?>
-  <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-bottom: 24px;">
+  <div class="stats-row-3">
     <div class="stat-card">
       <div>
         <div class="stat-title">Total Pendapatan Usaha (Tahun <?= $tahunBuku ?>)</div>
@@ -1537,63 +1608,71 @@ include __DIR__ . '/header.php';
           Rincian pendapatan dan beban per bulan (Januari s/d Desember) dari input transaksi riil.
         </p>
       </div>
-      <div class="no-print" style="display: flex; align-items: center;">
+      <div class="no-print" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
         <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--secondary); background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 12px; user-select: none;">
           <input type="checkbox" id="chkHideEmptyLhu" onchange="toggleEmptyLhuRows(this.checked)" style="width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer;">
           Sembunyikan Rekening Kosong
         </label>
+        <?= $tahunSwitcherHtml ?>
+        <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
       </div>
     </div>
 
     <div class="table-freeze-container" style="overflow-x: auto; max-width: 100%;">
-      <table class="table" style="min-width: 1300px; font-size: 0.82rem;">
+      <table class="table lhu-table">
         <thead>
           <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
-            <th style="width: 70px; position: sticky; left: 0; background: #f8fafc; z-index: 2;">Kode</th>
-            <th style="min-width: 220px; position: sticky; left: 70px; background: #f8fafc; z-index: 2; box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1);">Uraian Rekening</th>
+            <th class="lhu-col-kode">Kode</th>
+            <th class="lhu-col-nama">Uraian Rekening</th>
             <?php foreach ($monthNames as $mNum => $mLabel): ?>
               <th style="text-align: right; width: 85px; padding: 10px 8px;"><?= $mLabel ?></th>
             <?php endforeach; ?>
-            <th style="text-align: right; width: 130px; background: #f1f5f9; font-weight: 800; padding: 10px 12px;">Total (Rp)</th>
+            <th style="text-align: right; width: 130px; background: #f1f5f9; font-weight: 800; padding: 10px 12px;">Total</th>
           </tr>
         </thead>
         <tbody>
           
           <!-- I. PENDAPATAN USAHA -->
-          <tr style="background: #f1f5f9; font-weight: 800;">
-            <td style="position: sticky; left: 0; background: #f1f5f9; z-index: 2;">I</td>
-            <td colspan="13" style="position: sticky; left: 70px; background: #f1f5f9; z-index: 2; color: var(--secondary);">
-              I. PENDAPATAN USAHA
-            </td>
+          <tr class="lhu-sec" style="background: #f1f5f9; font-weight: 800;">
+            <td class="lhu-col-kode">I</td>
+            <td class="lhu-col-nama" style="color: var(--secondary);">I. PENDAPATAN USAHA</td>
+            <td colspan="13"></td>
           </tr>
           <?php foreach ($listPendapatanBulanan as $p): ?>
             <tr class="lr-row-clickable <?= ((float)$p['total'] == 0) ? 'lr-row-empty' : '' ?>" onclick="openDetailLabaRugi('<?= $p['kode'] ?>')" style="cursor: pointer;" title="Klik untuk melihat rincian transaksi pendapatan <?= htmlspecialchars($p['nama']) ?> tahun <?= $tahunBuku ?>">
-              <td style="position: sticky; left: 0; background: inherit; z-index: 1;">
+              <td class="lhu-col-kode">
                 <span class="badge badge-success" style="font-size: 0.72rem;"><?= htmlspecialchars($p['kode']) ?></span>
               </td>
-              <td style="position: sticky; left: 70px; background: inherit; z-index: 1; font-weight: 600; color: var(--text-main); box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1);">
+              <td class="lhu-col-nama" style="font-weight: 600; color: var(--text-main);">
                 <?= htmlspecialchars($p['nama']) ?>
               </td>
               <?php for ($m = 1; $m <= 12; $m++): 
                 $val = $p['bln'][$m];
               ?>
-                <td class="table-amount <?= $val > 0 ? 'text-green' : '' ?>" style="padding: 8px 6px;">
-                  <?= $val > 0 ? number_format($val, 0, ',', '.') : '-' ?>
+                <td class="table-amount <?= $val > 0 ? 'text-green' : ($val < 0 ? 'text-red' : '') ?>" style="padding: 8px 6px;">
+                  <?= $val != 0 ? number_format($val, 0, ',', '.') : '0' ?>
                 </td>
               <?php endfor; ?>
               <td class="table-amount text-green" style="font-weight: 800; background: #f8fafc; padding: 8px 12px;">
-                <?= $p['total'] > 0 ? nominal($p['total']) : '-' ?>
+                <?= $p['total'] != 0 ? nominal($p['total']) : '0' ?>
               </td>
             </tr>
           <?php endforeach; ?>
-          <tr style="background: #ecfdf5; font-weight: 800; border-top: 1px solid #a7f3d0; border-bottom: 2px solid #a7f3d0;">
-            <td style="position: sticky; left: 0; background: #ecfdf5; z-index: 1;"></td>
-            <td style="position: sticky; left: 70px; background: #ecfdf5; z-index: 1; color: #065f46; box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1);">
+          <tr class="lhu-sub-in" style="background: #ecfdf5; font-weight: 800; border-top: 1px solid #a7f3d0; border-bottom: 2px solid #a7f3d0;">
+            <td class="lhu-col-kode"></td>
+            <td class="lhu-col-nama" style="color: #065f46;">
               SUBTOTAL PENDAPATAN (A)
             </td>
             <?php for ($m = 1; $m <= 12; $m++): ?>
               <td class="table-amount text-green" style="font-weight: 700; padding: 10px 6px;">
-                <?= $subtotalPendBln[$m] > 0 ? number_format($subtotalPendBln[$m], 0, ',', '.') : '-' ?>
+                <?= $subtotalPendBln[$m] != 0 ? number_format($subtotalPendBln[$m], 0, ',', '.') : '0' ?>
               </td>
             <?php endfor; ?>
             <td class="table-amount text-green" style="font-size: 0.95rem; font-weight: 900; background: #d1fae5; padding: 10px 12px;">
@@ -1602,40 +1681,39 @@ include __DIR__ . '/header.php';
           </tr>
 
           <!-- II. BEBAN OPERASIONAL -->
-          <tr style="background: #f1f5f9; font-weight: 800;">
-            <td style="position: sticky; left: 0; background: #f1f5f9; z-index: 2;">II</td>
-            <td colspan="13" style="position: sticky; left: 70px; background: #f1f5f9; z-index: 2; color: var(--secondary); padding-top: 16px;">
-              II. BEBAN OPERASIONAL & USAHA
-            </td>
+          <tr class="lhu-sec" style="background: #f1f5f9; font-weight: 800;">
+            <td class="lhu-col-kode">II</td>
+            <td class="lhu-col-nama" style="color: var(--secondary); padding-top: 14px;">II. BEBAN OPERASIONAL & USAHA</td>
+            <td colspan="13"></td>
           </tr>
           <?php foreach ($listPengeluaranBulanan as $p): ?>
             <tr class="lr-row-clickable <?= ((float)$p['total'] == 0) ? 'lr-row-empty' : '' ?>" onclick="openDetailLabaRugi('<?= $p['kode'] ?>')" style="cursor: pointer;" title="Klik untuk melihat rincian transaksi beban <?= htmlspecialchars($p['nama']) ?> tahun <?= $tahunBuku ?>">
-              <td style="position: sticky; left: 0; background: inherit; z-index: 1;">
+              <td class="lhu-col-kode">
                 <span class="badge badge-danger" style="font-size: 0.72rem;"><?= htmlspecialchars($p['kode']) ?></span>
               </td>
-              <td style="position: sticky; left: 70px; background: inherit; z-index: 1; font-weight: 500; color: var(--text-main); box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1);">
+              <td class="lhu-col-nama" style="font-weight: 500; color: var(--text-main);">
                 <?= htmlspecialchars($p['nama']) ?>
               </td>
               <?php for ($m = 1; $m <= 12; $m++): 
                 $val = $p['bln'][$m];
               ?>
                 <td class="table-amount <?= $val > 0 ? 'text-red' : '' ?>" style="padding: 8px 6px;">
-                  <?= $val > 0 ? number_format($val, 0, ',', '.') : '-' ?>
+                  <?= $val != 0 ? number_format($val, 0, ',', '.') : '0' ?>
                 </td>
               <?php endfor; ?>
               <td class="table-amount text-red" style="font-weight: 700; background: #f8fafc; padding: 8px 12px;">
-                <?= $p['total'] > 0 ? nominal($p['total']) : '-' ?>
+                <?= $p['total'] != 0 ? nominal($p['total']) : '0' ?>
               </td>
             </tr>
           <?php endforeach; ?>
-          <tr style="background: #fef2f2; font-weight: 800; border-top: 1px solid #fecaca; border-bottom: 2px solid #fecaca;">
-            <td style="position: sticky; left: 0; background: #fef2f2; z-index: 1;"></td>
-            <td style="position: sticky; left: 70px; background: #fef2f2; z-index: 1; color: #991b1b; box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1);">
+          <tr class="lhu-sub-out" style="background: #fef2f2; font-weight: 800; border-top: 1px solid #fecaca; border-bottom: 2px solid #fecaca;">
+            <td class="lhu-col-kode"></td>
+            <td class="lhu-col-nama" style="color: #991b1b;">
               SUBTOTAL BEBAN OPERASIONAL (B)
             </td>
             <?php for ($m = 1; $m <= 12; $m++): ?>
               <td class="table-amount text-red" style="font-weight: 700; padding: 10px 6px;">
-                <?= $subtotalBebanBln[$m] > 0 ? number_format($subtotalBebanBln[$m], 0, ',', '.') : '-' ?>
+                <?= $subtotalBebanBln[$m] != 0 ? number_format($subtotalBebanBln[$m], 0, ',', '.') : '0' ?>
               </td>
             <?php endfor; ?>
             <td class="table-amount text-red" style="font-size: 0.95rem; font-weight: 900; background: #fee2e2; padding: 10px 12px;">
@@ -1643,25 +1721,26 @@ include __DIR__ . '/header.php';
             </td>
           </tr>
 
-          <!-- III. SISA HASIL USAHA (SHU) -->
-          <tr style="background: #eff6ff; font-weight: 900; border-top: 3px double #93c5fd; font-size: 0.88rem;">
-            <td style="position: sticky; left: 0; background: #eff6ff; z-index: 2;"></td>
-            <td style="position: sticky; left: 70px; background: #eff6ff; z-index: 2; color: #1e40af; box-shadow: 2px 0 4px -2px rgba(0,0,0,0.1); padding: 14px 10px;">
+          <!-- III. SISA HASIL USAHA (SHU) - Freeze di Bawah Tabel -->
+        </tbody>
+        <tfoot>
+          <tr class="lhu-total" style="background: #eff6ff; font-weight: 900; font-size: 0.88rem;">
+            <td class="lhu-col-kode"></td>
+            <td class="lhu-col-nama" style="color: #1e40af; padding: 12px 10px;">
               SISA HASIL USAHA (SHU) (A - B)
             </td>
             <?php for ($m = 1; $m <= 12; $m++): 
               $s = $shuBulanan[$m];
             ?>
-              <td class="table-amount <?= $s >= 0 ? 'text-green' : 'text-red' ?>" style="font-weight: 800; padding: 14px 6px;">
-                <?= $s != 0 ? number_format($s, 0, ',', '.') : '-' ?>
+              <td class="table-amount <?= $s >= 0 ? 'text-green' : 'text-red' ?>" style="font-weight: 800; padding: 12px 6px;">
+                <?= $s != 0 ? number_format($s, 0, ',', '.') : '0' ?>
               </td>
             <?php endfor; ?>
-            <td class="table-amount <?= $shuTahunBerjalan >= 0 ? 'text-green' : 'text-red' ?>" style="font-size: 1.05rem; font-weight: 900; background: #dbeafe; padding: 14px 12px;">
+            <td class="table-amount lhu-total-grand <?= $shuTahunBerjalan >= 0 ? 'text-green' : 'text-red' ?>" style="font-size: 1.02rem; font-weight: 900; padding: 12px 12px;">
               <?= nominal($shuTahunBerjalan) ?>
             </td>
           </tr>
-
-        </tbody>
+        </tfoot>
       </table>
     </div>
   </div>
@@ -1671,49 +1750,85 @@ include __DIR__ . '/header.php';
 <!-- ========================================================================= -->
 <?php elseif ($tab === 'neraca'): ?>
   <style>
+  .neraca-compact-wrap .table {
+    width: 100%;
+    table-layout: fixed;
+  }
   .neraca-compact-wrap .table th,
   .neraca-compact-wrap .table td {
-    padding: 4px 8px !important;
+    padding: 5px 7px !important;
+    font-size: 0.89rem !important;
+    line-height: 1.28;
+    vertical-align: middle;
+  }
+  .neraca-compact-wrap .table th {
     font-size: 0.78rem !important;
-    line-height: 1.25;
+  }
+  .neraca-compact-wrap .table td.table-amount {
+    font-size: 0.91rem !important;
   }
   .neraca-compact-wrap .card-header {
-    padding: 8px 14px !important;
+    padding: 9px 14px !important;
   }
   .neraca-compact-wrap .card-header h3 {
-    font-size: 0.88rem !important;
+    font-size: 0.96rem !important;
   }
   .neraca-compact-wrap .badge {
-    font-size: 0.68rem !important;
+    font-size: 0.76rem !important;
     padding: 2px 6px !important;
+  }
+  .neraca-compact-wrap tfoot td {
+    padding: 8px 9px !important;
+    font-size: 0.96rem !important;
+  }
+  .neraca-compact-wrap tfoot td.table-amount {
+    font-size: 1.04rem !important;
   }
   </style>
   <!-- Status Keseimbangan Neraca -->
   <div style="margin-bottom: 10px;">
     <?php if ($isNeracaBalance): ?>
       <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-        <div style="display: flex; align-items: center; gap: 8px; color: #065f46;">
+        <div style="display: flex; align-items: center; gap: 10px; color: #065f46; flex-wrap: wrap;">
           <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           <strong style="font-size: 0.86rem;">Status Neraca: SEIMBANG (BALANCE)</strong>
+          <span style="font-size: 0.82rem; color: #047857;">Total Aktiva = Total Pasiva (<strong><?= rupiah($totalAktivaNeraca) ?></strong>)</span>
         </div>
-        <div style="font-size: 0.82rem; color: #047857;">
-          Total Aktiva = Total Pasiva (<strong><?= rupiah($totalAktivaNeraca) ?></strong>)
+        <div class="no-print" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <?= $tahunSwitcherHtml ?>
+          <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 5px 10px; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+            <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            Excel
+          </a>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 5px 10px; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+            <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+            Cetak
+          </button>
         </div>
       </div>
     <?php else: ?>
       <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-        <div style="display: flex; align-items: center; gap: 8px; color: #92400e;">
+        <div style="display: flex; align-items: center; gap: 10px; color: #92400e; flex-wrap: wrap;">
           <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
           <strong style="font-size: 0.86rem;">Perhatian: Terdapat Selisih Neraca</strong>
+          <span style="font-size: 0.82rem; color: #b45309; font-weight: 700;">Selisih: <?= rupiah($selisihNeraca) ?></span>
         </div>
-        <div style="font-size: 0.82rem; color: #b45309; font-weight: 700;">
-          Selisih: <?= rupiah($selisihNeraca) ?>
+        <div class="no-print" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <?= $tahunSwitcherHtml ?>
+          <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 5px 10px; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+            <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            Excel
+          </a>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 5px 10px; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+            <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+            Cetak
+          </button>
         </div>
       </div>
     <?php endif; ?>
   </div>
 
-  <div class="row neraca-compact-wrap" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start;">
+  <div class="row neraca-compact-wrap neraca-grid-2">
     
     <!-- SISI KIRI: AKTIVA / ASET -->
     <div class="card">
@@ -1726,9 +1841,9 @@ include __DIR__ . '/header.php';
         <table class="table">
           <thead>
             <tr>
-              <th style="width: 100px;">Kode</th>
+              <th style="width: 58px;">Kode</th>
               <th>Nama Rekening</th>
-              <th style="text-align: right; width: 170px;">Saldo (Rp)</th>
+              <th style="text-align: right; width: 128px;">Saldo</th>
             </tr>
           </thead>
           <tbody>
@@ -1777,9 +1892,9 @@ include __DIR__ . '/header.php';
         <table class="table">
           <thead>
             <tr>
-              <th style="width: 100px;">Kode</th>
+              <th style="width: 58px;">Kode</th>
               <th>Nama Rekening</th>
-              <th style="text-align: right; width: 170px;">Saldo (Rp)</th>
+              <th style="text-align: right; width: 128px;">Saldo</th>
             </tr>
           </thead>
           <tbody>
@@ -1824,12 +1939,12 @@ include __DIR__ . '/header.php';
 <!-- ========================================================================= -->
 <?php elseif ($tab === 'rekap_shu'): ?>
   
-  <!-- Stat Cards: Dasar Pembagian SHU & Bunga Manasuka -->
-  <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 24px;">
+  <!-- Stat Cards: Dasar Pembagian SHU & Bunga Manasuka (1 Baris Full & Split) -->
+  <div class="stats-row-5">
     <div class="stat-card">
       <div>
         <div class="stat-title">SHU Bersih Tahun <?= $tahunBuku ?></div>
-        <div class="stat-value text-green" style="font-size: 1.45rem;"><?= rupiah($dasarShuBagi) ?></div>
+        <div class="stat-value text-green"><?= rupiah($dasarShuBagi) ?></div>
         <div class="stat-hint">Surplus Laporan Hasil Usaha</div>
       </div>
     </div>
@@ -1844,7 +1959,7 @@ include __DIR__ . '/header.php';
       <div>
         <div class="stat-title">Jasa Usaha Anggota (25%)</div>
         <div class="stat-value text-blue"><?= rupiah($alokasiJasaUsahaRp) ?></div>
-        <div class="stat-hint">Alokasi SHU Jasa Pinjaman SP</div>
+        <div class="stat-hint">Alokasi SHU Bunga Pinjaman SP</div>
       </div>
     </div>
     <div class="stat-card">
@@ -1857,7 +1972,7 @@ include __DIR__ . '/header.php';
     <div class="stat-card">
       <div>
         <div class="stat-title">Total Hak Seluruh Anggota</div>
-        <div class="stat-value text-green" style="font-weight: 800; font-size: 1.45rem;"><?= rupiah($totAllSHUAnggota) ?></div>
+        <div class="stat-value text-green" style="font-weight: 800;"><?= rupiah($totAllSHUAnggota) ?></div>
         <div class="stat-hint">SHU Jasa + Bunga Manasuka</div>
       </div>
     </div>
@@ -1870,7 +1985,7 @@ include __DIR__ . '/header.php';
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px;">
         <div>&bull; <strong>SHU Simpanan Pokok:</strong> (Simp. Pokok Anggota / Total Pokok+Wajib Seluruh) &times; Jasa Modal Simpanan</div>
         <div>&bull; <strong>SHU Simpanan Wajib:</strong> (Simp. Wajib Anggota / Total Pokok+Wajib Seluruh) &times; Jasa Modal Simpanan</div>
-        <div>&bull; <strong>SHU Jasa Pinjaman:</strong> (Jasa Pinjaman Anggota / Total Jasa Pinjaman Seluruh) &times; Jasa Usaha Simpan Pinjam</div>
+        <div>&bull; <strong>SHU Bunga Pinjaman:</strong> (Bunga Pinjaman Anggota / Total Bunga Pinjaman Seluruh) &times; Jasa Usaha Simpan Pinjam</div>
         <div>&bull; <strong>Bunga Manasuka:</strong> 3% per tahun dihitung berdasarkan lama saldo mengendap secara harian</div>
       </div>
     </div>
@@ -1882,14 +1997,23 @@ include __DIR__ . '/header.php';
       <div>
         <h3 style="margin: 0; font-weight: 800;">Rekapitulasi Hak Sisa Hasil Usaha (SHU) per Anggota</h3>
         <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-          Daftar alokasi SHU Simpanan Pokok, SHU Simpanan Wajib, SHU Jasa Pinjaman, dan Bunga Simpanan Manasuka.
+          Daftar alokasi SHU Simpanan Pokok, SHU Simpanan Wajib, SHU Bunga Pinjaman, dan Bunga Simpanan Manasuka.
         </p>
       </div>
-      <div style="display: flex; align-items: center; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
         <span class="badge badge-info" style="font-size: 0.76rem; padding: 6px 10px; font-weight: 600;">
           💡 Klik judul kolom untuk mengurutkan (A-Z / 1-9)
         </span>
-        <input type="text" class="form-control" style="width: 240px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no. anggota..." data-table-search="tableRekapShu">
+        <input type="text" id="rekapShuQuickSearch" class="form-control" style="width: 200px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, status...">
+        <?= $tahunSwitcherHtml ?>
+        <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 7px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 7px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
       </div>
     </div>
 
@@ -1992,49 +2116,49 @@ include __DIR__ . '/header.php';
       <table class="table table-compact-grid" id="tableRekapShu" style="min-width: 1120px; font-size: 0.76rem;">
         <thead>
           <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
-            <th class="th-excel-filter" data-excel-col="0" data-excel-type="number" data-excel-label="No" style="width: 42px; text-align: center;">
+            <th class="th-excel-filter" data-excel-col="c0" data-excel-label="No" style="width: 42px; text-align: center;">
               <div class="th-excel-wrap center"><span class="th-excel-label">No</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="1" data-excel-type="text" data-excel-label="Status" style="width: 68px; text-align: center;">
+            <th class="th-excel-filter" data-excel-col="c1" data-excel-label="Status" style="width: 68px; text-align: center;">
               <div class="th-excel-wrap center"><span class="th-excel-label">Status</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="2" data-excel-type="text" data-excel-label="Nama Anggota" style="min-width: 140px;">
+            <th class="th-excel-filter col-freeze-nama" data-excel-col="c2" data-excel-label="Nama Anggota" style="min-width: 140px;">
               <div class="th-excel-wrap"><span class="th-excel-label">Nama<br>Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="3" data-excel-type="amount" data-excel-label="Simp. Pokok" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c3" data-excel-label="Simp. Pokok" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Simp.<br>Pokok</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="4" data-excel-type="amount" data-excel-label="Simp. Wajib" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c4" data-excel-label="Simp. Wajib" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Simp.<br>Wajib</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="5" data-excel-type="amount" data-excel-label="Simp. Manasuka" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c5" data-excel-label="Simp. Manasuka" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Simp.<br>Manasuka</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="6" data-excel-type="amount" data-excel-label="Simp. Pendidikan" style="text-align: right;">
+            <th class="th-excel-filter" data-excel-col="c6" data-excel-label="Simp. Pendidikan" style="text-align: right;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Simp.<br>Pendidikan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="7" data-excel-type="amount" data-excel-label="Total Angsuran Pokok" style="text-align: right;">
-              <div class="th-excel-wrap right"><span class="th-excel-label">Total Angsuran<br>Pokok</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+            <th class="th-excel-filter" data-excel-col="c7" data-excel-label="Angsuran Pokok" style="text-align: right;">
+              <div class="th-excel-wrap right"><span class="th-excel-label">Angsuran<br>Pokok</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="8" data-excel-type="amount" data-excel-label="Total Sisa Pinjaman" style="text-align: right;">
-              <div class="th-excel-wrap right"><span class="th-excel-label">Total Sisa<br>Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+            <th class="th-excel-filter" data-excel-col="c8" data-excel-label="Sisa Pinjaman" style="text-align: right;">
+              <div class="th-excel-wrap right"><span class="th-excel-label">Sisa<br>Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="9" data-excel-type="amount" data-excel-label="Jasa Pinjaman" style="text-align: right;">
-              <div class="th-excel-wrap right"><span class="th-excel-label">Jasa<br>Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+            <th class="th-excel-filter" data-excel-col="c9" data-excel-label="Bunga Pinjaman" style="text-align: right;">
+              <div class="th-excel-wrap right"><span class="th-excel-label">Bunga<br>Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="10" data-excel-type="amount" data-excel-label="SHU Pokok" style="text-align: right; color: #1e40af; background: #eff6ff;">
+            <th class="th-excel-filter" data-excel-col="c10" data-excel-label="SHU Pokok" style="text-align: right; color: #1e40af; background: #eff6ff;">
               <div class="th-excel-wrap right"><span class="th-excel-label">SHU<br>Pokok</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="11" data-excel-type="amount" data-excel-label="SHU Wajib" style="text-align: right; color: #1e40af; background: #eff6ff;">
+            <th class="th-excel-filter" data-excel-col="c11" data-excel-label="SHU Wajib" style="text-align: right; color: #1e40af; background: #eff6ff;">
               <div class="th-excel-wrap right"><span class="th-excel-label">SHU<br>Wajib</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="12" data-excel-type="amount" data-excel-label="SHU Pinjaman" style="text-align: right; color: #1e40af; background: #eff6ff;">
+            <th class="th-excel-filter" data-excel-col="c12" data-excel-label="SHU Pinjaman" style="text-align: right; color: #1e40af; background: #eff6ff;">
               <div class="th-excel-wrap right"><span class="th-excel-label">SHU<br>Pinjaman</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="13" data-excel-type="amount" data-excel-label="Bunga Manasuka" style="text-align: right; color: #047857; background: #ecfdf5;">
+            <th class="th-excel-filter" data-excel-col="c13" data-excel-label="Bunga Manasuka" style="text-align: right; color: #047857; background: #ecfdf5;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Bunga<br>Manasuka</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
-            <th class="th-excel-filter" data-excel-col="14" data-excel-type="amount" data-excel-label="Total Diterima" style="text-align: right; color: #15803d; font-weight: 800; background: #dcfce7;">
+            <th class="th-excel-filter" data-excel-col="c14" data-excel-label="Total Diterima" style="text-align: right; color: #15803d; font-weight: 800; background: #dcfce7;">
               <div class="th-excel-wrap right"><span class="th-excel-label">Total<br>Diterima</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
             </th>
           </tr>
@@ -2046,19 +2170,35 @@ include __DIR__ . '/header.php';
             <?php $no = 1; foreach ($dataRekapShuAnggota as $r):
               $isAsn = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN');
               $stBadge = $isAsn ? 'ASN' : 'NON';
+              $rowNoShu = $no++;
             ?>
-              <tr>
-                <td style="text-align: center;"><?= $no++ ?></td>
+              <tr data-excel-row
+                  data-c0="<?= $rowNoShu ?>"
+                  data-c1="<?= $stBadge ?>"
+                  data-c2="<?= htmlspecialchars($r['nama']) ?>"
+                  data-c3="<?= round((float)$r['sp']) ?>"
+                  data-c4="<?= round((float)$r['sw']) ?>"
+                  data-c5="<?= round((float)$r['sm']) ?>"
+                  data-c6="<?= round((float)$r['s_pend']) ?>"
+                  data-c7="<?= round((float)$r['tot_angsuran_pokok']) ?>"
+                  data-c8="<?= round((float)$r['sisa_pinjaman']) ?>"
+                  data-c9="<?= round((float)$r['jp']) ?>"
+                  data-c10="<?= round((float)$r['shu_sp']) ?>"
+                  data-c11="<?= round((float)$r['shu_sw']) ?>"
+                  data-c12="<?= round((float)$r['shu_jp']) ?>"
+                  data-c13="<?= round((float)$r['bunga_manasuka']) ?>"
+                  data-c14="<?= round((float)$r['total_diterima']) ?>">
+                <td style="text-align: center;"><?= $rowNoShu ?></td>
                 <td style="text-align: center;">
                   <span class="badge <?= $isAsn ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.7rem; padding: 2px 6px; font-weight: 700;"><?= $stBadge ?></span>
                 </td>
-                <td class="col-nama-rekap" style="font-weight: 600; color: var(--text-main);"><?= htmlspecialchars($r['nama']) ?></td>
+                <td class="col-nama-rekap col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($r['nama']) ?>"><?= htmlspecialchars($r['nama']) ?></td>
                 <td class="table-amount"><?= nominal($r['sp']) ?></td>
                 <td class="table-amount"><?= nominal($r['sw']) ?></td>
                 <td class="table-amount"><?= nominal($r['sm']) ?></td>
                 <td class="table-amount"><?= nominal($r['s_pend']) ?></td>
                 <td class="table-amount"><?= nominal($r['tot_angsuran_pokok']) ?></td>
-                <td class="table-amount"><?= nominal($r['sisa_pinjaman']) ?></td>
+                <td class="table-amount"<?= $r['sisa_pinjaman'] < 0 ? ' style="color: #dc2626; font-weight: 700;"' : '' ?>><?= nominal($r['sisa_pinjaman']) ?></td>
                 <td class="table-amount"><?= nominal($r['jp']) ?></td>
                 <td class="table-amount text-blue" style="font-weight: 700; background: #f8fafc;"><?= nominal($r['shu_sp']) ?></td>
                 <td class="table-amount text-blue" style="font-weight: 700; background: #f8fafc;"><?= nominal($r['shu_sw']) ?></td>
@@ -2069,6 +2209,9 @@ include __DIR__ . '/header.php';
                 </td>
               </tr>
             <?php endforeach; ?>
+            <tr id="rekapShuFilterEmptyRow" style="display: none;">
+              <td colspan="15" style="text-align:center; padding: 28px; color: var(--text-subtle);">Tidak ada data yang cocok dengan filter / pencarian.</td>
+            </tr>
           <?php endif; ?>
         </tbody>
         <tfoot>
@@ -2104,7 +2247,7 @@ include __DIR__ . '/header.php';
   .pembagian-shu-compact .card-header { padding: 10px 16px !important; }
   </style>
   <div class="pembagian-shu-compact">
-  <div class="stats-grid" style="grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px;">
+  <div class="stats-row-3">
     <div class="stat-card">
       <div>
         <div class="stat-title">SHU Bersih yang Dibagikan</div>
@@ -2141,12 +2284,23 @@ include __DIR__ . '/header.php';
 
   <!-- Tabel Alokasi Pos Pembagian SHU Resmi (AD/ART) -->
   <div class="card" style="margin-bottom: 0;">
-    <div class="card-header">
+    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
       <div>
         <h3 style="margin: 0; font-weight: 800;">Alokasi Pos Pembagian SHU Resmi (Sesuai AD/ART)</h3>
         <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
           Persentase disinkronkan langsung dari <a href="pengaturan.php?tab=shu" target="_blank" style="color:var(--primary); text-decoration:underline;">Pengaturan Pembagian SHU</a>.
         </p>
+      </div>
+      <div class="no-print" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <?= $tahunSwitcherHtml ?>
+        <a href="<?= $csvUrl ?>" class="btn btn-secondary btn-sm" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff; padding: 6px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
       </div>
     </div>
 
@@ -2157,7 +2311,7 @@ include __DIR__ . '/header.php';
             <th style="width: 50px;">No</th>
             <th>Pos Pembagian SHU</th>
             <th style="text-align: right; width: 150px;">Persentase (%)</th>
-            <th style="text-align: right; width: 220px;">Jumlah Alokasi (Rp)</th>
+            <th style="text-align: right; width: 220px;">Jumlah Alokasi</th>
           </tr>
         </thead>
         <tbody>
@@ -2179,7 +2333,7 @@ include __DIR__ . '/header.php';
         <tfoot>
           <tr style="background: #eff6ff; font-weight: 900; border-top: 2px solid #93c5fd; font-size: 0.9rem;">
             <td colspan="2" style="padding: 8px 12px; color: #1e40af;">TOTAL PEMBAGIAN SHU (100%)</td>
-            <td style="text-align: right; color: #1e40af; font-size: 0.95rem;"><?= number_format($totalPersenShu, 1, ',', '.') ?>%</td>
+            <td style="text-align: right; color: #1e40af; font-size: 0.95rem;"><?= number_format($totalPersenShu, 2, ',', '.') ?>%</td>
             <td class="table-amount text-green" style="font-size: 1rem;"><?= nominal($totalAlokasiShuRp) ?></td>
           </tr>
         </tfoot>
@@ -2213,7 +2367,7 @@ include __DIR__ . '/header.php';
 
     <div class="modal-body" style="padding: 20px 24px; max-height: calc(85vh - 130px); overflow-y: auto;">
       <!-- 4 Kartu Metrik Ringkasan Saldo -->
-      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px;">
+      <div class="modal-metrics-grid-4">
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: var(--radius-sm); padding: 12px 14px;">
           <div style="font-size: 0.72rem; text-transform: uppercase; font-weight: 600; color: var(--text-muted);">Saldo Awal</div>
           <div id="det_simp_saldo_awal" style="font-size: 1.15rem; font-weight: 800; color: var(--secondary); margin-top: 4px; white-space: nowrap;">Rp 0</div>
@@ -2253,7 +2407,7 @@ include __DIR__ . '/header.php';
                 <th style="width: 50px; text-align: center;">No</th>
                 <th style="width: 120px;">Tanggal</th>
                 <th style="width: 110px; text-align: center;">Tipe</th>
-                <th style="text-align: right; width: 150px;">Nominal (Rp)</th>
+                <th style="text-align: right; width: 150px;">Nominal</th>
                 <th>Keterangan</th>
                 <th style="width: 130px;">Petugas</th>
               </tr>
@@ -2326,7 +2480,7 @@ include __DIR__ . '/header.php';
                 <th style="width: 140px;">Sumber / Kas</th>
                 <th style="width: 150px;">No. Bukti / Ref</th>
                 <th>Keterangan Transaksi</th>
-                <th style="text-align: right; width: 150px;">Nominal (Rp)</th>
+                <th style="text-align: right; width: 150px;">Nominal</th>
               </tr>
             </thead>
             <tbody id="det_lr_tx_tbody">
@@ -2344,27 +2498,72 @@ include __DIR__ . '/header.php';
 </div>
 
 <script>
-// Filter tabel pencarian cepat
+// Aktifkan Shared Excel AutoFilter + Sort untuk Simpanan Wajib, Manasuka & Rekap SHU
 document.addEventListener('DOMContentLoaded', function() {
-  document.querySelectorAll('[data-table-search]').forEach(input => {
-    input.addEventListener('input', function() {
-      const tableId = this.getAttribute('data-table-search');
-      const table = document.getElementById(tableId);
-      if (!table) return;
+  if (typeof window.initExcelTableFilter !== 'function') return;
 
-      const q = this.value.trim().toLowerCase();
-      const rows = table.querySelectorAll('tbody tr');
-      rows.forEach(r => {
-        const text = r.textContent.toLowerCase();
-        r.style.display = (q === '' || text.includes(q)) ? '' : 'none';
-      });
+  const blnNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
+  function buildSimpananCols() {
+    const cols = {
+      c0: { label: 'No', type: 'number' },
+      c1: { label: 'Status', type: 'text' },
+      c2: { label: 'Nama Anggota', type: 'text' },
+      c3: { label: 'Saldo Awal', type: 'number' }
+    };
+    blnNames.forEach((b, i) => { cols['c' + (4 + i)] = { label: b, type: 'number' }; });
+    cols.c16 = { label: 'Setoran Periode', type: 'number' };
+    cols.c17 = { label: 'Saldo Akhir', type: 'number' };
+    return cols;
+  }
+
+  if (document.getElementById('tableSimpananWajib')) {
+    window.initExcelTableFilter({
+      tableId: 'tableSimpananWajib',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'swFilterEmptyRow',
+      quickSearchId: 'swQuickSearch',
+      autoNumberCol: 0,
+      columns: buildSimpananCols()
     });
-  });
+  }
 
-  // Aktifkan Fitur Spreadsheet Sort & Filter untuk Simpanan Wajib, Manasuka & Rekap SHU
-  initExcelTableFilterSort('tableSimpananWajib');
-  initExcelTableFilterSort('tableSimpananManasuka');
-  initExcelTableFilterSort('tableRekapShu');
+  if (document.getElementById('tableSimpananManasuka')) {
+    window.initExcelTableFilter({
+      tableId: 'tableSimpananManasuka',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'smFilterEmptyRow',
+      quickSearchId: 'smQuickSearch',
+      autoNumberCol: 0,
+      columns: buildSimpananCols()
+    });
+  }
+
+  if (document.getElementById('tableRekapShu')) {
+    window.initExcelTableFilter({
+      tableId: 'tableRekapShu',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'rekapShuFilterEmptyRow',
+      quickSearchId: 'rekapShuQuickSearch',
+      autoNumberCol: 0,
+      columns: {
+        c0:  { label: 'No', type: 'number' },
+        c1:  { label: 'Status', type: 'text' },
+        c2:  { label: 'Nama Anggota', type: 'text' },
+        c3:  { label: 'Simp. Pokok', type: 'number' },
+        c4:  { label: 'Simp. Wajib', type: 'number' },
+        c5:  { label: 'Simp. Manasuka', type: 'number' },
+        c6:  { label: 'Simp. Pendidikan', type: 'number' },
+        c7:  { label: 'Angsuran Pokok', type: 'number' },
+        c8:  { label: 'Sisa Pinjaman', type: 'number' },
+        c9:  { label: 'Bunga Pinjaman', type: 'number' },
+        c10: { label: 'SHU Pokok', type: 'number' },
+        c11: { label: 'SHU Wajib', type: 'number' },
+        c12: { label: 'SHU Pinjaman', type: 'number' },
+        c13: { label: 'Bunga Manasuka', type: 'number' },
+        c14: { label: 'Total Diterima', type: 'number' }
+      }
+    });
+  }
 });
 
 function toggleEmptyLhuRows(hide) {
@@ -2373,157 +2572,20 @@ function toggleEmptyLhuRows(hide) {
   });
 }
 
-// Reusable Excel-Style AutoFilter + Sort Popover
-function initExcelTableFilterSort(tableId) {
-  const table = document.getElementById(tableId);
-  if (!table) return;
-  const tbody = table.querySelector('tbody');
-  const headers = table.querySelectorAll('thead th.th-excel-filter');
-  if (!tbody || !headers.length) return;
+// Cache on-demand untuk Modal Detail Simpanan & Laba Rugi (dimuat via AJAX saat diklik)
+const LAPORAN_PERIODE = {
+  tglMulai: <?= json_encode($tglMulai) ?>,
+  tglSelesai: <?= json_encode($tglSelesai) ?>,
+  tahun: <?= (int)$tahunBuku ?>
+};
+const simpananAnggotaCache = {};
+const lrDetailCache = {};
 
-  let popover = document.getElementById('globalExcelFilterPopover');
-  if (!popover) {
-    popover = document.createElement('div');
-    popover.id = 'globalExcelFilterPopover';
-    popover.className = 'excel-filter-popover';
-    document.body.appendChild(popover);
-  }
-
-  const state = { filters: {}, sortCol: null, sortDir: null };
-
-  function getCellValue(tr, colIdx) {
-    const td = tr.children[colIdx];
-    return td ? td.textContent.trim() : '';
-  }
-
-  function applyState() {
-    const rows = Array.from(tbody.querySelectorAll('tr'));
-    if (rows.length === 1 && rows[0].querySelector('td[colspan]')) return;
-
-    if (state.sortCol !== null && state.sortDir) {
-      const th = table.querySelector('thead th.th-excel-filter[data-excel-col="' + state.sortCol + '"]');
-      const colType = th ? (th.getAttribute('data-excel-type') || 'text') : 'text';
-      rows.sort((a, b) => {
-        const va = getCellValue(a, state.sortCol);
-        const vb = getCellValue(b, state.sortCol);
-        if (colType === 'amount' || colType === 'number') {
-          const na = parseFloat(va.replace(/[^0-9,-]/g, '').replace(',', '.')) || 0;
-          const nb = parseFloat(vb.replace(/[^0-9,-]/g, '').replace(',', '.')) || 0;
-          return state.sortDir === 'asc' ? (na - nb) : (nb - na);
-        }
-        const la = va.toLowerCase();
-        const lb = vb.toLowerCase();
-        if (la < lb) return state.sortDir === 'asc' ? -1 : 1;
-        if (la > lb) return state.sortDir === 'asc' ? 1 : -1;
-        return 0;
-      });
-      rows.forEach(r => tbody.appendChild(r));
-    }
-
-    let visIdx = 1;
-    rows.forEach(r => {
-      let visible = true;
-      for (const [colIdx, allowedSet] of Object.entries(state.filters)) {
-        if (!allowedSet.has(getCellValue(r, parseInt(colIdx, 10)))) {
-          visible = false;
-          break;
-        }
-      }
-      r.style.display = visible ? '' : 'none';
-      if (visible && r.children[0]) {
-        r.children[0].textContent = visIdx++;
-      }
-    });
-
-    headers.forEach(h => {
-      const c = parseInt(h.getAttribute('data-excel-col'), 10);
-      h.classList.toggle('is-filtered', Boolean(state.filters[c]));
-      h.classList.toggle('is-sorted', state.sortCol === c && Boolean(state.sortDir));
-    });
-  }
-
-  headers.forEach(th => {
-    th.addEventListener('click', function(e) {
-      e.stopPropagation();
-      const colIdx = parseInt(this.getAttribute('data-excel-col'), 10);
-      const colLabel = this.getAttribute('data-excel-label') || 'Kolom';
-      const rows = Array.from(tbody.querySelectorAll('tr')).filter(r => !r.querySelector('td[colspan]'));
-      const uniqueVals = Array.from(new Set(rows.map(r => getCellValue(r, colIdx)))).sort((a, b) => a.localeCompare(b, 'id'));
-      const activeSet = state.filters[colIdx] || null;
-
-      popover.innerHTML = `
-        <div class="excel-pop-section">
-          <div style="font-size:0.74rem; font-weight:700; color:#64748b; padding:2px 8px 4px;">${colLabel}</div>
-          <button type="button" class="excel-pop-action ${state.sortCol === colIdx && state.sortDir === 'asc' ? 'active' : ''}" data-act="asc">▲ Urutkan A→Z / Terkecil</button>
-          <button type="button" class="excel-pop-action ${state.sortCol === colIdx && state.sortDir === 'desc' ? 'active' : ''}" data-act="desc">▼ Urutkan Z→A / Terbesar</button>
-          <button type="button" class="excel-pop-action" data-act="clear-col">↺ Hapus Filter Kolom Ini</button>
-        </div>
-        <div class="excel-pop-section" style="padding:6px 8px;">
-          <input type="text" class="form-control form-control-sm" id="excelPopSearchInput" placeholder="Cari nilai..." style="font-size:0.78rem; padding:4px 8px;">
-        </div>
-        <div class="excel-pop-list" id="excelPopValList">
-          ${uniqueVals.map(v => {
-            const checked = !activeSet || activeSet.has(v) ? 'checked' : '';
-            const safeV = v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-            return `<label class="excel-pop-item"><input type="checkbox" value="${safeV}" ${checked}><span>${safeV || '(Kosong)'}</span></label>`;
-          }).join('')}
-        </div>
-        <div style="padding:6px 8px; border-top:1px solid #e2e8f0; display:flex; gap:6px; justify-content:flex-end;">
-          <button type="button" class="btn btn-secondary btn-sm" id="excelPopCancelBtn" style="padding:3px 10px; font-size:0.76rem;">Tutup</button>
-          <button type="button" class="btn btn-primary btn-sm" id="excelPopApplyBtn" style="padding:3px 10px; font-size:0.76rem;">Terapkan</button>
-        </div>
-      `;
-
-      const rect = this.getBoundingClientRect();
-      popover.style.top = Math.min(window.innerHeight - 360, rect.bottom + 4) + 'px';
-      popover.style.left = Math.min(window.innerWidth - 270, Math.max(8, rect.left)) + 'px';
-      popover.classList.add('open');
-
-      popover.querySelector('[data-act="asc"]').onclick = () => {
-        state.sortCol = colIdx; state.sortDir = 'asc'; applyState(); popover.classList.remove('open');
-      };
-      popover.querySelector('[data-act="desc"]').onclick = () => {
-        state.sortCol = colIdx; state.sortDir = 'desc'; applyState(); popover.classList.remove('open');
-      };
-      popover.querySelector('[data-act="clear-col"]').onclick = () => {
-        delete state.filters[colIdx];
-        if (state.sortCol === colIdx) { state.sortCol = null; state.sortDir = null; }
-        applyState(); popover.classList.remove('open');
-      };
-      const searchIn = popover.querySelector('#excelPopSearchInput');
-      searchIn.oninput = function() {
-        const q = this.value.trim().toLowerCase();
-        popover.querySelectorAll('#excelPopValList .excel-pop-item').forEach(lbl => {
-          lbl.style.display = (q === '' || lbl.textContent.toLowerCase().includes(q)) ? 'flex' : 'none';
-        });
-      };
-      popover.querySelector('#excelPopCancelBtn').onclick = () => popover.classList.remove('open');
-      popover.querySelector('#excelPopApplyBtn').onclick = () => {
-        const checkedVals = new Set();
-        popover.querySelectorAll('#excelPopValList input[type="checkbox"]:checked').forEach(cb => checkedVals.add(cb.value));
-        if (checkedVals.size === uniqueVals.length) delete state.filters[colIdx];
-        else state.filters[colIdx] = checkedVals;
-        applyState();
-        popover.classList.remove('open');
-      };
-    });
-  });
-
-  document.addEventListener('click', function(e) {
-    if (popover && !popover.contains(e.target)) {
-      popover.classList.remove('open');
-    }
-  });
+function escLaporanHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
 
-// Data Stores untuk Modal Detail Simpanan & Laba Rugi
-const simpananAnggotaStore = <?= json_encode($simpananAnggotaStore ?? [], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
-const lrDetailStore = <?= json_encode($lrDetailStore ?? [], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
-
-function openDetailSimpanan(key) {
-  const d = simpananAnggotaStore[key];
-  if (!d) return;
-
+function renderDetailSimpanan(d) {
   document.getElementById('det_simp_title').textContent = 'Detail Pembayaran ' + d.jenis_label;
   document.getElementById('det_simp_nama').textContent = d.nama;
   document.getElementById('det_simp_no').textContent = d.no_anggota;
@@ -2540,25 +2602,25 @@ function openDetailSimpanan(key) {
 
   if (d.transaksi && d.transaksi.length > 0) {
     countBadge.textContent = d.transaksi.length + ' Transaksi';
+    let html = '';
     d.transaksi.forEach((tx, idx) => {
       const isSetor = tx.tipe === 'setor';
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
+      html += `<tr>
         <td style="text-align: center;">${idx + 1}</td>
-        <td style="white-space: nowrap;">${tx.tanggal}</td>
+        <td style="white-space: nowrap;">${escLaporanHtml(tx.tanggal)}</td>
         <td style="text-align: center;">
           <span class="badge ${isSetor ? 'badge-success' : 'badge-danger'}" style="font-size: 0.72rem; text-transform: uppercase;">
-            ${tx.tipe}
+            ${escLaporanHtml(tx.tipe)}
           </span>
         </td>
         <td style="text-align: right; font-weight: 700; white-space: nowrap;" class="${isSetor ? 'text-green' : 'text-red'}">
-          ${isSetor ? '+' : '-'} ${tx.nominal}
+          ${isSetor ? '+' : '-'} ${escLaporanHtml(tx.nominal)}
         </td>
-        <td style="color: var(--text-main);">${tx.keterangan}</td>
-        <td style="color: var(--text-muted); font-size: 0.78rem;">${tx.petugas}</td>
-      `;
-      tbody.appendChild(tr);
+        <td style="color: var(--text-main);">${escLaporanHtml(tx.keterangan)}</td>
+        <td style="color: var(--text-muted); font-size: 0.78rem;">${escLaporanHtml(tx.petugas)}</td>
+      </tr>`;
     });
+    tbody.innerHTML = html;
   } else {
     countBadge.textContent = '0 Transaksi';
     tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada catatan mutasi transaksi pada tahun buku ini.</td></tr>';
@@ -2568,14 +2630,49 @@ function openDetailSimpanan(key) {
   if (linkKelola) {
     linkKelola.href = 'simpanan.php?cari=' + encodeURIComponent(d.no_anggota);
   }
-
-  openModal('modalDetailSimpananAnggota');
 }
 
-function openDetailLabaRugi(kode) {
-  const d = lrDetailStore[kode];
-  if (!d) return;
+function openDetailSimpanan(key) {
+  if (simpananAnggotaCache[key]) {
+    renderDetailSimpanan(simpananAnggotaCache[key]);
+    openModal('modalDetailSimpananAnggota');
+    return;
+  }
+  const parts = String(key).split('_');
+  const jenis = parts[0] === 'manasuka' ? 'manasuka' : 'wajib';
+  const aggId = parseInt(parts[1] || '0', 10);
+  if (!aggId) return;
 
+  document.getElementById('det_simp_title').textContent = 'Detail Pembayaran ' + (jenis === 'manasuka' ? 'Simpanan Manasuka' : 'Simpanan Wajib');
+  document.getElementById('det_simp_nama').textContent = 'Memuat...';
+  document.getElementById('det_simp_no').textContent = '-';
+  document.getElementById('det_simp_pekerjaan').textContent = '-';
+  document.getElementById('det_simp_saldo_awal').textContent = '...';
+  document.getElementById('det_simp_setor').textContent = '...';
+  document.getElementById('det_simp_tarik').textContent = '...';
+  document.getElementById('det_simp_saldo_akhir').textContent = '...';
+  document.getElementById('det_simp_tx_count').textContent = 'Memuat...';
+  document.getElementById('det_simp_tx_tbody').innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Memuat rincian transaksi...</td></tr>';
+  openModal('modalDetailSimpananAnggota');
+
+  const url = 'ajax_detail.php?type=simpanan_anggota&jenis=' + encodeURIComponent(jenis)
+    + '&anggota_id=' + aggId
+    + '&tgl_mulai=' + encodeURIComponent(LAPORAN_PERIODE.tglMulai)
+    + '&tgl_selesai=' + encodeURIComponent(LAPORAN_PERIODE.tglSelesai);
+
+  fetch(url, { credentials: 'same-origin' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(d => {
+      if (d.error) throw new Error(d.error);
+      simpananAnggotaCache[key] = d;
+      renderDetailSimpanan(d);
+    })
+    .catch(() => {
+      document.getElementById('det_simp_tx_tbody').innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--danger);">Gagal memuat rincian transaksi. Silakan coba lagi.</td></tr>';
+    });
+}
+
+function renderDetailLabaRugi(d) {
   document.getElementById('det_lr_kode').textContent = d.kode;
   document.getElementById('det_lr_nama').textContent = d.nama;
   document.getElementById('det_lr_jenis').textContent = d.jenis;
@@ -2593,26 +2690,53 @@ function openDetailLabaRugi(kode) {
 
   if (d.transaksi && d.transaksi.length > 0) {
     countBadge.textContent = d.transaksi.length + ' Transaksi Riil';
+    let html = '';
     d.transaksi.forEach((tx, idx) => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
+      html += `<tr>
         <td style="text-align: center;">${idx + 1}</td>
-        <td style="white-space: nowrap;">${tx.tanggal}</td>
-        <td style="white-space: nowrap;"><span class="badge badge-info" style="font-size: 0.72rem;">${tx.sumber}</span></td>
-        <td style="white-space: nowrap; font-weight: 600;">${tx.no_bukti}</td>
-        <td style="color: var(--text-main);">${tx.keterangan}</td>
+        <td style="white-space: nowrap;">${escLaporanHtml(tx.tanggal)}</td>
+        <td style="white-space: nowrap;"><span class="badge badge-info" style="font-size: 0.72rem;">${escLaporanHtml(tx.sumber)}</span></td>
+        <td style="white-space: nowrap; font-weight: 600;">${escLaporanHtml(tx.no_bukti)}</td>
+        <td style="color: var(--text-main);">${escLaporanHtml(tx.keterangan)}</td>
         <td style="text-align: right; font-weight: 700; white-space: nowrap;" class="${isPendapatan ? 'text-green' : 'text-red'}">
-          ${tx.nominal}
+          ${escLaporanHtml(tx.nominal)}
         </td>
-      `;
-      tbody.appendChild(tr);
+      </tr>`;
     });
+    tbody.innerHTML = html;
   } else {
     countBadge.textContent = '0 Transaksi Riil';
     tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada transaksi riil yang tercatat untuk akun ini pada tahun buku ini.</td></tr>';
   }
+}
 
+function openDetailLabaRugi(kode) {
+  if (lrDetailCache[kode]) {
+    renderDetailLabaRugi(lrDetailCache[kode]);
+    openModal('modalDetailLabaRugi');
+    return;
+  }
+  document.getElementById('det_lr_kode').textContent = kode;
+  document.getElementById('det_lr_nama').textContent = 'Memuat rincian...';
+  document.getElementById('det_lr_jenis').textContent = '-';
+  document.getElementById('det_lr_total').textContent = '...';
+  document.getElementById('det_lr_tx_count').textContent = 'Memuat...';
+  document.getElementById('det_lr_tx_tbody').innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Memuat transaksi riil...</td></tr>';
   openModal('modalDetailLabaRugi');
+
+  const url = 'ajax_detail.php?type=labarugi&kode=' + encodeURIComponent(kode)
+    + '&tahun=' + encodeURIComponent(LAPORAN_PERIODE.tahun);
+
+  fetch(url, { credentials: 'same-origin' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(d => {
+      if (d.error) throw new Error(d.error);
+      lrDetailCache[kode] = d;
+      renderDetailLabaRugi(d);
+    })
+    .catch(() => {
+      document.getElementById('det_lr_tx_tbody').innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--danger);">Gagal memuat rincian transaksi. Silakan coba lagi.</td></tr>';
+    });
 }
 </script>
 

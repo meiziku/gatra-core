@@ -12,30 +12,107 @@ $currentUser = current_user();
 $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
 $isSqlite = ($driver === 'sqlite');
 
-// Filter Parameters
-$tglMulaiRaw = $_GET['tgl_mulai'] ?? date('Y-01-01');
-$tglSelesaiRaw = $_GET['tgl_selesai'] ?? date('Y-12-31');
-$tglMulai = parse_dmy_to_ymd($tglMulaiRaw);
-$tglSelesai = parse_dmy_to_ymd($tglSelesaiRaw);
+// Ambil Tahun Buku Default dari Pengaturan Koperasi
+$rawKoperasi = get_setting('data_koperasi');
+$koperasiData = $rawKoperasi ? json_decode($rawKoperasi, true) : [];
+$tahunBukuDefault = !empty($koperasiData['tahun_buku']) ? (int)$koperasiData['tahun_buku'] : (int)date('Y');
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
 
-$filterModul = $_GET['modul'] ?? 'semua'; // semua, potongan, simpanan, simpanan_pendidikan, pinjaman, angsuran, mutasi
-$filterArus = $_GET['arus'] ?? 'semua'; // semua, masuk, keluar
-$filterMetode = $_GET['metode'] ?? 'semua'; // semua, Langsung, TF, Gaji, TPP
+// Baca & Persist Filter di PHP Session (1x klik sidebar = 1x request, tanpa double reload!)
+if (isset($_GET['reset_filter'])) {
+    unset($_SESSION['gatra_filters']['kas_sp']);
+    redirect('laporan_kas_sp.php');
+}
+if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
+    $rawBlnIn = $_GET['filter_bulan'] ?? '';
+    $_SESSION['gatra_filters']['kas_sp'] = [
+        'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
+        'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuDefault
+    ];
+} elseif (!empty($_SESSION['gatra_filters']['kas_sp']) && is_array($_SESSION['gatra_filters']['kas_sp'])) {
+    $_GET['filter_bulan'] = $_SESSION['gatra_filters']['kas_sp']['bulan'] ?? '';
+    $_GET['filter_tahun'] = $_SESSION['gatra_filters']['kas_sp']['tahun'] ?? (string)$tahunBukuDefault;
+}
+
+// Filter Parameters: Bulan (Multi-select) & Tahun (Default langsung terisi)
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+
+$filterTahunRaw = $_GET['filter_tahun'] ?? (string)$tahunBukuDefault;
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw))
+    ? (int)$filterTahunRaw
+    : 'semua';
+
+if ($filterTahun !== 'semua') {
+    if (!empty($filterBulanArr)) {
+        $minB = min($filterBulanArr);
+        $maxB = max($filterBulanArr);
+        $tglMulai = sprintf('%04d-%02d-01', $filterTahun, $minB);
+        $tglSelesai = date('Y-m-t', strtotime(sprintf('%04d-%02d-01', $filterTahun, $maxB)));
+    } else {
+        $tglMulai = sprintf('%04d-01-01', $filterTahun);
+        $tglSelesai = sprintf('%04d-12-31', $filterTahun);
+    }
+} else {
+    $tglMulai = '2000-01-01';
+    $tglSelesai = '2099-12-31';
+}
+
+$filterLabelParts = [];
+$filterLabelParts[] = empty($filterBulanArr)
+    ? 'Semua Bulan'
+    : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr));
+$filterLabelParts[] = ($filterTahun === 'semua') ? 'Semua Tahun' : (string)$filterTahun;
+$activeFilterLabel = implode(' • ', $filterLabelParts);
+$isFilterActive = (!empty($filterBulanArr) || $filterTahun !== $tahunBukuDefault);
 
 $returnQuery = http_build_query([
-    'tgl_mulai'   => $tglMulaiRaw,
-    'tgl_selesai' => $tglSelesaiRaw,
-    'modul'       => $filterModul,
-    'arus'        => $filterArus,
-    'metode'      => $filterMetode
+    'filter_bulan' => implode(',', $filterBulanArr),
+    'filter_tahun' => ($filterTahun === 'semua' ? 'semua' : $filterTahun)
 ]);
 $returnUrl = 'laporan_kas_sp.php' . ($returnQuery ? '?' . $returnQuery : '');
 
-function parse_kas_sp_nominal($val) {
-    $raw = str_replace(['Rp', '.', ' ', "\xc2\xa0"], '', $val ?? '0');
-    $raw = str_replace(',', '.', $raw);
-    return (float)$raw;
+function format_kas_sp_nominal_in_text($text) {
+    $str = (string)$text;
+    // Format angka pada label Pokok:, Bunga:, Jasa: dengan pemisah ribuan titik tanpa desimal (termasuk negatif)
+    return preg_replace_callback('/\b(Pokok|Bunga|Jasa)\s*:\s*(-?[0-9]+(?:[.,][0-9]+)?)/i', function($m) {
+        $rawNum = str_replace(',', '.', $m[2]);
+        $val = (float)$rawNum;
+        return $m[1] . ': ' . number_format($val, 0, ',', '.');
+    }, $str);
 }
+
+function clean_kas_sp_ket_after_badge($ketRaw, $badgeText) {
+    $ketClean = format_kas_sp_nominal_in_text(trim((string)$ketRaw));
+    if ($badgeText !== '') {
+        $pattern = '/^(?:' . preg_quote($badgeText, '/') . '\s*(?:[-–—:]\s*)?)+/i';
+        $ketClean = trim(preg_replace($pattern, '', $ketClean));
+    }
+    // Hilangkan kata "Langsung" dari keterangan (baik di awal, akhir setelah '-', maupun berdiri sendiri)
+    $ketClean = preg_replace('/^(?:Langsung\s*(?:[-–—:]\s*)?)+/i', '', $ketClean);
+    $ketClean = preg_replace('/(?:\s*[-–—:]\s*Langsung)+$/i', '', $ketClean);
+    $ketClean = preg_replace('/^\s*Langsung\s*$/i', '', $ketClean);
+    return trim($ketClean);
+}
+
+// Helper parse_nominal() tersedia di config/helper.php
 
 // =========================================================================
 // HANDLE POST INPUT TRANSAKSI LANGSUNG DARI LAPORAN KAS SP
@@ -51,13 +128,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $jenis_simpanan = $_POST['jenis_simpanan'] ?? 'wajib';
         if (!in_array($jenis_simpanan, ['pokok', 'wajib', 'sukarela'])) $jenis_simpanan = 'wajib';
         $tipe_transaksi = ($_POST['tipe_transaksi'] ?? 'setor') === 'tarik' ? 'tarik' : 'setor';
-        $nominal = parse_kas_sp_nominal($_POST['nominal'] ?? '0');
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
         $tanggal = parse_dmy_to_ymd($_POST['tanggal'] ?? '');
+        reject_if_period_locked($tanggal, $redirectTarget);
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         if ($anggota_id > 0 && $nominal > 0) {
-            $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas) VALUES (?, ?, ?, ?, ?, ?, ?)");
-            $stmt->execute([$anggota_id, $jenis_simpanan, $tipe_transaksi, $nominal, $tanggal, $keterangan, $petugas]);
+            $urutanInput = get_next_urutan_input($db);
+            $stmt = $db->prepare("INSERT INTO simpanan (anggota_id, jenis_simpanan, tipe_transaksi, nominal, tanggal, keterangan, petugas, urutan_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->execute([$anggota_id, $jenis_simpanan, $tipe_transaksi, $nominal, $tanggal, $keterangan, $petugas, $urutanInput]);
             set_flash('success', 'Transaksi simpanan sebesar <strong>' . rupiah($nominal) . '</strong> berhasil disimpan!');
         } else {
             set_flash('error', 'Silakan pilih anggota dan masukkan nominal simpanan yang valid.');
@@ -68,8 +147,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     // 2. Input Setoran / Pengembalian Simpanan Pendidikan
     if ($action === 'bayar_setoran_sp') {
         $spId = (int)($_POST['simpanan_pendidikan_id'] ?? 0);
-        $nominal = parse_kas_sp_nominal($_POST['nominal'] ?? '0');
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
         $tglBayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? '');
+        reject_if_period_locked($tglBayar, $redirectTarget);
         $keterangan = trim($_POST['keterangan'] ?? 'Langsung');
         $catatan = trim($_POST['catatan'] ?? '');
 
@@ -79,10 +159,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $sp = $stmtSp->fetch(PDO::FETCH_ASSOC);
 
             if ($sp) {
+                $urutanInput = get_next_urutan_input($db);
                 if ($nominal < 0) {
                     $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
-                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, 0, ?, ?, ?, ?, ?)");
-                    $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal]);
+                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) VALUES (?, 0, ?, ?, ?, ?, ?, ?)");
+                    $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal, $urutanInput]);
                     $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
                     set_flash('success', "Pengembalian / penarikan Simpanan Pendidikan sebesar <strong>" . rupiah(abs($nominal)) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat (Status: Selesai).");
                 } else {
@@ -90,8 +171,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $stmtCek->execute([$spId]);
                     $setoranKe = (int)$stmtCek->fetchColumn() + 1;
 
-                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                    $stmtIns->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan]);
+                    $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                    $stmtIns->execute([$spId, $setoranKe, $nominal, $tglBayar, $keterangan, $petugas, $catatan, $urutanInput]);
 
                     if ($setoranKe >= (int)$sp['tenor_bulan']) {
                         $db->prepare("UPDATE simpanan_pendidikan SET status = 'lunas' WHERE id = ?")->execute([$spId]);
@@ -115,6 +196,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $targetDana = (float)($_POST['target_dana'] ?? 0);
         $tenorBulan = (int)($_POST['tenor_bulan'] ?? 0);
         $tglMulaiSp = parse_dmy_to_ymd($_POST['tanggal_mulai'] ?? date('d/m/Y'));
+        reject_if_period_locked($tglMulaiSp, $redirectTarget);
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         $setoranBulanan = get_setoran_simpanan_pendidikan($targetDana, $tenorBulan);
@@ -145,13 +227,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     // 4. Input Pinjaman Baru
     if ($action === 'tambah_pinjaman') {
         $anggota_id = (int)($_POST['anggota_id'] ?? 0);
-        $jumlah_pinjaman = parse_kas_sp_nominal($_POST['jumlah_pinjaman'] ?? '0');
+        $jumlah_pinjaman = parse_nominal($_POST['jumlah_pinjaman'] ?? '0');
         $lama_bulan = (int)($_POST['lama_bulan'] ?? 0);
         $rawBunga = str_replace(',', '.', $_POST['bunga_persen'] ?? '0.8');
         $bunga_persen = (float)$rawBunga;
         if ($bunga_persen <= 0) $bunga_persen = 0.8;
-        $asuransi = parse_kas_sp_nominal($_POST['asuransi'] ?? '0');
+        $asuransi = parse_nominal($_POST['asuransi'] ?? '0');
         $tanggal_pengajuan = parse_dmy_to_ymd($_POST['tanggal_pengajuan'] ?? '');
+        reject_if_period_locked($tanggal_pengajuan, $redirectTarget);
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         if ($anggota_id > 0 && $jumlah_pinjaman > 0 && $lama_bulan > 0) {
@@ -182,22 +265,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if ($action === 'bayar_angsuran') {
         $pinjaman_id = (int)($_POST['pinjaman_id'] ?? 0);
         $angsuran_ke = (int)($_POST['angsuran_ke'] ?? 1);
-        $angsuran_pokok = parse_kas_sp_nominal($_POST['angsuran_pokok'] ?? '0');
-        $angsuran_bunga = parse_kas_sp_nominal($_POST['angsuran_bunga'] ?? '0');
-        $jumlah_bayar = parse_kas_sp_nominal($_POST['jumlah_bayar'] ?? '0');
+        $angsuran_pokok = parse_nominal($_POST['angsuran_pokok'] ?? '0');
+        $angsuran_bunga = parse_nominal($_POST['angsuran_bunga'] ?? '0');
+        $jumlah_bayar = parse_nominal($_POST['jumlah_bayar'] ?? '0');
         if ($jumlah_bayar <= 0) $jumlah_bayar = $angsuran_pokok + $angsuran_bunga;
         $tanggal_bayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? '');
+        reject_if_period_locked($tanggal_bayar, $redirectTarget);
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         if ($pinjaman_id > 0 && $jumlah_bayar > 0) {
-            $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)");
-            $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $petugas, $keterangan]);
+            $urutanInput = get_next_urutan_input($db);
+            $stmt = $db->prepare("INSERT INTO angsuran (pinjaman_id, angsuran_ke, jumlah_bayar, angsuran_pokok, angsuran_bunga, denda, tanggal_bayar, petugas, keterangan, urutan_input) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)");
+            $stmt->execute([$pinjaman_id, $angsuran_ke, $jumlah_bayar, $angsuran_pokok, $angsuran_bunga, $tanggal_bayar, $petugas, $keterangan, $urutanInput]);
 
-            $stmtCheck = $db->prepare("SELECT p.total_harus_dibayar, COALESCE(SUM(a.jumlah_bayar), 0) AS total_dibayar FROM pinjaman p LEFT JOIN angsuran a ON p.id = a.pinjaman_id WHERE p.id = ? GROUP BY p.id");
+            $stmtCheck = $db->prepare("SELECT p.jumlah_pinjaman, COALESCE(SUM(a.angsuran_pokok), 0) AS pokok_dibayar FROM pinjaman p LEFT JOIN angsuran a ON p.id = a.pinjaman_id WHERE p.id = ? GROUP BY p.id");
             $stmtCheck->execute([$pinjaman_id]);
             $checkData = $stmtCheck->fetch();
 
-            if ($checkData && (float)$checkData['total_dibayar'] >= (float)$checkData['total_harus_dibayar']) {
+            if ($checkData && (float)$checkData['pokok_dibayar'] >= (float)$checkData['jumlah_pinjaman'] - 0.5) {
                 $db->prepare("UPDATE pinjaman SET status = 'lunas' WHERE id = ?")->execute([$pinjaman_id]);
                 set_flash('success', "Pembayaran angsuran ke-{$angsuran_ke} berhasil disimpan. Pinjaman dinyatakan LUNAS!");
             } else {
@@ -208,9 +293,136 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
         redirect($redirectTarget);
     }
+    // 7. Hapus Transaksi langsung dari Laporan Kas SP
+    if ($action === 'hapus_transaksi_sp') {
+        $modulHapus = $_POST['modul'] ?? '';
+        $refId = (int)($_POST['ref_id'] ?? 0);
+        if ($refId > 0) {
+            if ($modulHapus === 'simpanan') {
+                $stT = $db->prepare("SELECT tanggal FROM simpanan WHERE id = ?");
+                $stT->execute([$refId]);
+                reject_if_period_locked($stT->fetchColumn(), $redirectTarget);
+                $db->prepare("DELETE FROM simpanan WHERE id = ?")->execute([$refId]);
+                set_flash('success', 'Transaksi simpanan berhasil dihapus.');
+            } elseif ($modulHapus === 'simpanan_pendidikan') {
+                $stT = $db->prepare("SELECT tanggal_bayar FROM simpanan_pendidikan_setoran WHERE id = ?");
+                $stT->execute([$refId]);
+                reject_if_period_locked($stT->fetchColumn(), $redirectTarget);
+                $db->prepare("DELETE FROM simpanan_pendidikan_setoran WHERE id = ?")->execute([$refId]);
+                set_flash('success', 'Setoran simpanan pendidikan berhasil dihapus.');
+            } elseif ($modulHapus === 'angsuran') {
+                $stmtGet = $db->prepare("SELECT pinjaman_id, tanggal_bayar FROM angsuran WHERE id = ?");
+                $stmtGet->execute([$refId]);
+                $angR = $stmtGet->fetch(PDO::FETCH_ASSOC);
+                if ($angR) reject_if_period_locked($angR['tanggal_bayar'], $redirectTarget);
+                $pId = (int)($angR['pinjaman_id'] ?? 0);
+                $db->prepare("DELETE FROM angsuran WHERE id = ?")->execute([$refId]);
+                if ($pId > 0) {
+                    $plaf = (float)$db->query("SELECT jumlah_pinjaman FROM pinjaman WHERE id = $pId")->fetchColumn();
+                    $paid = (float)$db->query("SELECT COALESCE(SUM(angsuran_pokok),0) FROM angsuran WHERE pinjaman_id = $pId")->fetchColumn();
+                    $db->prepare("UPDATE pinjaman SET status = ? WHERE id = ?")->execute([($paid >= $plaf - 0.5 ? 'lunas' : 'berjalan'), $pId]);
+                }
+                set_flash('success', 'Pembayaran angsuran berhasil dihapus.');
+            } elseif ($modulHapus === 'pinjaman') {
+                $stT = $db->prepare("SELECT COALESCE(tanggal_pencairan, tanggal_pengajuan) FROM pinjaman WHERE id = ?");
+                $stT->execute([$refId]);
+                reject_if_period_locked($stT->fetchColumn(), $redirectTarget);
+                $db->prepare("DELETE FROM pinjaman WHERE id = ?")->execute([$refId]);
+                set_flash('success', 'Data pinjaman berhasil dihapus.');
+            } elseif ($modulHapus === 'mutasi') {
+                $stT = $db->prepare("SELECT no_bukti, tanggal FROM buku_kas WHERE id = ?");
+                $stT->execute([$refId]);
+                $bkR = $stT->fetch(PDO::FETCH_ASSOC);
+                if ($bkR) reject_if_period_locked($bkR['tanggal'], $redirectTarget);
+                $nb = $bkR['no_bukti'] ?? '';
+                if ($nb && strpos($nb, 'MUT-') === 0) {
+                    $db->prepare("DELETE FROM buku_kas WHERE no_bukti = ?")->execute([$nb]);
+                } else {
+                    $db->prepare("DELETE FROM buku_kas WHERE id = ?")->execute([$refId]);
+                }
+                set_flash('success', 'Transaksi mutasi kas berhasil dihapus.');
+            }
+        }
+        redirect($redirectTarget);
+    }
+
+    // 6. Mutasi Kas Antar Unit dari Kas SP
+    if ($action === 'mutasi_kas') {
+        $tanggalRaw = $_POST['tanggal'] ?? date('d/m/Y');
+        $tanggal = parse_dmy_to_ymd($tanggalRaw);
+        reject_if_period_locked($tanggal, $redirectTarget);
+        $arahMutasi = ($_POST['arah_mutasi'] ?? 'keluar') === 'masuk' ? 'masuk' : 'keluar';
+        $kasTerkait = trim($_POST['kas_terkait'] ?? '');
+        $noBukti = trim($_POST['no_bukti'] ?? '');
+        $keteranganUser = trim($_POST['keterangan'] ?? '');
+
+        $validTerkait = [
+            'kas_umum' => 'Kas Umum',
+            'kas_bank' => 'Kas Bank',
+            'kas_toko' => 'Kas Toko'
+        ];
+
+        if (!array_key_exists($kasTerkait, $validTerkait)) {
+            set_flash('error', 'Pilih unit kas tujuan/sumber yang valid.');
+            redirect($redirectTarget);
+        }
+
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
+        if ($nominal <= 0) {
+            set_flash('error', 'Nominal mutasi kas harus lebih besar dari Rp 0.');
+            redirect($redirectTarget);
+        }
+
+        $namaTerkait = $validTerkait[$kasTerkait];
+        $ym = date('Ym', strtotime($tanggal));
+
+        if ($noBukti === '') {
+            $countMut = (int)$db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'")->fetchColumn() + 1;
+            $noBukti = "MUT-{$ym}-" . str_pad($countMut, 3, '0', STR_PAD_LEFT);
+        }
+
+        try {
+            $db->beginTransaction();
+
+            if ($arahMutasi === 'keluar') {
+                $ketSp = "Mutasi kas keluar ke {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katSp = "[Mutasi] Pengeluaran Kas ke {$namaTerkait}";
+                $stmt1 = $db->prepare("INSERT INTO buku_kas (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) VALUES ('kas_sp', ?, ?, ?, ?, 'keluar', 0, ?, ?)");
+                $stmt1->execute([$tanggal, $noBukti, $ketSp, $katSp, $nominal, $petugas]);
+
+                $ketLain = "Penerimaan mutasi kas dari Kas SP" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katLain = "[Mutasi] Penerimaan Kas dari Kas SP";
+                $stmt2 = $db->prepare("INSERT INTO buku_kas (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) VALUES (?, ?, ?, ?, ?, 'masuk', ?, 0, ?)");
+                $stmt2->execute([$kasTerkait, $tanggal, $noBukti, $ketLain, $katLain, $nominal, $petugas]);
+
+                $msg = "Mutasi kas keluar ke <strong>{$namaTerkait}</strong> sebesar " . rupiah($nominal) . " berhasil disimpan dan otomatis dicatat sebagai kas masuk di {$namaTerkait}.";
+            } else {
+                $ketSp = "Penerimaan mutasi kas dari {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katSp = "[Mutasi] Penerimaan Kas dari {$namaTerkait}";
+                $stmt1 = $db->prepare("INSERT INTO buku_kas (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) VALUES ('kas_sp', ?, ?, ?, ?, 'masuk', ?, 0, ?)");
+                $stmt1->execute([$tanggal, $noBukti, $ketSp, $katSp, $nominal, $petugas]);
+
+                $ketLain = "Mutasi pengeluaran kas ke Kas SP" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katLain = "[Mutasi] Pengeluaran Kas ke Kas SP";
+                $stmt2 = $db->prepare("INSERT INTO buku_kas (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) VALUES (?, ?, ?, ?, ?, 'keluar', 0, ?, ?)");
+                $stmt2->execute([$kasTerkait, $tanggal, $noBukti, $ketLain, $katLain, $nominal, $petugas]);
+
+                $msg = "Mutasi penerimaan kas dari <strong>{$namaTerkait}</strong> sebesar " . rupiah($nominal) . " berhasil disimpan dan otomatis dicatat sebagai kas keluar di {$namaTerkait}.";
+            }
+
+            $db->commit();
+            set_flash('success', $msg);
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            set_flash('error', 'Gagal memproses mutasi kas: ' . $e->getMessage());
+        }
+        redirect($redirectTarget);
+    }
 }
 
-// Data referensi untuk ke-5 modal input transaksi
+$ymMut = date('Ym');
+$nextNumMutSp = (int)$db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'")->fetchColumn() + 1;
+$rekomNoBuktiMutSp = "MUT-{$ymMut}-" . str_pad($nextNumMutSp, 3, '0', STR_PAD_LEFT);
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 $daftarSpAktif = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota,
@@ -239,34 +451,34 @@ $matriksSp = get_matriks_simpanan_pendidikan();
 // String Concatenation Helpers for cross-database compatibility (SQLite & MySQL)
 if ($isSqlite) {
     $cSimp = "'SIMP-' || s.id";
-    $cJenisSimp = "'Simpanan ' || s.jenis_simpanan";
-    $cSpBln = "'Simpanan Pendidikan (Bln ke-' || sps.setoran_ke || ')'";
+    $cJenisSimp = "s.jenis_simpanan";
+    $cSpBln = "'Pendidikan ' || sps.setoran_ke || '/' || COALESCE(sp.tenor_bulan, 0)";
     $cSpKet = "sps.keterangan || CASE WHEN sps.catatan != '' AND sps.catatan IS NOT NULL THEN ' - ' || sps.catatan ELSE '' END";
     $cPinjKet = "'Pencairan Pinjaman Tenor ' || p.lama_bulan || ' Bln' || CASE WHEN p.keterangan != '' AND p.keterangan IS NOT NULL THEN ' - ' || p.keterangan ELSE '' END";
-    $cAngsJenis = "'Angsuran Pinjaman (Ke-' || ag.angsuran_ke || ')'";
+    $cAngsJenis = "'Angsuran ' || ag.angsuran_ke || '/' || COALESCE(p.lama_bulan, 0)";
     $cAngsKet = "ag.keterangan || ' (Pokok: ' || ROUND(ag.angsuran_pokok) || ', Bunga: ' || ROUND(ag.angsuran_bunga) || ')'";
 } else {
     $cSimp = "CONCAT('SIMP-', s.id)";
-    $cJenisSimp = "CONCAT('Simpanan ', s.jenis_simpanan)";
-    $cSpBln = "CONCAT('Simpanan Pendidikan (Bln ke-', sps.setoran_ke, ')')";
+    $cJenisSimp = "s.jenis_simpanan";
+    $cSpBln = "CONCAT('Pendidikan ', sps.setoran_ke, '/', COALESCE(sp.tenor_bulan, 0))";
     $cSpKet = "CONCAT(sps.keterangan, IF(sps.catatan != '' AND sps.catatan IS NOT NULL, CONCAT(' - ', sps.catatan), ''))";
     $cPinjKet = "CONCAT('Pencairan Pinjaman Tenor ', p.lama_bulan, ' Bln', IF(p.keterangan != '' AND p.keterangan IS NOT NULL, CONCAT(' - ', p.keterangan), ''))";
-    $cAngsJenis = "CONCAT('Angsuran Pinjaman (Ke-', ag.angsuran_ke, ')')";
+    $cAngsJenis = "CONCAT('Angsuran ', ag.angsuran_ke, '/', COALESCE(p.lama_bulan, 0))";
     $cAngsKet = "CONCAT(ag.keterangan, ' (Pokok: ', ROUND(ag.angsuran_pokok), ', Bunga: ', ROUND(ag.angsuran_bunga), ')')";
 }
 
-// Master Unified SP Query
-$masterSql = "
-    -- 1. Transaksi Simpanan Anggota (Pokok, Wajib, Sukarela)
+// Master Unified SP Query (subquery reusable untuk agregasi saldo awal & filter periode di SQL)
+$masterUnionSql = "
+    -- 1. Transaksi Simpanan Anggota (Pokok, Wajib, Manasuka)
     SELECT 
+        s.id as ref_id,
         s.tanggal as tanggal,
         s.created_at as created_at,
         $cSimp as no_transaksi,
         CASE 
-            WHEN s.jenis_simpanan = 'pokok' THEN 'Simpanan Pokok'
-            WHEN s.jenis_simpanan = 'wajib' THEN 'Simpanan Wajib'
-            WHEN s.jenis_simpanan = 'sukarela' AND s.tipe_transaksi = 'setor' THEN 'Simpanan Sukarela'
-            WHEN s.jenis_simpanan = 'sukarela' AND s.tipe_transaksi = 'tarik' THEN 'Penarikan Sukarela'
+            WHEN s.jenis_simpanan = 'pokok' THEN 'Pokok'
+            WHEN s.jenis_simpanan = 'wajib' THEN 'Wajib'
+            WHEN s.jenis_simpanan IN ('sukarela', 'manasuka') THEN 'Manasuka'
             ELSE $cJenisSimp
         END as jenis_transaksi,
         'simpanan' as modul,
@@ -285,10 +497,11 @@ $masterSql = "
 
     -- 2. Transaksi Simpanan Pendidikan
     SELECT 
+        sps.id as ref_id,
         sps.tanggal_bayar as tanggal,
         sps.created_at as created_at,
         COALESCE(sp.no_rekening, 'SP-PEND') as no_transaksi,
-        CASE WHEN sps.nominal < 0 THEN 'Pengembalian Simpanan Pendidikan' ELSE $cSpBln END as jenis_transaksi,
+        CASE WHEN sps.nominal < 0 THEN 'Pendidikan' ELSE $cSpBln END as jenis_transaksi,
         'simpanan_pendidikan' as modul,
         'pendidikan' as sub_jenis,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
@@ -306,10 +519,11 @@ $masterSql = "
 
     -- 3. Transaksi Pencairan Pinjaman Anggota
     SELECT 
+        p.id as ref_id,
         COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) as tanggal,
         p.created_at as created_at,
         p.no_pinjaman as no_transaksi,
-        'Pencairan Pinjaman' as jenis_transaksi,
+        'Pinjaman' as jenis_transaksi,
         'pinjaman' as modul,
         'pencairan' as sub_jenis,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
@@ -327,10 +541,11 @@ $masterSql = "
 
     -- 4. Transaksi Premi Asuransi Pinjaman (jika asuransi > 0)
     SELECT 
+        p.id as ref_id,
         COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) as tanggal,
         p.created_at as created_at,
         p.no_pinjaman as no_transaksi,
-        'Premi Asuransi Pinjaman' as jenis_transaksi,
+        'Asuransi' as jenis_transaksi,
         'pinjaman' as modul,
         'asuransi' as sub_jenis,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
@@ -348,6 +563,7 @@ $masterSql = "
 
     -- 5. Transaksi Pembayaran Angsuran Pinjaman
     SELECT 
+        ag.id as ref_id,
         ag.tanggal_bayar as tanggal,
         ag.created_at as created_at,
         COALESCE(p.no_pinjaman, 'PINJ') as no_transaksi,
@@ -359,8 +575,8 @@ $masterSql = "
         ag.keterangan as metode_raw,
         $cAngsKet as metode_ket,
         ag.petugas as petugas,
-        ag.jumlah_bayar as kas_masuk,
-        0 as kas_keluar
+        CASE WHEN ag.jumlah_bayar >= 0 THEN ag.jumlah_bayar ELSE 0 END as kas_masuk,
+        CASE WHEN ag.jumlah_bayar < 0 THEN ABS(ag.jumlah_bayar) ELSE 0 END as kas_keluar
     FROM angsuran ag
     LEFT JOIN pinjaman p ON ag.pinjaman_id = p.id
     LEFT JOIN anggota a ON p.anggota_id = a.id
@@ -369,6 +585,7 @@ $masterSql = "
 
     -- 6. Transaksi Mutasi Antar Kas Masuk/Keluar SP
     SELECT 
+        bk.id as ref_id,
         bk.tanggal as tanggal,
         bk.created_at as created_at,
         bk.no_bukti as no_transaksi,
@@ -384,17 +601,46 @@ $masterSql = "
         bk.kas_keluar as kas_keluar
     FROM buku_kas bk
     WHERE bk.tipe_kas = 'kas_sp'
-
-    ORDER BY tanggal ASC, created_at ASC
 ";
 
-// Ambil Semua Transaksi SP
-$allRowsRaw = $db->query($masterSql)->fetchAll(PDO::FETCH_ASSOC);
+// 1. Hitung Saldo Awal Periode & Saldo Total Sepanjang Waktu langsung di SQL (0 hydrasi baris di luar periode!)
+$stSaldoSp = $db->prepare("
+    SELECT
+        COALESCE(SUM(CASE WHEN tanggal < ? THEN kas_masuk - kas_keluar ELSE 0 END), 0) AS saldo_awal,
+        COALESCE(SUM(kas_masuk), 0) AS all_masuk,
+        COALESCE(SUM(kas_keluar), 0) AS all_keluar
+    FROM ($masterUnionSql) m_sum
+");
+$stSaldoSp->execute([$tglMulai]);
+$saldoSumRow = $stSaldoSp->fetch(PDO::FETCH_ASSOC);
+$saldoAwalPeriode = (float)($saldoSumRow['saldo_awal'] ?? 0);
+$allTimeMasuk = (float)($saldoSumRow['all_masuk'] ?? 0);
+$allTimeKeluar = (float)($saldoSumRow['all_keluar'] ?? 0);
+
+// 2. Kumpulkan daftar tahun tersedia secara cepat di SQL
+$availableYears = [$tahunBukuDefault => true, (int)date('Y') => true];
+$yrRowsSp = $db->query("
+    SELECT DISTINCT SUBSTR(tanggal, 1, 4) FROM simpanan
+    UNION SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) FROM simpanan_pendidikan_setoran
+    UNION SELECT DISTINCT SUBSTR(COALESCE(tanggal_pencairan, tanggal_pengajuan), 1, 4) FROM pinjaman
+    UNION SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) FROM angsuran
+    UNION SELECT DISTINCT SUBSTR(tanggal, 1, 4) FROM buku_kas WHERE tipe_kas = 'kas_sp'
+")->fetchAll(PDO::FETCH_COLUMN);
+foreach ($yrRowsSp as $yrStr) {
+    $y = (int)$yrStr;
+    if ($y >= 2000 && $y <= 2100) $availableYears[$y] = true;
+}
+krsort($availableYears);
+
+// 3. Ambil HANYA baris transaksi dalam rentang periode aktif (hemat CPU & memori!)
+$stRowsSp = $db->prepare("SELECT * FROM ($masterUnionSql) m_per WHERE tanggal BETWEEN ? AND ? ORDER BY tanggal ASC, created_at ASC");
+$stRowsSp->execute([$tglMulai, $tglSelesai]);
+$allRowsRaw = $stRowsSp->fetchAll(PDO::FETCH_ASSOC);
 
 // Konsolidasi Transaksi Potongan (Gaji / TPP) berdasarkan Keterangan yang Sama
+// (Rincian per anggota tidak lagi di-dump 710 KB ke HTML — dimuat on-demand via ajax_detail.php!)
 $processedRows = [];
 $groupPotongan = [];
-$potonganDetailStore = [];
 
 foreach ($allRowsRaw as $r) {
     $tgl = $r['tanggal'];
@@ -407,10 +653,18 @@ foreach ($allRowsRaw as $r) {
     $isPotongan = $isEligibleModul && $masuk > 0 && (strpos($ketLower, 'gaji') !== false || strpos($ketLower, 'tpp') !== false);
 
     if ($isPotongan) {
-        $groupKey = $ketLower;
+        $sumberDana = (strpos($ketLower, 'tpp') !== false) ? 'tpp' : 'gaji';
+        $bulanTahun = '';
+        if (preg_match('/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s*(\d{4})?/i', $rawKet, $mBt)) {
+            $bulanTahun = strtolower($mBt[1]) . ' ' . ($mBt[2] ?? date('Y', strtotime($tgl)));
+        }
+        $btKey = ($bulanTahun !== '' ? $bulanTahun : $ketLower);
+        $groupKey = $tgl . '|' . $sumberDana . '|' . $btKey;
         if (!isset($groupPotongan[$groupKey])) {
             $groupPotongan[$groupKey] = [
                 'tanggal'    => $tgl,
+                'sumber'     => $sumberDana,
+                'bt'         => $btKey,
                 'created_at' => $r['created_at'] ?? ($tgl . ' 00:00:00'),
                 'ket_asli'   => $rawKet,
                 'kas_masuk'  => 0,
@@ -419,11 +673,12 @@ foreach ($allRowsRaw as $r) {
                     'simpanan' => 0,
                     'simpanan_pendidikan' => 0,
                     'angsuran' => 0
-                ],
-                'items'      => []
+                ]
             ];
         } else {
-            // Pastikan tanggal menggunakan tanggal awal input pertama
+            if (strlen($rawKet) > strlen($groupPotongan[$groupKey]['ket_asli'])) {
+                $groupPotongan[$groupKey]['ket_asli'] = $rawKet;
+            }
             if (strcmp($tgl, $groupPotongan[$groupKey]['tanggal']) < 0) {
                 $groupPotongan[$groupKey]['tanggal'] = $tgl;
                 $groupPotongan[$groupKey]['created_at'] = $r['created_at'] ?? ($tgl . ' 00:00:00');
@@ -433,15 +688,6 @@ foreach ($allRowsRaw as $r) {
         $groupPotongan[$groupKey]['kas_masuk'] += $masuk;
         $groupPotongan[$groupKey]['count']++;
         $groupPotongan[$groupKey]['breakdown'][$modul] += $masuk;
-        $groupPotongan[$groupKey]['items'][] = [
-            'tanggal'         => tgl_dmy($tgl),
-            'no_transaksi'    => $r['no_transaksi'],
-            'jenis_transaksi' => $r['jenis_transaksi'],
-            'nama_anggota'    => $r['nama_anggota'],
-            'no_anggota'      => $r['no_anggota'],
-            'nominal'         => nominal($masuk),
-            'keterangan'      => $r['metode_ket']
-        ];
         continue;
     }
 
@@ -460,7 +706,6 @@ $potSeq = 1;
 foreach ($groupPotongan as $grp) {
     $tglAwal = $grp['tanggal'];
     $noBuktiPot = 'POT-' . date('Ymd', strtotime($tglAwal)) . '-' . str_pad($potSeq, 2, '0', STR_PAD_LEFT);
-    $potKey = 'pot_' . $potSeq;
     $potSeq++;
 
     $processedRows[] = [
@@ -477,16 +722,10 @@ foreach ($groupPotongan as $grp) {
         'petugas'         => 'Admin',
         'kas_masuk'       => $grp['kas_masuk'],
         'kas_keluar'      => 0,
-        'potongan_key'    => $potKey,
+        'pot_tgl'         => $tglAwal,
+        'pot_sumber'      => $grp['sumber'],
+        'pot_bt'          => $grp['bt'],
         'breakdown'       => $grp['breakdown']
-    ];
-
-    $potonganDetailStore[$potKey] = [
-        'no_bukti'   => $noBuktiPot,
-        'tanggal'    => tgl_dmy($tglAwal),
-        'keterangan' => $grp['ket_asli'],
-        'total'      => rupiah($grp['kas_masuk']),
-        'items'      => $grp['items']
     ];
 }
 
@@ -499,22 +738,10 @@ usort($processedRows, function($a, $b) {
 
 $allRows = $processedRows;
 
-// Hitung Saldo Awal Kas SP sebelum $tglMulai dari baris yang sudah dikonsolidasi
-$saldoAwalPeriode = 0;
-foreach ($allRows as $r) {
-    if ($r['tanggal'] < $tglMulai) {
-        $saldoAwalPeriode += ((float)$r['kas_masuk'] - (float)$r['kas_keluar']);
-    }
-}
-
-// Filter data di level PHP sesuai parameter
+// Filter bulan non-kontigu (jika multi-bulan terpilih) & hitung running saldo
 $filteredData = [];
 $totalMasukPeriode = 0;
 $totalKeluarPeriode = 0;
-
-// Breakdown Akumulasi Total Keseluruhan (Sepanjang Waktu)
-$allTimeMasuk = 0;
-$allTimeKeluar = 0;
 
 // Breakdown Kategori Periode
 $katMasukSimpanan = 0;
@@ -531,330 +758,255 @@ foreach ($allRows as $r) {
     $masuk = (float)$r['kas_masuk'];
     $keluar = (float)$r['kas_keluar'];
 
-    $allTimeMasuk += $masuk;
-    $allTimeKeluar += $keluar;
+    $rowYear = (int)date('Y', strtotime($tgl));
+    $rowMonth = (int)date('n', strtotime($tgl));
 
-    // Cek apakah masuk dalam filter tanggal
-    if ($tgl >= $tglMulai && $tgl <= $tglSelesai) {
-        // Cek filter Modul
-        if ($filterModul !== 'semua' && $r['modul'] !== $filterModul) {
-            continue;
-        }
-
-        // Cek filter Arus Kas
-        if ($filterArus === 'masuk' && $masuk <= 0) continue;
-        if ($filterArus === 'keluar' && $keluar <= 0) continue;
-
-        // Cek filter Metode
-        if ($filterMetode !== 'semua') {
-            $metodeStr = strtoupper($r['metode_raw'] . ' ' . $r['metode_ket']);
-            if (strpos($metodeStr, strtoupper($filterMetode)) === false) {
-                continue;
-            }
-        }
-
-        $runningSaldo += ($masuk - $keluar);
-        $r['saldo_kumulatif'] = $runningSaldo;
-
-        $totalMasukPeriode += $masuk;
-        $totalKeluarPeriode += $keluar;
-
-        // Breakdown stats
-        if ($r['modul'] === 'potongan' && !empty($r['breakdown'])) {
-            $katMasukSimpanan += (float)($r['breakdown']['simpanan'] ?? 0);
-            $katMasukPendidikan += (float)($r['breakdown']['simpanan_pendidikan'] ?? 0);
-            $katMasukAngsuran += (float)($r['breakdown']['angsuran'] ?? 0);
-        }
-        if ($r['modul'] === 'simpanan' && $masuk > 0) $katMasukSimpanan += $masuk;
-        if ($r['modul'] === 'simpanan_pendidikan') {
-            if ($masuk > 0) $katMasukPendidikan += $masuk;
-            if ($keluar > 0) $katKeluarTarikSimpanan += $keluar;
-        }
-        if ($r['modul'] === 'angsuran') $katMasukAngsuran += $masuk;
-        if ($r['sub_jenis'] === 'asuransi') $katMasukAsuransi += $masuk;
-        if ($r['modul'] === 'pinjaman' && $keluar > 0) $katKeluarPinjaman += $keluar;
-        if ($r['sub_jenis'] === 'sukarela' && $keluar > 0) $katKeluarTarikSimpanan += $keluar;
-
-        $filteredData[] = $r;
+    if ($filterTahun !== 'semua' && $rowYear !== $filterTahun) {
+        continue;
     }
+    if (!empty($filterBulanArr) && !in_array($rowMonth, $filterBulanArr, true)) {
+        continue;
+    }
+
+    $runningSaldo += ($masuk - $keluar);
+    $r['saldo_kumulatif'] = $runningSaldo;
+
+    $totalMasukPeriode += $masuk;
+    $totalKeluarPeriode += $keluar;
+
+    // Breakdown stats
+    if ($r['modul'] === 'potongan' && !empty($r['breakdown'])) {
+        $katMasukSimpanan += (float)($r['breakdown']['simpanan'] ?? 0);
+        $katMasukPendidikan += (float)($r['breakdown']['simpanan_pendidikan'] ?? 0);
+        $katMasukAngsuran += (float)($r['breakdown']['angsuran'] ?? 0);
+    }
+    if ($r['modul'] === 'simpanan' && $masuk > 0) $katMasukSimpanan += $masuk;
+    if ($r['modul'] === 'simpanan_pendidikan') {
+        if ($masuk > 0) $katMasukPendidikan += $masuk;
+        if ($keluar > 0) $katKeluarTarikSimpanan += $keluar;
+    }
+    if ($r['modul'] === 'angsuran') $katMasukAngsuran += $masuk;
+    if ($r['sub_jenis'] === 'asuransi') $katMasukAsuransi += $masuk;
+    if ($r['modul'] === 'pinjaman' && $keluar > 0) $katKeluarPinjaman += $keluar;
+    if ($r['sub_jenis'] === 'sukarela' && $keluar > 0) $katKeluarTarikSimpanan += $keluar;
+
+    $filteredData[] = $r;
 }
 
 $saldoAkhirPeriode = $saldoAwalPeriode + $totalMasukPeriode - $totalKeluarPeriode;
 $saldoKasSpSaatIni = $allTimeMasuk - $allTimeKeluar;
 
-// Handle Export CSV
-if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-    if (ob_get_level()) {
-        ob_end_clean();
+// Handle Export Excel (.xlsx)
+if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) {
+    require_once __DIR__ . '/../config/xlsx_helper.php';
+    $metaLines = [
+        'LAPORAN BUKU KAS TRANSAKSI KEUANGAN SP - KOPERASI SIMPAN PINJAM GATRA TEKNIKA',
+        'Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai) . '  |  Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)
+    ];
+    $headers = ['No', 'Tanggal', 'No. Bukti', 'Transaksi', 'Anggota', 'Keterangan', 'Masuk', 'Keluar', 'Saldo'];
+    $rows = [];
+    if ($saldoAwalPeriode != 0) {
+        $rows[] = [
+            '_type' => 'subtotal',
+            'cells' => ['', tgl_dmy($tglMulai), 'SALDO-AWAL', '', '', 'Saldo Kas SP sebelum periode ' . tgl_dmy($tglMulai), '', '', (float)$saldoAwalPeriode]
+        ];
     }
-    ini_set('display_errors', '0');
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=Laporan_Kas_SP_' . date('Ymd_His') . '.csv');
-    $out = fopen('php://output', 'w');
-    fputs($out, "\xEF\xBB\xBF"); // BOM UTF-8
-    fputcsv($out, ['LAPORAN BUKU KAS TRANSAKSI KEUANGAN SP - KOPERASI GATRA TEKNIKA'], ';', '"', '\\');
-    fputcsv($out, ['Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai)], ';', '"', '\\');
-    fputcsv($out, ['Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)], ';', '"', '\\');
-    fputcsv($out, [], ';', '"', '\\');
-    fputcsv($out, [
-        'No',
-        'Tanggal',
-        'No. Referensi',
-        'Sumber Transaksi',
-        'No. Anggota',
-        'Nama Anggota',
-        'Metode & Keterangan',
-        'Kas Masuk',
-        'Kas Keluar',
-        'Saldo Kas Kumulatif (Rp)'
-    ], ';', '"', '\\');
-
     $no = 1;
     foreach ($filteredData as $item) {
-        fputcsv($out, [
+        $km = (float)$item['kas_masuk'];
+        $kk = (float)$item['kas_keluar'];
+        $rows[] = [
             $no++,
             tgl_dmy($item['tanggal']),
             $item['no_transaksi'],
             $item['jenis_transaksi'],
-            $item['no_anggota'],
             $item['nama_anggota'],
-            $item['metode_ket'],
-            $item['kas_masuk'],
-            $item['kas_keluar'],
-            $item['saldo_kumulatif']
-        ], ';', '"', '\\');
+            format_kas_sp_nominal_in_text($item['metode_ket']),
+            $km > 0 ? $km : '',
+            $kk > 0 ? $kk : '',
+            (float)$item['saldo_kumulatif']
+        ];
     }
-
-    fputcsv($out, [], ';', '"', '\\');
-    fputcsv($out, ['', '', '', 'TOTAL PERIODE', '', '', '', $totalMasukPeriode, $totalKeluarPeriode, $saldoAkhirPeriode], ';', '"', '\\');
-    fclose($out);
-    exit;
+    $rows[] = [
+        '_type' => 'total',
+        'cells' => ['', '', '', 'TOTAL PERIODE', '', '', (float)$totalMasukPeriode, (float)$totalKeluarPeriode, (float)$saldoAkhirPeriode]
+    ];
+    xlsx_send_download(
+        'Laporan_Kas_SP_' . date('Ymd_His') . '.xlsx',
+        $metaLines,
+        $headers,
+        $rows,
+        ['sheetName' => 'Laporan Kas SP', 'orientation' => 'landscape', 'centerCols' => [0, 1, 2]]
+    );
 }
 
 include 'header.php';
 ?>
 
-<!-- Header Laporan & Action Buttons -->
-<div class="row" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
-  <div>
-    <h2 style="font-size: 1.45rem; font-weight: 800; color: var(--secondary); margin-bottom: 4px;">
-      Laporan Kas Simpan Pinjam (Kas SP)
-    </h2>
-    <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0;">
-      Konsolidasi otomatis seluruh penerimaan & pengeluaran kas dari modul Transaksi Keuangan SP.
-    </p>
-  </div>
-  <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-    <a href="laporan_kas_sp.php?tgl_mulai=<?= urlencode($tglMulai) ?>&tgl_selesai=<?= urlencode($tglSelesai) ?>&modul=<?= urlencode($filterModul) ?>&arus=<?= urlencode($filterArus) ?>&metode=<?= urlencode($filterMetode) ?>&export=csv" 
-       class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-      Unduh Excel (CSV)
-    </a>
-    <button type="button" class="btn btn-primary" onclick="window.print()">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-      Cetak / Simpan PDF
-    </button>
-  </div>
-</div>
-
 <!-- Print-Only Header Resmi Koperasi -->
+<?php $kopInfo = get_koperasi_info(); ?>
 <div class="print-header">
-  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;">KOPERASI SIMPAN PINJAM GATRA TEKNIKA</h2>
-  <p style="font-size: 0.88rem; margin-bottom: 4px;">Jl. By Pass Sunyaragi No. 45, Cirebon, Jawa Barat &bull; Telp: (0231) 482910</p>
+  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;"><?= strtoupper(htmlspecialchars($kopInfo['nama'])) ?></h2>
+  <p style="font-size: 0.88rem; margin-bottom: 4px;"><?= htmlspecialchars($kopInfo['alamat']) ?><?= !empty($kopInfo['telp']) ? ' &bull; Telp: ' . htmlspecialchars($kopInfo['telp']) : '' ?></p>
   <div style="border-bottom: 2px solid #0f172a; margin: 12px 0;"></div>
   <p style="font-size: 1.05rem; font-weight: 800; text-transform: uppercase; margin: 4px 0;">BUKU LAPORAN KAS TRANSAKSI KEUANGAN SP</p>
   <p style="font-size: 0.85rem; color: #334155;">
-    Periode Pembukuan: <strong><?= tgl_dmy($tglMulai) ?></strong> s/d <strong><?= tgl_dmy($tglSelesai) ?></strong> &bull; Dicetak: <?= tgl_indo(date('Y-m-d'), true) ?>
+    Periode Pembukuan: <strong><?= htmlspecialchars($activeFilterLabel) ?></strong> &bull; Dicetak: <?= tgl_indo(date('Y-m-d'), true) ?>
   </p>
-</div>
-
-<!-- Card Filter Parameter (No-Print) -->
-<div class="card no-print" style="margin-bottom: 14px;">
-  <div class="card-header" style="padding: 14px 20px;">
-    <h3 style="font-size: 1rem; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
-      Filter Parameter Kas SP
-    </h3>
-    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-      <a href="laporan_kas_sp.php?tgl_mulai=<?= date('Y-m-01') ?>&tgl_selesai=<?= date('Y-m-t') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Bulan Ini</a>
-      <a href="laporan_kas_sp.php?tgl_mulai=<?= date('Y-01-01') ?>&tgl_selesai=<?= date('Y-12-31') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Tahun <?= date('Y') ?></a>
-      <a href="laporan_kas_sp.php?tgl_mulai=2020-01-01&tgl_selesai=<?= date('Y-12-31') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Semua Waktu</a>
-      <a href="laporan_kas_sp.php" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Reset</a>
-    </div>
-  </div>
-
-  <form method="GET" action="laporan_kas_sp.php" style="padding: 16px 20px;">
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; align-items: end;">
-      
-      <!-- Dari Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Dari Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_mulai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglMulai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglMulai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Sampai Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Sampai Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_selesai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglSelesai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglSelesai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Modul / Sumber -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Sumber Transaksi SP:</label>
-        <select name="modul" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterModul === 'semua' ? 'selected' : '' ?>>Semua Modul SP</option>
-          <option value="potongan" <?= $filterModul === 'potongan' ? 'selected' : '' ?>>Potongan (Gaji & TPP)</option>
-          <option value="simpanan" <?= $filterModul === 'simpanan' ? 'selected' : '' ?>>Simpanan Anggota</option>
-          <option value="simpanan_pendidikan" <?= $filterModul === 'simpanan_pendidikan' ? 'selected' : '' ?>>Simpanan Pendidikan</option>
-          <option value="pinjaman" <?= $filterModul === 'pinjaman' ? 'selected' : '' ?>>Pencairan Pinjaman</option>
-          <option value="angsuran" <?= $filterModul === 'angsuran' ? 'selected' : '' ?>>Bayar Angsuran</option>
-          <option value="mutasi" <?= $filterModul === 'mutasi' ? 'selected' : '' ?>>Mutasi Antar Kas</option>
-        </select>
-      </div>
-
-      <!-- Arus Kas -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Arus Kas:</label>
-        <select name="arus" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterArus === 'semua' ? 'selected' : '' ?>>Semua (Masuk & Keluar)</option>
-          <option value="masuk" <?= $filterArus === 'masuk' ? 'selected' : '' ?>>Kas Masuk Saja</option>
-          <option value="keluar" <?= $filterArus === 'keluar' ? 'selected' : '' ?>>Kas Keluar Saja</option>
-        </select>
-      </div>
-
-      <!-- Metode Pembayaran -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Metode Pembayaran:</label>
-        <select name="metode" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterMetode === 'semua' ? 'selected' : '' ?>>Semua Metode</option>
-          <option value="Langsung" <?= $filterMetode === 'Langsung' ? 'selected' : '' ?>>Langsung / Tunai</option>
-          <option value="TF" <?= $filterMetode === 'TF' ? 'selected' : '' ?>>TF (Transfer)</option>
-          <option value="Gaji" <?= $filterMetode === 'Gaji' ? 'selected' : '' ?>>Gaji (Potong Gaji)</option>
-          <option value="TPP" <?= $filterMetode === 'TPP' ? 'selected' : '' ?>>TPP (Potong TPP)</option>
-        </select>
-      </div>
-
-      <!-- Tombol Submit Filter -->
-      <div style="margin: 0;">
-        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 9px 16px; font-size: 0.88rem;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          Terapkan Filter
-        </button>
-      </div>
-
-    </div>
-  </form>
-</div>
-
-<!-- Baris Tombol Input Cepat Transaksi SP (1 Baris di Bawah Filter) -->
-<style>
-.kas-sp-quick-actions {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 20px;
-}
-.kas-sp-quick-actions .btn {
-  width: 100%;
-  justify-content: center;
-  padding: 9px 10px;
-  font-size: 0.81rem;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-@media (max-width: 1180px) {
-  .kas-sp-quick-actions {
-    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-  }
-}
-</style>
-<div class="kas-sp-quick-actions no-print">
-  <button type="button" class="btn btn-primary" onclick="openModal('modalKasSimpanan')">
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-    <span>Input Simpanan</span>
-  </button>
-
-  <button type="button" class="btn btn-secondary" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" onclick="openModal('modalKasSetoranPendidikan')">
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    <span>Input Simpanan Pendidikan</span>
-  </button>
-
-  <button type="button" class="btn btn-secondary" style="border: 1px solid #99f6e4; background: #f0fdfa; color: #0f766e;" onclick="openModal('modalKasDaftarPendidikan'); updateKasSpDaftarKalkulasi();">
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z"/></svg>
-    <span>Input Simpanan Pendidikan Baru</span>
-  </button>
-
-  <button type="button" class="btn btn-secondary" style="border: 1px solid #fde68a; background: #fffbeb; color: #92400e;" onclick="openModal('modalKasPinjamanBaru'); updateKasLoanEstimasi();">
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-    <span>Input Pinjaman Baru</span>
-  </button>
-
-  <button type="button" class="btn btn-secondary" style="border: 1px solid #ddd6fe; background: #f5f3ff; color: #5b21b6;" onclick="openModal('modalKasBayarAngsuran')">
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="flex-shrink:0;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
-    <span>Input Pembayaran Angsuran</span>
-  </button>
 </div>
 
 <!-- Main Table: Buku Kas Transaksi Keuangan SP -->
 <div class="card">
-  <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
-    <div>
-      <h3 style="margin: 0; font-weight: 800;">Buku Kas Transaksi Keuangan SP</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-        Menampilkan <strong><?= count($filteredData) ?></strong> transaksi pada periode terpilih
-      </p>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-size: 1.02rem;">Buku Kas Transaksi Keuangan SP</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
+          Menampilkan <strong id="kasSpVisibleCount"><?= count($filteredData) ?></strong><span id="kasSpTotalCountSuffix"></span> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)
+        </p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="kasSpQuickSearch" class="form-control" style="width: 180px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari nama, no bukti, ket...">
+        <button type="button" class="btn btn-secondary" onclick="bukaModalMutasiKasSp()" style="border: 1px solid #0284c7; background: #f0f9ff; color: #0284c7; font-weight: 700;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
+          Mutasi
+        </button>
+        <button type="button" class="btn btn-primary" onclick="openModal('modalKasSimpanan')">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Simpanan
+        </button>
+        <button type="button" class="btn btn-secondary" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" onclick="openModal('modalKasSetoranPendidikan')">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Pendidikan
+        </button>
+        <button type="button" class="btn btn-secondary" style="border: 1px solid #99f6e4; background: #f0fdfa; color: #0f766e;" onclick="openModal('modalKasDaftarPendidikan'); updateKasSpDaftarKalkulasi();">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Pend. Baru
+        </button>
+        <button type="button" class="btn btn-secondary" style="border: 1px solid #fde68a; background: #fffbeb; color: #92400e;" onclick="openModal('modalKasPinjamanBaru'); updateKasLoanEstimasi();">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Pinjaman
+        </button>
+        <button type="button" class="btn btn-secondary" style="border: 1px solid #ddd6fe; background: #f5f3ff; color: #5b21b6;" onclick="openModal('modalKasBayarAngsuran')">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Angsuran
+        </button>
+        <a href="laporan_kas_sp.php?filter_bulan=<?= urlencode(implode(',', $filterBulanArr)) ?>&filter_tahun=<?= urlencode($filterTahun === 'semua' ? 'semua' : (string)$filterTahun) ?>&export=xlsx"
+           class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Unduh Excel (.xlsx)">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Cetak / Simpan PDF">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
+      </div>
     </div>
-    <div class="card-header-actions">
-      <input type="text" class="form-control" style="width: 250px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no bukti, ket..." data-table-search="tableKasSp">
-    </div>
+
+    <form method="GET" action="laporan_kas_sp.php" id="formKasSpFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="filter_bulan" id="hidKasSpFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleKasSpBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="filter_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availableYears) as $yr): ?>
+                <option value="<?= $yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= $yr ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
 
-  <div class="table-freeze-container">
-    <table class="table" id="tableKasSp">
+  <script>
+  // Filter periode kini dipersistensikan di PHP Session (tanpa double-reload!)
+  window.toggleKasSpBulan = function(blnNum, btnEl) {
+    const hid = document.getElementById('hidKasSpFilterBulan');
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
+
+  <div class="table-freeze-container" id="kasSpFreezeContainer">
+    <table class="table table-kas-fit table-cv" id="tableKasSp">
       <thead>
         <tr>
-          <th style="width: 105px;">Tanggal</th>
-          <th style="width: 130px;">No. Bukti / Ref</th>
-          <th>Sumber Transaksi</th>
-          <th>Anggota</th>
-          <th>Metode & Keterangan</th>
-          <th style="text-align: right; width: 140px;">Kas Masuk (Rp)</th>
-          <th style="text-align: right; width: 140px;">Kas Keluar (Rp)</th>
-          <th style="text-align: right; width: 155px;">Saldo Kas (Rp)</th>
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 1%; white-space: nowrap;">
+            <div class="th-excel-wrap">
+              <span>Tanggal</span>
+              <button type="button" class="excel-th-btn no-print" title="Sort & Filter Tanggal" aria-label="Sort & Filter Tanggal">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th style="width: 1%; white-space: nowrap;">No. Bukti</th>
+          <th class="th-excel-filter" data-excel-col="sumber" data-excel-label="Transaksi" style="width: 14%;">
+            <div class="th-excel-wrap">
+              <span>Transaksi</span>
+              <button type="button" class="excel-th-btn no-print" title="Sort & Filter Transaksi" aria-label="Sort & Filter Transaksi">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Anggota" style="width: 18%;">
+            <div class="th-excel-wrap">
+              <span>Anggota</span>
+              <button type="button" class="excel-th-btn no-print" title="Sort & Filter Anggota" aria-label="Sort & Filter Anggota">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th style="width: 22%;">Keterangan</th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Masuk</th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Keluar</th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Saldo</th>
+          <th class="no-print" style="text-align: center; width: 62px; white-space: nowrap;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <!-- Baris Saldo Awal Periode -->
         <tr style="background-color: #f8fafc; font-weight: 700; border-bottom: 2px solid #e2e8f0;">
-          <td><?= tgl_dmy($tglMulai) ?></td>
-          <td><span class="badge badge-neutral" style="font-size:0.75rem;">SALDO-AWAL</span></td>
+          <td style="white-space: nowrap;"><?= tgl_dmy($tglMulai) ?></td>
+          <td style="white-space: nowrap;"><span class="badge badge-neutral" style="font-size:0.75rem;">SALDO-AWAL</span></td>
           <td colspan="3" style="color: var(--secondary);">
             <em>Saldo Kas SP sebelum periode <?= tgl_dmy($tglMulai) ?></em>
           </td>
-          <td class="table-amount">-</td>
-          <td class="table-amount">-</td>
+          <td class="table-amount"></td>
+          <td class="table-amount"></td>
           <td class="table-amount text-blue" style="font-weight: 800; font-size: 0.95rem;">
             <?= nominal($saldoAwalPeriode) ?>
           </td>
+          <td class="no-print"></td>
         </tr>
 
         <?php if (empty($filteredData)): ?>
           <tr>
-            <td colspan="8" style="text-align: center; padding: 36px; color: var(--text-subtle);">
+            <td colspan="9" style="text-align: center; padding: 36px; color: var(--text-subtle);">
               Tidak ada catatan transaksi keuangan SP yang cocok dengan filter pada periode ini.
             </td>
           </tr>
@@ -868,40 +1020,45 @@ include 'header.php';
             if ($row['modul'] === 'potongan') {
                 $badgeColor = 'badge-purple';
             } elseif ($row['modul'] === 'simpanan') {
-                $badgeColor = ($row['sub_jenis'] === 'sukarela' && $keluar > 0) ? 'badge-danger' : 'badge-success';
+                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-success';
             } elseif ($row['modul'] === 'simpanan_pendidikan') {
-                $badgeColor = 'badge-purple';
+                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-purple';
             } elseif ($row['modul'] === 'pinjaman') {
                 $badgeColor = ($row['sub_jenis'] === 'asuransi') ? 'badge-info' : 'badge-warning';
             } elseif ($row['modul'] === 'angsuran') {
-                $badgeColor = 'badge-info';
+                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-info';
             } elseif ($row['modul'] === 'mutasi') {
                 $badgeColor = 'badge-warning';
             }
+            $sumberFilterVal = match($row['modul']) {
+                'mutasi' => 'Mutasi',
+                'angsuran' => 'Angsuran',
+                'simpanan_pendidikan' => 'Pendidikan',
+                default => $row['jenis_transaksi']
+            };
           ?>
-            <tr>
-              <td><?= tgl_dmy($row['tanggal']) ?></td>
+            <tr class="kas-sp-data-row"
+                data-tanggal="<?= htmlspecialchars(tgl_dmy($row['tanggal'])) ?>"
+                data-tanggal-ymd="<?= htmlspecialchars($row['tanggal']) ?>"
+                data-sumber="<?= htmlspecialchars($sumberFilterVal) ?>"
+                data-nama="<?= htmlspecialchars($row['nama_anggota']) ?>">
+              <td class="nw"><?= tgl_dmy($row['tanggal']) ?></td>
+              <td class="nw"><strong class="c-sec nw"><?= htmlspecialchars($row['no_transaksi']) ?></strong></td>
+              <td><span class="badge <?= $badgeColor ?> fw-7"><?= htmlspecialchars($row['jenis_transaksi']) ?></span></td>
               <td>
-                <strong style="color: var(--secondary); font-size: 0.85rem;"><?= htmlspecialchars($row['no_transaksi']) ?></strong>
-              </td>
-              <td>
-                <span class="badge <?= $badgeColor ?>" style="font-size: 0.75rem; font-weight: 700;">
-                  <?= htmlspecialchars($row['jenis_transaksi']) ?>
-                </span>
-              </td>
-              <td>
-                <?php if ($row['modul'] === 'potongan' && !empty($row['potongan_key'])): ?>
-                  <button type="button"
-                          onclick="openRincianPotonganKasSp('<?= htmlspecialchars($row['potongan_key']) ?>')"
-                          class="btn btn-outline btn-sm"
-                          style="padding: 4px 10px; font-size: 0.8rem; font-weight: 700; color: #1e40af; border-color: #bfdbfe; background: #eff6ff; display: inline-flex; align-items: center; gap: 5px;"
+                <?php if ($row['modul'] === 'potongan' && !empty($row['pot_tgl'])): ?>
+                  <button type="button" class="btn btn-outline btn-sm btn-rincian-pot"
+                          data-tgl="<?= htmlspecialchars($row['pot_tgl']) ?>"
+                          data-sumber="<?= htmlspecialchars($row['pot_sumber']) ?>"
+                          data-bt="<?= htmlspecialchars($row['pot_bt']) ?>"
+                          data-bukti="<?= htmlspecialchars($row['no_transaksi']) ?>"
+                          data-ket="<?= htmlspecialchars($row['metode_ket']) ?>"
+                          style="padding:4px 10px;font-size:.8rem;font-weight:700;color:#1e40af;border-color:#bfdbfe;background:#eff6ff;display:inline-flex;align-items:center;gap:5px"
                           title="Klik untuk melihat rincian anggota & transaksi (<?= htmlspecialchars($row['no_anggota']) ?>)">
-                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                    Lihat Rincian
+                    <svg class="ico"><use href="#i-eye"/></svg> Lihat Rincian
                   </button>
                 <?php else: ?>
-                  <strong style="font-size: 0.88rem;"><?= htmlspecialchars($row['nama_anggota']) ?></strong>
-                  <div style="font-size: 0.74rem; color: var(--text-muted);"><?= htmlspecialchars($row['no_anggota']) ?></div>
+                  <strong class="fw-6"><?= htmlspecialchars($row['nama_anggota']) ?></strong>
                 <?php endif; ?>
               </td>
               <td>
@@ -910,55 +1067,51 @@ include 'header.php';
                     <?php
                       $metode = trim($row['metode_raw'] ?? '');
                       $isTpp = (stripos($metode, 'tpp') !== false);
-                      $pillBg = $isTpp ? '#fef3c7' : '#f3e8ff';
-                      $pillColor = $isTpp ? '#92400e' : '#6b21a8';
                     ?>
-                    <span class="badge" style="font-size: 0.78rem; padding: 3px 9px; font-weight: 700; background: <?= $pillBg ?>; color: <?= $pillColor ?>;">
-                      <?= htmlspecialchars($row['metode_ket']) ?>
-                    </span>
+                    <span class="badge fw-7" style="font-size:.78rem;padding:3px 9px;background:<?= $isTpp ? '#fef3c7' : '#f3e8ff' ?>;color:<?= $isTpp ? '#92400e' : '#6b21a8' ?>"><?= htmlspecialchars(format_kas_sp_nominal_in_text($row['metode_ket'])) ?></span>
                   <?php else: ?>
-                    <?php 
+                    <?php
                       $metode = trim($row['metode_raw'] ?? '');
-                      $ketClean = trim($row['metode_ket'] ?? '');
                       $badgeText = '';
-                      if ($metode === 'Langsung' || strpos($metode, 'Langsung') !== false):
-                        $badgeText = 'Langsung'; ?>
-                        <span class="badge badge-success" style="font-size: 0.7rem; padding: 2px 6px;">Langsung</span>
-                    <?php elseif ($metode === 'TF' || strpos($metode, 'TF') !== false):
-                        $badgeText = 'TF'; ?>
-                        <span class="badge badge-info" style="font-size: 0.7rem; padding: 2px 6px;">TF</span>
-                    <?php elseif ($metode === 'Gaji' || strpos($metode, 'Gaji') !== false):
-                        $badgeText = 'Gaji'; ?>
-                        <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Gaji</span>
-                    <?php elseif ($metode === 'TPP' || strpos($metode, 'TPP') !== false):
-                        $badgeText = 'TPP'; ?>
-                        <span class="badge" style="font-size: 0.7rem; padding: 2px 6px; background:#f3e8ff; color:#7e22ce;">TPP</span>
+                      if ($metode === 'TF' || stripos($metode, 'TF') !== false):
+                        $badgeText = 'TF'; ?><span class="badge badge-info" style="font-size:.7rem;padding:2px 6px">TF</span>
+                    <?php elseif ($metode === 'Gaji' || stripos($metode, 'Gaji') !== false):
+                        $badgeText = 'Gaji'; ?><span class="badge badge-warning" style="font-size:.7rem;padding:2px 6px">Gaji</span>
+                    <?php elseif ($metode === 'TPP' || stripos($metode, 'TPP') !== false):
+                        $badgeText = 'TPP'; ?><span class="badge" style="font-size:.7rem;padding:2px 6px;background:#f3e8ff;color:#7e22ce">TPP</span>
                     <?php endif; ?>
-                    <?php if ($ketClean !== '' && strcasecmp($ketClean, $badgeText) !== 0): ?>
-                      <span style="font-size: 0.82rem; color: var(--text-main); margin-left: 4px;">
-                        <?= htmlspecialchars($ketClean) ?>
-                      </span>
-                    <?php endif; ?>
+                    <?php $ketClean = clean_kas_sp_ket_after_badge($row['metode_ket'] ?? '', $badgeText); ?>
+                    <?php if ($ketClean !== ''): ?><span style="color:var(--text-main)<?= $badgeText !== '' ? ';margin-left:4px' : '' ?>"><?= htmlspecialchars($ketClean) ?></span><?php endif; ?>
                   <?php endif; ?>
                 </div>
               </td>
-              
-              <!-- Kas Masuk -->
-              <td class="table-amount <?= $masuk > 0 ? 'text-green' : '' ?>" style="font-weight: 700;">
-                <?= $masuk > 0 ? nominal($masuk) : '-' ?>
-              </td>
-
-              <!-- Kas Keluar -->
-              <td class="table-amount <?= $keluar > 0 ? 'text-red' : '' ?>" style="font-weight: 700;">
-                <?= $keluar > 0 ? nominal($keluar) : '-' ?>
-              </td>
-
-              <!-- Saldo Kumulatif -->
-              <td class="table-amount" style="font-weight: 800; color: var(--secondary);">
-                <?= nominal($row['saldo_kumulatif']) ?>
+              <td class="table-amount fw-7 nw <?= $masuk > 0 ? 'text-green' : '' ?>"><?= $masuk > 0 ? nominal($masuk) : '' ?></td>
+              <td class="table-amount fw-7 nw <?= $keluar > 0 ? 'text-red' : '' ?>"><?= $keluar > 0 ? nominal($keluar) : '' ?></td>
+              <td class="table-amount fw-8 c-sec nw"><?= nominal($row['saldo_kumulatif']) ?></td>
+              <td class="no-print tc nw">
+                <?php if ($row['modul'] !== 'potongan' && !empty($row['ref_id'])):
+                  $editUrl = match($row['modul']) {
+                      'simpanan' => 'simpanan.php?edit_id=' . (int)$row['ref_id'],
+                      'angsuran' => 'angsuran.php?edit_id=' . (int)$row['ref_id'],
+                      'simpanan_pendidikan' => 'simpanan_pendidikan.php',
+                      'pinjaman' => 'pinjaman.php',
+                      'mutasi' => 'kas_umum.php',
+                      default => 'laporan_kas_sp.php'
+                  };
+                ?>
+                  <div class="act-grp-xs">
+                    <a href="<?= htmlspecialchars($editUrl) ?>" class="btn btn-secondary btn-sm btn-act-sec" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-pencil"/></svg></a>
+                    <button type="button" class="btn btn-secondary btn-sm btn-act-sec-del" data-del-mod="<?= htmlspecialchars($row['modul']) ?>" data-del-id="<?= (int)$row['ref_id'] ?>" data-del-lbl="<?= htmlspecialchars($row['jenis_transaksi'] . ' - ' . $row['nama_anggota']) ?>" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button>
+                  </div>
+                <?php endif; ?>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="kasSpFilterEmptyRow" style="display: none;">
+            <td colspan="9" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+              Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
+            </td>
+          </tr>
         <?php endif; ?>
       </tbody>
 
@@ -966,7 +1119,7 @@ include 'header.php';
       <tfoot>
         <tr style="background: #f1f5f9; font-weight: 800; border-top: 2px solid #cbd5e1;">
           <td colspan="5" style="padding: 14px 18px; text-transform: uppercase;">
-            TOTAL ARUS KAS PERIODE INI (<?= tgl_dmy($tglMulai) ?> s/d <?= tgl_dmy($tglSelesai) ?>)
+            TOTAL ARUS KAS PERIODE INI (<?= htmlspecialchars($activeFilterLabel) ?>)
           </td>
           <td class="table-amount text-green" style="font-size: 0.98rem;">
             <?= nominal($totalMasukPeriode) ?>
@@ -977,10 +1130,28 @@ include 'header.php';
           <td class="table-amount text-blue" style="font-size: 1.05rem;">
             <?= nominal($saldoAkhirPeriode) ?>
           </td>
+          <td class="no-print"></td>
         </tr>
       </tfoot>
     </table>
   </div>
+
+  <form method="POST" action="laporan_kas_sp.php" id="formHapusTxKasSp" style="display: none;">
+    <?= csrf_field() ?>
+    <input type="hidden" name="action" value="hapus_transaksi_sp">
+    <input type="hidden" name="modul" id="hapus_tx_sp_modul">
+    <input type="hidden" name="ref_id" id="hapus_tx_sp_ref_id">
+  </form>
+  <script>
+  window.hapusTransaksiKasSp = function(modul, refId, label) {
+    showAppConfirm('Apakah Anda yakin ingin menghapus transaksi: ' + label + '?', function() {
+      document.getElementById('hapus_tx_sp_modul').value = modul;
+      document.getElementById('hapus_tx_sp_ref_id').value = refId;
+      document.getElementById('formHapusTxKasSp').submit();
+    }, 'Hapus Transaksi Kas SP', 'Ya, Hapus');
+  };
+  </script>
+  <div id="kasSpPaginationBar" class="table-pagination-bar no-print" style="display: none;"></div>
 </div>
 
 <!-- Modal Rincian Transaksi Potongan -->
@@ -1015,7 +1186,7 @@ include 'header.php';
               <th style="width: 145px;">No. Ref / Jenis</th>
               <th>Anggota</th>
               <th>Rincian</th>
-              <th style="text-align: right; width: 135px;">Nominal (Rp)</th>
+              <th style="text-align: right; width: 135px;">Nominal</th>
             </tr>
           </thead>
           <tbody id="rincian_pot_tbody"></tbody>
@@ -1032,10 +1203,47 @@ include 'header.php';
 </div>
 
 <script>
-const potonganDetailStore = <?= json_encode($potonganDetailStore ?? [], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+// Cache client-side untuk Rincian Potongan Kas SP (dimuat on-demand via AJAX, hemat ~710 KB JSON!)
+const potonganDetailCache = {};
 
-function openRincianPotonganKasSp(key) {
-  const data = potonganDetailStore[key];
+function openRincianPotonganKasSpBtn(btn) {
+  const tgl = btn.getAttribute('data-tgl') || '';
+  const sumber = btn.getAttribute('data-sumber') || 'gaji';
+  const bt = btn.getAttribute('data-bt') || '';
+  const bukti = btn.getAttribute('data-bukti') || '-';
+  const ket = btn.getAttribute('data-ket') || '';
+  const cacheKey = tgl + '|' + sumber + '|' + bt;
+
+  if (potonganDetailCache[cacheKey]) {
+    renderRincianPotonganModal(potonganDetailCache[cacheKey]);
+    return;
+  }
+
+  document.getElementById('rincian_pot_nobukti').textContent = bukti;
+  document.getElementById('rincian_pot_tgl').textContent = tgl;
+  document.getElementById('rincian_pot_ket').textContent = ket;
+  document.getElementById('rincian_pot_total').textContent = 'Memuat...';
+  document.getElementById('rincian_pot_count').textContent = '...';
+  document.getElementById('rincian_pot_tbody').innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-muted);">Memuat rincian transaksi potongan...</td></tr>';
+  openModal('modalRincianPotonganKasSp');
+
+  const qs = new URLSearchParams({ type: 'potongan_batch', tgl, sumber, bt, no_bukti: bukti, ket });
+  fetch('ajax_detail.php?' + qs.toString())
+    .then(r => r.json())
+    .then(data => {
+      if (!data || data.error) {
+        document.getElementById('rincian_pot_tbody').innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--danger);">Gagal memuat rincian.</td></tr>';
+        return;
+      }
+      potonganDetailCache[cacheKey] = data;
+      renderRincianPotonganModal(data);
+    })
+    .catch(() => {
+      document.getElementById('rincian_pot_tbody').innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--danger);">Gagal memuat rincian.</td></tr>';
+    });
+}
+
+function renderRincianPotonganModal(data) {
   if (!data) return;
 
   document.getElementById('rincian_pot_nobukti').textContent = data.no_bukti;
@@ -1048,62 +1256,47 @@ function openRincianPotonganKasSp(key) {
   tbody.innerHTML = '';
 
   if (data.items && data.items.length > 0) {
+    const frag = document.createDocumentFragment();
     data.items.forEach((it, idx) => {
       const tr = document.createElement('tr');
-
-      const tdNo = document.createElement('td');
-      tdNo.style.textAlign = 'center';
-      tdNo.textContent = idx + 1;
-
-      const tdTgl = document.createElement('td');
-      tdTgl.style.whiteSpace = 'nowrap';
-      tdTgl.textContent = it.tanggal;
-
+      const tdNo = document.createElement('td'); tdNo.style.textAlign = 'center'; tdNo.textContent = idx + 1;
+      const tdTgl = document.createElement('td'); tdTgl.style.whiteSpace = 'nowrap'; tdTgl.textContent = it.tanggal;
       const tdJenis = document.createElement('td');
-      const strongRef = document.createElement('strong');
-      strongRef.style.fontSize = '0.82rem';
-      strongRef.textContent = it.no_transaksi;
-      const divJns = document.createElement('div');
-      divJns.style.fontSize = '0.74rem';
-      divJns.style.color = 'var(--text-muted)';
-      divJns.textContent = it.jenis_transaksi;
-      tdJenis.appendChild(strongRef);
-      tdJenis.appendChild(divJns);
-
+      const strongRef = document.createElement('strong'); strongRef.style.fontSize = '0.82rem'; strongRef.textContent = it.no_transaksi;
+      const divJns = document.createElement('div'); divJns.style.fontSize = '0.74rem'; divJns.style.color = 'var(--text-muted)'; divJns.textContent = it.jenis_transaksi;
+      tdJenis.appendChild(strongRef); tdJenis.appendChild(divJns);
       const tdAnggota = document.createElement('td');
-      const strongNama = document.createElement('strong');
-      strongNama.textContent = it.nama_anggota;
-      const divNo = document.createElement('div');
-      divNo.style.fontSize = '0.74rem';
-      divNo.style.color = 'var(--text-muted)';
-      divNo.textContent = it.no_anggota;
+      const strongNama = document.createElement('strong'); strongNama.textContent = it.nama_anggota;
       tdAnggota.appendChild(strongNama);
-      tdAnggota.appendChild(divNo);
-
-      const tdKet = document.createElement('td');
-      tdKet.style.fontSize = '0.8rem';
-      tdKet.style.color = 'var(--text-muted)';
-      tdKet.textContent = it.keterangan;
-
-      const tdNom = document.createElement('td');
-      tdNom.className = 'table-amount text-green';
-      tdNom.style.fontWeight = '700';
-      tdNom.textContent = it.nominal;
-
-      tr.appendChild(tdNo);
-      tr.appendChild(tdTgl);
-      tr.appendChild(tdJenis);
-      tr.appendChild(tdAnggota);
-      tr.appendChild(tdKet);
-      tr.appendChild(tdNom);
-      tbody.appendChild(tr);
+      const tdKet = document.createElement('td'); tdKet.style.fontSize = '0.8rem'; tdKet.style.color = 'var(--text-muted)'; tdKet.textContent = it.keterangan;
+      const tdNom = document.createElement('td'); tdNom.className = 'table-amount text-green'; tdNom.style.fontWeight = '700'; tdNom.textContent = it.nominal;
+      tr.appendChild(tdNo); tr.appendChild(tdTgl); tr.appendChild(tdJenis); tr.appendChild(tdAnggota); tr.appendChild(tdKet); tr.appendChild(tdNom);
+      frag.appendChild(tr);
     });
+    tbody.appendChild(frag);
   } else {
     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-subtle);">Tidak ada rincian transaksi.</td></tr>';
   }
 
   openModal('modalRincianPotonganKasSp');
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+  const tbodyKasSp = document.querySelector('#tableKasSp tbody');
+  if (tbodyKasSp) {
+    tbodyKasSp.addEventListener('click', function(e) {
+      const rincianBtn = e.target.closest('button.btn-rincian-pot');
+      if (rincianBtn) {
+        openRincianPotonganKasSpBtn(rincianBtn);
+        return;
+      }
+      const delBtn = e.target.closest('button[data-del-id]');
+      if (delBtn) {
+        hapusTransaksiKasSp(delBtn.getAttribute('data-del-mod'), parseInt(delBtn.getAttribute('data-del-id'), 10), delBtn.getAttribute('data-del-lbl'));
+      }
+    });
+  }
+});
 </script>
 
 <!-- ========================================================================= -->
@@ -1116,6 +1309,7 @@ function openRincianPotonganKasSp(key) {
       <button type="button" class="modal-close-btn" onclick="closeModal('modalKasSimpanan')">&times;</button>
     </div>
     <form method="POST" action="laporan_kas_sp.php" id="formKasSimpanan">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="tambah_simpanan">
       <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
       <div class="modal-body">
@@ -1133,18 +1327,7 @@ function openRincianPotonganKasSp(key) {
                 <input type="text" id="kasSimpAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="kasSimpAnggotaList" style="max-height: 220px; overflow-y: auto;">
-              <div class="kas-simp-anggota-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
-              <?php foreach ($daftarAnggota as $ag):
-                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
-              ?>
-                <div class="kas-simp-anggota-opt" data-id="<?= $ag['id'] ?>" data-nama="<?= htmlspecialchars($ag['nama']) ?>" data-no="<?= htmlspecialchars($ag['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
-                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong></div>
-                </div>
-              <?php endforeach; ?>
-              <div id="kasSimpAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok dengan pencarian.</div>
-            </div>
+            <div id="kasSimpAnggotaList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -1157,7 +1340,7 @@ function openRincianPotonganKasSp(key) {
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="sukarela">
-              <span class="radio-pill-text">Simpanan Sukarela</span>
+              <span class="radio-pill-text">Simpanan Manasuka</span>
             </label>
             <label class="radio-pill-box">
               <input type="radio" name="jenis_simpanan" value="pokok">
@@ -1198,29 +1381,8 @@ function openRincianPotonganKasSp(key) {
         </div>
 
         <div class="form-group">
-          <label class="form-label" style="font-weight: 600; display: block; margin-bottom: 6px;">Keterangan / Metode Transaksi</label>
-          <div class="radio-pill-group">
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Langsung">
-              <span class="radio-pill-text">Langsung</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TF">
-              <span class="radio-pill-text">TF (Transfer)</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="Gaji">
-              <span class="radio-pill-text">Potong Gaji</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="TPP">
-              <span class="radio-pill-text">Potong TPP</span>
-            </label>
-            <label class="radio-pill-box">
-              <input type="radio" name="keterangan" value="" checked>
-              <span class="radio-pill-text" style="color: var(--text-muted);">- Kosong / Bebas -</span>
-            </label>
-          </div>
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
         </div>
       </div>
       <div class="modal-footer">
@@ -1247,6 +1409,7 @@ function openRincianPotonganKasSp(key) {
       <button type="button" class="modal-close-btn" onclick="closeModal('modalKasSetoranPendidikan')">&times;</button>
     </div>
     <form method="POST" action="laporan_kas_sp.php" id="formKasSetoranPendidikan">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="bayar_setoran_sp">
       <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
       <div class="modal-body">
@@ -1264,43 +1427,7 @@ function openRincianPotonganKasSp(key) {
                 <input type="text" id="kasSpSetorSearch" class="form-control form-control-sm" placeholder="Ketik no. rekening atau nama anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="kasSpSetorList" style="max-height: 230px; overflow-y: auto;">
-              <div class="kas-sp-setor-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
-              <?php foreach ($daftarSpAktif as $sp):
-                $sKey = strtolower($sp['no_rekening'] . ' ' . $sp['nama_anggota'] . ' ' . $sp['no_anggota']);
-                $isKomplit = ($sp['status'] === 'lunas') || ((int)$sp['total_setoran_kali'] >= (int)$sp['tenor_bulan']);
-              ?>
-                <div class="kas-sp-setor-opt"
-                     data-id="<?= $sp['id'] ?>"
-                     data-rekening="<?= htmlspecialchars($sp['no_rekening']) ?>"
-                     data-nama="<?= htmlspecialchars($sp['nama_anggota']) ?>"
-                     data-target="<?= $sp['target_dana'] ?>"
-                     data-tenor="<?= $sp['tenor_bulan'] ?>"
-                     data-setoran="<?= $sp['setoran_bulanan'] ?>"
-                     data-kali="<?= (int)$sp['total_setoran_kali'] ?>"
-                     data-setoranke="<?= $sp['total_setoran_kali'] + 1 ?>"
-                     data-komplit="<?= $isKomplit ? '1' : '0' ?>"
-                     data-text="<?= htmlspecialchars($sKey) ?>"
-                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?></span>
-                    <?php if ($isKomplit): ?>
-                      <span class="badge badge-warning" style="font-size: 0.74rem; font-weight: 700;">Lunas (<?= $sp['total_setoran_kali'] ?>/<?= $sp['tenor_bulan'] ?>)</span>
-                    <?php else: ?>
-                      <span class="badge badge-info" style="font-size: 0.74rem; font-weight: 700;">ke-<?= $sp['total_setoran_kali'] + 1 ?>/<?= $sp['tenor_bulan'] ?></span>
-                    <?php endif; ?>
-                  </div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
-                    <?php if ($isKomplit): ?>
-                      Target Simpanan: <strong style="color: #b45309;"><?= rupiah($sp['target_dana']) ?></strong> (Siap Diambil)
-                    <?php else: ?>
-                      Setoran: <strong style="color: var(--primary);"><?= rupiah($sp['setoran_bulanan']) ?>/bln</strong>
-                    <?php endif; ?>
-                  </div>
-                </div>
-              <?php endforeach; ?>
-              <div id="kasSpSetorEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada rekening aktif yang cocok.</div>
-            </div>
+            <div id="kasSpSetorList" style="max-height: 230px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -1330,20 +1457,9 @@ function openRincianPotonganKasSp(key) {
           </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-col form-group">
-            <label class="form-label">Keterangan Metode *</label>
-            <select name="keterangan" class="form-select" required>
-              <option value="Langsung">Langsung (Kasir Tunai)</option>
-              <option value="TF">TF (Transfer Bank)</option>
-              <option value="Gaji">Gaji (Potong Gaji)</option>
-              <option value="TPP">TPP (Potong TPP)</option>
-            </select>
-          </div>
-          <div class="form-col form-group">
-            <label class="form-label">Catatan Tambahan (Opsional)</label>
-            <input type="text" name="catatan" class="form-control" placeholder="Contoh: Bukti slip transfer BJB">
-          </div>
+        <div class="form-group">
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
         </div>
       </div>
       <div class="modal-footer">
@@ -1370,6 +1486,7 @@ function openRincianPotonganKasSp(key) {
       <button type="button" class="modal-close-btn" onclick="closeModal('modalKasDaftarPendidikan')">&times;</button>
     </div>
     <form method="POST" action="laporan_kas_sp.php" id="formKasDaftarPendidikan">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="daftar_peserta_sp">
       <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
       <div class="modal-body">
@@ -1387,18 +1504,7 @@ function openRincianPotonganKasSp(key) {
                 <input type="text" id="kasSpDaftarSearch" class="form-control form-control-sm" placeholder="Ketik nama atau No. Anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="kasSpDaftarList" style="max-height: 220px; overflow-y: auto;">
-              <div class="kas-sp-daftar-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
-              <?php foreach ($daftarAnggota as $ag):
-                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
-              ?>
-                <div class="kas-sp-daftar-opt" data-id="<?= $ag['id'] ?>" data-nama="<?= htmlspecialchars($ag['nama']) ?>" data-no="<?= htmlspecialchars($ag['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
-                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">No: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong> &bull; <?= htmlspecialchars($ag['pekerjaan'] ?? 'Anggota') ?></div>
-                </div>
-              <?php endforeach; ?>
-              <div id="kasSpDaftarEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok.</div>
-            </div>
+            <div id="kasSpDaftarList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
 
@@ -1447,8 +1553,8 @@ function openRincianPotonganKasSp(key) {
             </div>
           </div>
           <div class="form-col form-group">
-            <label class="form-label">Tujuan / Keterangan (Opsional)</label>
-            <input type="text" name="keterangan" class="form-control" placeholder="Contoh: Persiapan biaya masuk sekolah anak">
+            <label class="form-label">Keterangan</label>
+            <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
           </div>
         </div>
       </div>
@@ -1467,105 +1573,96 @@ function openRincianPotonganKasSp(key) {
 <!-- 4. MODAL INPUT PINJAMAN BARU                                              -->
 <!-- ========================================================================= -->
 <div class="modal-overlay" id="modalKasPinjamanBaru">
-  <div class="modal-card" style="max-width: 620px;">
-    <div class="modal-header">
+  <div class="modal-card modal-compact-kas" style="max-width: 600px;">
+    <div class="modal-header" style="padding: 13px 20px;">
       <h3>Penerbitan Pinjaman Baru</h3>
       <button type="button" class="modal-close-btn" onclick="closeModal('modalKasPinjamanBaru')">&times;</button>
     </div>
     <form method="POST" action="laporan_kas_sp.php" id="formKasPinjamanBaru">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="tambah_pinjaman">
       <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
-      <div class="modal-body">
-        <div class="form-group" style="position: relative;">
-          <label class="form-label">Pilih Anggota Peminjam *</label>
+      <div class="modal-body" style="padding: 14px 20px; max-height: 82vh;">
+        <div class="form-group" style="position: relative; margin-bottom: 10px;">
+          <label class="form-label" style="margin-bottom: 4px;">Pilih Anggota Peminjam *</label>
           <input type="hidden" name="anggota_id" id="hidden_kas_pinj_anggota_id" required>
-          <div id="kasPinjAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+          <div id="kasPinjAnggotaTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 6px 12px; background: #fff; user-select: none;">
             <span id="kasPinjAnggotaTriggerText" style="color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-- Cari & Pilih Anggota Peminjam --</span>
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </div>
           <div id="kasPinjAnggotaMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
-            <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
               <div style="position: relative; display: flex; align-items: center;">
                 <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                 <input type="text" id="kasPinjAnggotaSearch" class="form-control form-control-sm" placeholder="Ketik nama atau nomor anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="kasPinjAnggotaList" style="max-height: 220px; overflow-y: auto;">
-              <div class="kas-pinj-anggota-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
-              <?php foreach ($daftarAnggota as $ag):
-                $sKey = strtolower($ag['no_anggota'] . ' ' . $ag['nama']);
-              ?>
-                <div class="kas-pinj-anggota-opt" data-id="<?= $ag['id'] ?>" data-nama="<?= htmlspecialchars($ag['nama']) ?>" data-no="<?= htmlspecialchars($ag['no_anggota']) ?>" data-text="<?= htmlspecialchars($sKey) ?>" style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
-                  <div style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($ag['nama']) ?></div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">No. Anggota: <strong style="color: var(--primary);"><?= htmlspecialchars($ag['no_anggota']) ?></strong></div>
-                </div>
-              <?php endforeach; ?>
-              <div id="kasPinjAnggotaEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada anggota yang cocok.</div>
-            </div>
+            <div id="kasPinjAnggotaList" style="max-height: 200px; overflow-y: auto;"></div>
           </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-col form-group">
-            <label class="form-label">Jumlah / Plafon Pinjaman (Rp) *</label>
-            <input type="text" id="kas_calc_jumlah" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" required style="font-weight: 700; color: var(--secondary);">
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Jumlah / Plafon Pinjaman (Rp) *</label>
+            <input type="text" id="kas_calc_jumlah" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" required style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
           </div>
-          <div class="form-col form-group">
-            <label class="form-label">Jangka Waktu (Tenor) *</label>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Asuransi Pinjaman (Rp)</label>
+            <input type="text" id="kas_calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+          </div>
+        </div>
+
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Jangka Waktu (Tenor) *</label>
             <div style="position: relative; display: flex; align-items: center;">
-              <input type="number" id="kas_calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="updateKasLoanEstimasi();" onchange="updateKasLoanEstimasi();" required style="padding-right: 60px; font-weight: 700;">
-              <span style="position: absolute; right: 12px; font-weight: 600; color: var(--text-muted); pointer-events: none;">Bulan</span>
+              <input type="number" id="kas_calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="updateKasLoanEstimasi();" onchange="updateKasLoanEstimasi();" required style="padding: 7px 56px 7px 10px; font-weight: 700;">
+              <span style="position: absolute; right: 10px; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); pointer-events: none;">Bulan</span>
             </div>
           </div>
-        </div>
-
-        <div class="form-row">
-          <div class="form-col form-group">
-            <label class="form-label">Bunga Pinjaman (% / Bulan) *</label>
-            <input type="number" id="kas_calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" oninput="updateKasLoanEstimasi();" required style="font-weight: 700;">
-          </div>
-          <div class="form-col form-group">
-            <label class="form-label">Asuransi Pinjaman (Rp)</label>
-            <input type="text" id="kas_calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" style="font-weight: 700; color: var(--secondary);">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Bunga Pinjaman (% / Bulan) *</label>
+            <input type="number" id="kas_calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" oninput="updateKasLoanEstimasi();" required style="font-weight: 700; padding: 7px 10px;">
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Tanggal Pencairan *</label>
-          <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-            <input type="text" name="tanggal_pengajuan" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
-            <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
-              <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-            </button>
-            <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+        <div class="modal-grid-2-fixed">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Tanggal Pencairan *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal_pengajuan" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding: 7px 36px 7px 10px; font-weight: 600;">
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 4px 6px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
+            <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan..." style="padding: 7px 10px;">
           </div>
         </div>
 
-        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 16px; margin-bottom: 16px;">
-          <h4 style="font-size:0.8rem; font-weight:700; color:var(--secondary); margin-bottom:8px; text-transform:uppercase;">Rincian Estimasi Cicilan Bulanan:</h4>
-          <div style="display:grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 0.84rem;">
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 0;">
+          <h4 style="font-size:0.74rem; font-weight:700; color:var(--secondary); margin-bottom:6px; text-transform:uppercase;">Rincian Estimasi Cicilan Bulanan:</h4>
+          <div style="display:grid; grid-template-columns: repeat(2, 1fr); gap: 5px 12px; font-size: 0.8rem;">
             <div>Pokok / Bulan: <strong id="kas_sim_pokok" class="text-blue">Rp 0</strong></div>
             <div>Bunga / Bulan: <strong id="kas_sim_bunga" class="text-blue">Rp 0</strong></div>
             <div>Biaya Asuransi: <strong id="kas_sim_asuransi" class="text-green">Rp 0</strong></div>
             <div>Tenor Pinjaman: <strong id="kas_sim_tenor" class="text-secondary">12 Bulan</strong></div>
-            <div style="grid-column: span 2; border-top: 1px solid var(--border-color); padding-top: 8px;">
-              Cicilan Total Per Bulan: <strong id="kas_sim_total_bulan" style="font-size:1rem; color:var(--primary);">Rp 0</strong>
+            <div style="border-top: 1px solid var(--border-color); padding-top: 6px;">
+              Cicilan / Bulan: <strong id="kas_sim_total_bulan" style="font-size:0.92rem; color:var(--primary);">Rp 0</strong>
             </div>
-            <div style="grid-column: span 2; font-size: 0.78rem; color: var(--text-muted);">
-              Total Pengembalian: <span id="kas_sim_total_kembali" style="font-weight:700; color:var(--secondary);">Rp 0</span>
+            <div style="border-top: 1px solid var(--border-color); padding-top: 6px; font-size: 0.78rem; color: var(--text-muted);">
+              Total Kembali: <span id="kas_sim_total_kembali" style="font-weight:700; color:var(--secondary);">Rp 0</span>
             </div>
           </div>
         </div>
-
-        <div class="form-group">
-          <label class="form-label">Keperluan Pinjaman</label>
-          <input type="text" name="keterangan" class="form-control" placeholder="Contoh: Kebutuhan modal usaha atau pendidikan">
-        </div>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer" style="padding: 11px 20px;">
         <button type="button" class="btn btn-secondary" onclick="closeModal('modalKasPinjamanBaru')">Batal</button>
         <button type="submit" class="btn btn-primary">
-          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
           Terbitkan Pinjaman
         </button>
       </div>
@@ -1577,79 +1674,44 @@ function openRincianPotonganKasSp(key) {
 <!-- 5. MODAL INPUT PEMBAYARAN ANGSURAN PINJAMAN                               -->
 <!-- ========================================================================= -->
 <div class="modal-overlay" id="modalKasBayarAngsuran">
-  <div class="modal-card" style="max-width: 580px;">
-    <div class="modal-header">
+  <div class="modal-card modal-compact-kas" style="max-width: 580px;">
+    <div class="modal-header" style="padding: 13px 20px;">
       <div>
         <h3 style="margin: 0;">Form Pembayaran Angsuran</h3>
-        <p style="margin: 2px 0 0 0; font-size: 0.82rem; color: var(--text-muted);">Input pembayaran angsuran pinjaman berjalan anggota</p>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Input pembayaran angsuran pinjaman berjalan anggota</p>
       </div>
       <button type="button" class="modal-close-btn" onclick="closeModal('modalKasBayarAngsuran')">&times;</button>
     </div>
     <form method="POST" action="laporan_kas_sp.php" id="formKasBayarAngsuran">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="bayar_angsuran">
       <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
       <input type="hidden" name="pinjaman_id" id="hidden_kas_angs_pinj_id" required>
       <input type="hidden" name="angsuran_ke" id="hidden_kas_angs_ke" value="1">
-      <div class="modal-body">
-        <div class="form-group" style="position: relative; z-index: 100;">
-          <label class="form-label">Pilih Pinjaman Berjalan *</label>
-          <div id="kasAngsPinjTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+      <div class="modal-body" style="padding: 14px 20px; max-height: 82vh;">
+        <div class="form-group" style="position: relative; z-index: 100; margin-bottom: 10px;">
+          <label class="form-label" style="margin-bottom: 4px;">Pilih Pinjaman Berjalan *</label>
+          <div id="kasAngsPinjTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 6px 12px; background: #fff; user-select: none;">
             <span id="kasAngsPinjTriggerText" style="color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-- Klik untuk Memilih Pinjaman --</span>
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </div>
           <div id="kasAngsPinjMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1.5px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 14px 35px -5px rgba(0,0,0,0.18); z-index: 2000; overflow: hidden;">
-            <div style="padding: 10px 12px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
               <div style="position: relative; display: flex; align-items: center;">
                 <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                <input type="text" id="kasAngsPinjSearch" class="form-control form-control-sm" placeholder="Ketik nama anggota atau no. pinjaman..." style="padding-left: 32px; font-size: 0.85rem;" autocomplete="off">
+                <input type="text" id="kasAngsPinjSearch" class="form-control form-control-sm" placeholder="Ketik nama anggota atau no. pinjaman..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
               </div>
             </div>
-            <div id="kasAngsPinjList" style="max-height: 290px; overflow-y: auto;">
-              <div class="kas-angs-pinj-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">&larr; Batalkan Pilihan Pinjaman</div>
-              <?php foreach ($pinjamanBerjalan as $pb):
-                $sisaPokokItem = max(0, (float)$pb['jumlah_pinjaman'] - (float)$pb['pokok_dibayar']);
-                $nextKe = (int)$pb['kali_angsuran'] + 1;
-                $sKey = strtolower($pb['no_pinjaman'] . ' ' . $pb['nama_anggota'] . ' ' . $pb['no_anggota']);
-              ?>
-                <div class="kas-angs-pinj-opt"
-                     data-id="<?= $pb['id'] ?>"
-                     data-no-pinjaman="<?= htmlspecialchars($pb['no_pinjaman']) ?>"
-                     data-nama="<?= htmlspecialchars($pb['nama_anggota']) ?>"
-                     data-plafon="<?= (float)$pb['jumlah_pinjaman'] ?>"
-                     data-tenor="<?= (int)$pb['lama_bulan'] ?>"
-                     data-terbayar="<?= (int)$pb['kali_angsuran'] ?>"
-                     data-next-ke="<?= $nextKe ?>"
-                     data-sisa-pokok="<?= $sisaPokokItem ?>"
-                     data-pokok="<?= round((float)$pb['angsuran_pokok']) ?>"
-                     data-bunga="<?= round((float)$pb['angsuran_bunga']) ?>"
-                     data-text="<?= htmlspecialchars($sKey) ?>"
-                     style="padding: 10px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer;">
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($pb['no_pinjaman']) ?> - <?= htmlspecialchars($pb['nama_anggota']) ?></span>
-                    <span class="badge badge-info" style="font-size: 0.75rem; font-weight: 700; white-space: nowrap;"><?= $nextKe ?>/<?= $pb['lama_bulan'] ?></span>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">
-                    <span>No. Angg: <strong><?= htmlspecialchars($pb['no_anggota']) ?></strong> &bull; Plafon: <?= rupiah($pb['jumlah_pinjaman']) ?></span>
-                    <span>Sisa Pokok: <strong style="color: #dc2626;"><?= rupiah($sisaPokokItem) ?></strong></span>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--primary); margin-top: 2px;">
-                    <span>Cicilan: <strong><?= rupiah($pb['total_angsuran_bulanan']) ?></strong> / bln</span>
-                    <span style="color: var(--text-subtle);">Pokok: <?= nominal($pb['angsuran_pokok']) ?> | Jasa: <?= nominal($pb['angsuran_bunga']) ?></span>
-                  </div>
-                </div>
-              <?php endforeach; ?>
-              <div id="kasAngsPinjEmpty" class="is-empty-notice" style="display: none; padding: 20px; text-align: center; color: var(--text-muted); font-size: 0.85rem;">Tidak ada pinjaman berjalan yang cocok.</div>
-            </div>
+            <div id="kasAngsPinjList" style="max-height: 240px; overflow-y: auto;"></div>
           </div>
         </div>
 
-        <div id="kasAngsPlaceholder" style="background-color: #f8fafc; padding: 18px; text-align: center; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 0.85rem;">
+        <div id="kasAngsPlaceholder" style="background-color: #f8fafc; padding: 14px; text-align: center; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 0.84rem;">
           Pilih atau cari salah satu pinjaman berjalan di atas untuk memuat rincian tagihan dan memproses pembayaran angsuran.
         </div>
 
         <div id="kasAngsDetailFields" style="display: none;">
-          <div style="background-color: var(--primary-light); border: 1px solid var(--primary-border); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 14px; font-size: 0.84rem;">
-            <div style="font-weight: 700; color: var(--primary-dark); margin-bottom: 4px;">Detail Pinjaman Terpilih:</div>
+          <div style="background-color: var(--primary-light); border: 1px solid var(--primary-border); border-radius: var(--radius-sm); padding: 9px 12px; margin-bottom: 10px; font-size: 0.8rem;">
             <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
               <span>Plafon: <strong id="detKasAngsPlafon">Rp 0</strong></span>
               <span>Tenor: <strong id="detKasAngsTenor">-</strong></span>
@@ -1657,56 +1719,50 @@ function openRincianPotonganKasSp(key) {
             </div>
           </div>
 
-          <div class="form-group">
-            <label class="form-label">Angsuran Ke-</label>
-            <input type="text" id="display_kas_angs_ke" class="form-control" readonly style="background-color: #f8fafc; font-weight: 700;">
-          </div>
-
-          <div class="form-row">
-            <div class="form-col form-group">
-              <label class="form-label">Angsuran Pokok (Rp) *</label>
-              <input type="text" name="angsuran_pokok" id="kas_angs_pokok" class="form-control" oninput="hitungTotalKasAngsuran(this)" style="font-weight: 700; color: var(--secondary);" required>
+          <div class="modal-grid-2-fixed">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label" style="margin-bottom: 4px;">Angsuran Ke-</label>
+              <input type="text" id="display_kas_angs_ke" class="form-control" readonly style="background-color: #f8fafc; font-weight: 700; padding: 7px 10px;">
             </div>
-            <div class="form-col form-group">
-              <label class="form-label">Angsuran Bunga (Rp) *</label>
-              <input type="text" name="angsuran_bunga" id="kas_angs_bunga" class="form-control" oninput="hitungTotalKasAngsuran(this)" style="font-weight: 700; color: var(--secondary);" required>
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
+              <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan..." style="padding: 7px 10px;">
             </div>
           </div>
 
-          <div class="form-group">
-            <label class="form-label">Total Pembayaran (Rp) *</label>
-            <input type="text" name="jumlah_bayar" id="kas_angs_total" class="form-control" readonly style="font-weight: 800; font-size: 1.05rem; color: var(--primary-dark); background-color: #ecfdf5; border-color: #a7f3d0;" required>
-            <small style="color: var(--text-muted); font-size: 0.78rem;">Otomatis dihitung dari Angsuran Pokok + Bunga</small>
+          <div class="modal-grid-2-fixed">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label" style="margin-bottom: 4px;">Angsuran Pokok (Rp) *</label>
+              <input type="text" name="angsuran_pokok" id="kas_angs_pokok" class="form-control" oninput="hitungTotalKasAngsuran(this)" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;" required>
+            </div>
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label" style="margin-bottom: 4px;">Angsuran Bunga (Rp) *</label>
+              <input type="text" name="angsuran_bunga" id="kas_angs_bunga" class="form-control" oninput="hitungTotalKasAngsuran(this)" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;" required>
+            </div>
           </div>
 
-          <div class="form-row">
-            <div class="form-col form-group">
-              <label class="form-label">Tanggal Bayar *</label>
+          <div class="modal-grid-2-fixed">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="margin-bottom: 4px;">Total Pembayaran (Rp) *</label>
+              <input type="text" name="jumlah_bayar" id="kas_angs_total" class="form-control" readonly style="font-weight: 800; font-size: 0.98rem; color: var(--primary-dark); background-color: #ecfdf5; border-color: #a7f3d0; padding: 7px 10px;" required>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="margin-bottom: 4px;">Tanggal Bayar *</label>
               <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-                <input type="text" name="tanggal_bayar" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
-                <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
-                  <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                <input type="text" name="tanggal_bayar" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding: 7px 36px 7px 10px; font-weight: 600;">
+                <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 4px 6px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
+                  <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                 </button>
                 <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
               </div>
             </div>
-            <div class="form-col form-group">
-              <label class="form-label">Keterangan</label>
-              <select name="keterangan" class="form-select">
-                <option value="">-- Pilih Keterangan (Opsional) --</option>
-                <option value="Tunai">Tunai</option>
-                <option value="TF">TF</option>
-                <option value="Gaji">Gaji</option>
-                <option value="TPP">TPP</option>
-              </select>
-            </div>
           </div>
         </div>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer" style="padding: 11px 20px;">
         <button type="button" class="btn btn-secondary" onclick="closeModal('modalKasBayarAngsuran')">Batal</button>
         <button type="submit" class="btn btn-primary" id="btnSubmitKasAngsuran" disabled>
-          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
           Proses Pembayaran Angsuran
         </button>
       </div>
@@ -1715,6 +1771,17 @@ function openRincianPotonganKasSp(key) {
 </div>
 
 <style>
+.modal-grid-2-fixed {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .modal-grid-2-fixed {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
 .radio-pill-group {
   display: flex;
   flex-wrap: wrap;
@@ -1790,7 +1857,9 @@ function formatRupiahSignedInput(el) {
 }
 
 function formatRpKas(num) {
-  return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
+  const n = Math.round(Number(num) || 0);
+  if (n < 0) return '-Rp ' + Math.abs(n).toLocaleString('id-ID');
+  return 'Rp ' + n.toLocaleString('id-ID');
 }
 
 function updateKasSpDaftarKalkulasi() {
@@ -1854,290 +1923,344 @@ function hitungTotalKasAngsuran(el) {
   if (totalInp) totalInp.value = formatRpKas(total);
 }
 
-function setupKasSearchDropdown(cfg) {
-  const trigger = document.getElementById(cfg.triggerId);
-  const menu = document.getElementById(cfg.menuId);
-  const searchInput = document.getElementById(cfg.searchId);
-  const list = document.getElementById(cfg.listId);
-  const emptyNotice = document.getElementById(cfg.emptyId);
-  const options = document.querySelectorAll('#' + cfg.listId + ' ' + cfg.itemSelector);
-  if (!trigger || !menu || !list) return;
+const KAS_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama'],'pk'=>$a['pekerjaan'] ?? 'Anggota'], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const KAS_SP_AKTIF = <?= json_encode(array_map(function($sp) {
+  $isKomplit = ($sp['status'] === 'lunas') || ((int)$sp['total_setoran_kali'] >= (int)$sp['tenor_bulan']);
+  return [
+    'id'=>(int)$sp['id'],'rek'=>$sp['no_rekening'],'nama'=>$sp['nama_anggota'],'no'=>$sp['no_anggota'],
+    'target'=>(float)$sp['target_dana'],'tenor'=>(int)$sp['tenor_bulan'],'setoran'=>(float)$sp['setoran_bulanan'],
+    'kali'=>(int)$sp['total_setoran_kali'],'ke'=>(int)$sp['total_setoran_kali']+1,'komplit'=>$isKomplit
+  ];
+}, $daftarSpAktif), JSON_UNESCAPED_UNICODE) ?>;
+const KAS_PINJ_BERJALAN = <?= json_encode(array_map(fn($pb) => [
+  'id'=>(int)$pb['id'],'no'=>$pb['no_pinjaman'],'nama'=>$pb['nama_anggota'],'no_ag'=>$pb['no_anggota'],
+  'plafon'=>(float)$pb['jumlah_pinjaman'],'tenor'=>(int)$pb['lama_bulan'],'terbayar'=>(int)$pb['kali_angsuran'],
+  'next_ke'=>(int)$pb['kali_angsuran']+1,'sisa'=>(float)$pb['jumlah_pinjaman']-(float)$pb['pokok_dibayar'],
+  'pokok'=>round((float)$pb['angsuran_pokok']),'bunga'=>round((float)$pb['angsuran_bunga']),'cicilan'=>round((float)$pb['total_angsuran_bulanan'])
+], $pinjamanBerjalan), JSON_UNESCAPED_UNICODE) ?>;
 
-  function filterItems(kw) {
-    let visible = 0;
-    options.forEach(opt => {
-      const text = opt.getAttribute('data-text') || '';
-      const id = opt.getAttribute('data-id');
-      if (id === '') {
-        opt.style.display = kw === '' ? 'block' : 'none';
-        return;
-      }
-      if (kw === '' || text.includes(kw)) {
-        opt.style.display = 'block';
-        visible++;
-      } else {
-        opt.style.display = 'none';
-      }
-    });
-    if (emptyNotice) emptyNotice.style.display = (visible === 0 && kw !== '') ? 'block' : 'none';
-  }
-
-  trigger.addEventListener('click', function(e) {
-    e.stopPropagation();
-    const open = menu.style.display === 'block';
-    menu.style.display = open ? 'none' : 'block';
-    if (!open && searchInput) {
-      searchInput.value = '';
-      filterItems('');
-      setTimeout(() => searchInput.focus(), 50);
-    }
-  });
-
-  if (searchInput) {
-    searchInput.addEventListener('click', e => e.stopPropagation());
-    searchInput.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') e.preventDefault();
-    });
-    searchInput.addEventListener('input', function() {
-      filterItems(this.value.trim().toLowerCase());
-    });
-    if (typeof initSearchDropdownKeyNav === 'function') {
-      initSearchDropdownKeyNav({
-        input: searchInput,
-        list: list,
-        itemSelector: cfg.itemSelector,
-        onEscape: () => { menu.style.display = 'none'; }
-      });
-    }
-  }
-
-  options.forEach(opt => {
-    opt.addEventListener('click', function() {
-      options.forEach(o => o.classList.remove('is-selected'));
-      const id = this.getAttribute('data-id');
-      if (id) this.classList.add('is-selected');
-      cfg.onPick(this, id);
-      menu.style.display = 'none';
-    });
-  });
-
-  document.addEventListener('click', function(e) {
-    if (!trigger.contains(e.target) && !menu.contains(e.target)) {
-      menu.style.display = 'none';
-    }
-  });
-}
+function formatNomKas(n) { return Math.round(Number(n) || 0).toLocaleString('id-ID'); }
 
 document.addEventListener('DOMContentLoaded', function() {
   updateKasSpDaftarKalkulasi();
   updateKasLoanEstimasi();
 
-  // 1. Simpanan Anggota
-  setupKasSearchDropdown({
-    triggerId: 'kasSimpAnggotaTrigger',
-    menuId: 'kasSimpAnggotaMenu',
-    searchId: 'kasSimpAnggotaSearch',
-    listId: 'kasSimpAnggotaList',
-    emptyId: 'kasSimpAnggotaEmpty',
-    itemSelector: '.kas-simp-anggota-opt',
-    onPick: function(opt, id) {
-      const hid = document.getElementById('hidden_kas_simp_anggota_id');
-      const txt = document.getElementById('kasSimpAnggotaTriggerText');
-      if (id) {
-        hid.value = id;
-        txt.innerHTML = '<strong>' + opt.getAttribute('data-no') + '</strong> - ' + opt.getAttribute('data-nama');
-        txt.style.color = 'var(--secondary)';
-      } else {
-        hid.value = '';
-        txt.textContent = '-- Cari & Pilih Anggota --';
-        txt.style.color = 'var(--text-muted)';
-      }
-    }
-  });
+  if (typeof initDynamicSearchDropdown === 'function') {
+    const renderAgKas = (it, esc) => `<div style="font-weight:700;color:var(--secondary);font-size:0.86rem;">${esc(it.nama)}</div><div style="font-size:0.74rem;color:var(--text-muted);margin-top:1px;">No. Anggota: <strong style="color:var(--primary);">${esc(it.no)}</strong></div>`;
 
-  // 2. Setoran Simpanan Pendidikan
-  setupKasSearchDropdown({
-    triggerId: 'kasSpSetorTrigger',
-    menuId: 'kasSpSetorMenu',
-    searchId: 'kasSpSetorSearch',
-    listId: 'kasSpSetorList',
-    emptyId: 'kasSpSetorEmpty',
-    itemSelector: '.kas-sp-setor-opt',
-    onPick: function(opt, id) {
-      const hid = document.getElementById('hidden_kas_sp_setor_id');
-      const txt = document.getElementById('kasSpSetorTriggerText');
-      const box = document.getElementById('boxInfoKasSpSetor');
-      const nom = document.getElementById('inputKasSpSetorNominal');
-      if (id) {
-        hid.value = id;
-        const rek = opt.getAttribute('data-rekening');
-        const nama = opt.getAttribute('data-nama');
-        const target = opt.getAttribute('data-target');
-        const tenor = opt.getAttribute('data-tenor');
-        const setoran = opt.getAttribute('data-setoran');
-        const kali = opt.getAttribute('data-kali') || '0';
-        const ke = opt.getAttribute('data-setoranke');
-        const isKomplit = opt.getAttribute('data-komplit') === '1';
-        txt.innerHTML = '<strong>' + rek + '</strong> - ' + nama + (isKomplit ? ' (Lunas ' + kali + '/' + tenor + ')' : ' (Ke-' + ke + '/' + tenor + ')');
-        txt.style.color = 'var(--secondary)';
-        document.getElementById('infoKasSpTarget').textContent = formatRpKas(target);
-        document.getElementById('infoKasSpTenor').textContent = tenor + ' Bulan';
-        if (isKomplit) {
-          document.getElementById('infoKasSpBulanKe').innerHTML = '<span style="color:#b45309;">Sudah Komplit (' + kali + '/' + tenor + ' Bln) &mdash; Pengembalian Simpanan</span>';
-          nom.value = formatRpKasSigned(-Number(target));
-          nom.style.color = '#dc2626';
+    // 1. Simpanan Anggota
+    initDynamicSearchDropdown({
+      triggerId: 'kasSimpAnggotaTrigger', menuId: 'kasSimpAnggotaMenu', searchId: 'kasSimpAnggotaSearch', listId: 'kasSimpAnggotaList',
+      itemClass: 'kas-simp-anggota-opt', clearLabel: '-- Batalkan Pilihan --', emptyText: 'Tidak ada anggota yang cocok.',
+      items: KAS_ANGGOTA_AKTIF, renderItem: renderAgKas,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_kas_simp_anggota_id');
+        const txt = document.getElementById('kasSimpAnggotaTriggerText');
+        if (it) { hid.value = it.id; txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama; txt.style.color = 'var(--secondary)'; }
+        else { hid.value = ''; txt.textContent = '-- Cari & Pilih Anggota --'; txt.style.color = 'var(--text-muted)'; }
+      }
+    });
+
+    // 2. Setoran Simpanan Pendidikan
+    initDynamicSearchDropdown({
+      triggerId: 'kasSpSetorTrigger', menuId: 'kasSpSetorMenu', searchId: 'kasSpSetorSearch', listId: 'kasSpSetorList',
+      itemClass: 'kas-sp-setor-opt', clearLabel: '-- Batalkan Pilihan --', emptyText: 'Tidak ada rekening aktif yang cocok.',
+      items: KAS_SP_AKTIF, searchKey: it => it.rek + ' ' + it.nama + ' ' + it.no,
+      renderItem: (it, esc) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-weight:700;color:var(--secondary);font-size:0.88rem;">${esc(it.rek)} - ${esc(it.nama)}</span>
+          ${it.komplit
+            ? `<span class="badge badge-warning" style="font-size:0.74rem;font-weight:700;">Lunas (${it.kali}/${it.tenor})</span>`
+            : `<span class="badge badge-info" style="font-size:0.74rem;font-weight:700;">ke-${it.ke}/${it.tenor}</span>`}
+        </div>
+        <div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
+          ${it.komplit
+            ? `Target Simpanan: <strong style="color:#b45309;">${formatRpKas(it.target)}</strong> (Siap Diambil)`
+            : `Setoran: <strong style="color:var(--primary);">${formatRpKas(it.setoran)}/bln</strong>`}
+        </div>`,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_kas_sp_setor_id');
+        const txt = document.getElementById('kasSpSetorTriggerText');
+        const box = document.getElementById('boxInfoKasSpSetor');
+        const nom = document.getElementById('inputKasSpSetorNominal');
+        if (it) {
+          hid.value = it.id;
+          txt.innerHTML = '<strong>' + it.rek + '</strong> - ' + it.nama + (it.komplit ? ' (Lunas ' + it.kali + '/' + it.tenor + ')' : ' (Ke-' + it.ke + '/' + it.tenor + ')');
+          txt.style.color = 'var(--secondary)';
+          document.getElementById('infoKasSpTarget').textContent = formatRpKas(it.target);
+          document.getElementById('infoKasSpTenor').textContent = it.tenor + ' Bulan';
+          if (it.komplit) {
+            document.getElementById('infoKasSpBulanKe').innerHTML = '<span style="color:#b45309;">Sudah Komplit (' + it.kali + '/' + it.tenor + ' Bln) &mdash; Pengembalian Simpanan</span>';
+            nom.value = formatRpKasSigned(-Number(it.target)); nom.style.color = '#dc2626';
+          } else {
+            document.getElementById('infoKasSpBulanKe').textContent = 'Bulan ke-' + it.ke + ' dari ' + it.tenor;
+            nom.value = formatRpKas(it.setoran); nom.style.color = '#047857';
+          }
+          box.style.display = 'block';
         } else {
-          document.getElementById('infoKasSpBulanKe').textContent = 'Bulan ke-' + ke + ' dari ' + tenor;
-          nom.value = formatRpKas(setoran);
-          nom.style.color = '#047857';
+          hid.value = ''; txt.textContent = '-- Pilih Rekening Anggota --'; txt.style.color = 'var(--text-muted)';
+          box.style.display = 'none'; nom.value = '';
         }
-        box.style.display = 'block';
-      } else {
-        hid.value = '';
-        txt.textContent = '-- Pilih Rekening Anggota --';
-        txt.style.color = 'var(--text-muted)';
-        box.style.display = 'none';
-        nom.value = '';
       }
-    }
-  });
+    });
 
-  // 3. Pendaftaran Simpanan Pendidikan Baru
-  setupKasSearchDropdown({
-    triggerId: 'kasSpDaftarTrigger',
-    menuId: 'kasSpDaftarMenu',
-    searchId: 'kasSpDaftarSearch',
-    listId: 'kasSpDaftarList',
-    emptyId: 'kasSpDaftarEmpty',
-    itemSelector: '.kas-sp-daftar-opt',
-    onPick: function(opt, id) {
-      const hid = document.getElementById('hidden_kas_sp_daftar_anggota_id');
-      const txt = document.getElementById('kasSpDaftarTriggerText');
-      if (id) {
-        hid.value = id;
-        txt.innerHTML = '<strong>' + opt.getAttribute('data-nama') + '</strong> (' + opt.getAttribute('data-no') + ')';
-        txt.style.color = 'var(--secondary)';
-      } else {
-        hid.value = '';
-        txt.textContent = '-- Cari / Pilih Anggota --';
-        txt.style.color = 'var(--text-muted)';
+    // 3. Pendaftaran Simpanan Pendidikan Baru
+    initDynamicSearchDropdown({
+      triggerId: 'kasSpDaftarTrigger', menuId: 'kasSpDaftarMenu', searchId: 'kasSpDaftarSearch', listId: 'kasSpDaftarList',
+      itemClass: 'kas-sp-daftar-opt', clearLabel: '-- Batalkan Pilihan --', emptyText: 'Tidak ada anggota yang cocok.',
+      items: KAS_ANGGOTA_AKTIF,
+      renderItem: (it, esc) => `<div style="font-weight:700;color:var(--secondary);font-size:0.88rem;">${esc(it.nama)}</div><div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px;">No: <strong style="color:var(--primary);">${esc(it.no)}</strong> &bull; ${esc(it.pk)}</div>`,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_kas_sp_daftar_anggota_id');
+        const txt = document.getElementById('kasSpDaftarTriggerText');
+        if (it) { hid.value = it.id; txt.innerHTML = '<strong>' + it.nama + '</strong> (' + it.no + ')'; txt.style.color = 'var(--secondary)'; }
+        else { hid.value = ''; txt.textContent = '-- Cari / Pilih Anggota --'; txt.style.color = 'var(--text-muted)'; }
       }
-    }
-  });
+    });
 
-  // 4. Pinjaman Baru
-  setupKasSearchDropdown({
-    triggerId: 'kasPinjAnggotaTrigger',
-    menuId: 'kasPinjAnggotaMenu',
-    searchId: 'kasPinjAnggotaSearch',
-    listId: 'kasPinjAnggotaList',
-    emptyId: 'kasPinjAnggotaEmpty',
-    itemSelector: '.kas-pinj-anggota-opt',
-    onPick: function(opt, id) {
-      const hid = document.getElementById('hidden_kas_pinj_anggota_id');
-      const txt = document.getElementById('kasPinjAnggotaTriggerText');
-      if (id) {
-        hid.value = id;
-        txt.innerHTML = '<strong>' + opt.getAttribute('data-no') + '</strong> - ' + opt.getAttribute('data-nama');
-        txt.style.color = 'var(--secondary)';
-      } else {
-        hid.value = '';
-        txt.textContent = '-- Cari & Pilih Anggota Peminjam --';
-        txt.style.color = 'var(--text-muted)';
+    // 4. Pinjaman Baru
+    initDynamicSearchDropdown({
+      triggerId: 'kasPinjAnggotaTrigger', menuId: 'kasPinjAnggotaMenu', searchId: 'kasPinjAnggotaSearch', listId: 'kasPinjAnggotaList',
+      itemClass: 'kas-pinj-anggota-opt', clearLabel: '-- Batalkan Pilihan --', emptyText: 'Tidak ada anggota yang cocok.',
+      items: KAS_ANGGOTA_AKTIF, renderItem: renderAgKas,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_kas_pinj_anggota_id');
+        const txt = document.getElementById('kasPinjAnggotaTriggerText');
+        if (it) { hid.value = it.id; txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama; txt.style.color = 'var(--secondary)'; }
+        else { hid.value = ''; txt.textContent = '-- Cari & Pilih Anggota Peminjam --'; txt.style.color = 'var(--text-muted)'; }
       }
-    }
-  });
+    });
 
-  // 5. Bayar Angsuran
-  setupKasSearchDropdown({
-    triggerId: 'kasAngsPinjTrigger',
-    menuId: 'kasAngsPinjMenu',
-    searchId: 'kasAngsPinjSearch',
-    listId: 'kasAngsPinjList',
-    emptyId: 'kasAngsPinjEmpty',
-    itemSelector: '.kas-angs-pinj-opt',
-    onPick: function(opt, id) {
-      const hid = document.getElementById('hidden_kas_angs_pinj_id');
-      const hidKe = document.getElementById('hidden_kas_angs_ke');
-      const txt = document.getElementById('kasAngsPinjTriggerText');
-      const ph = document.getElementById('kasAngsPlaceholder');
-      const fields = document.getElementById('kasAngsDetailFields');
-      const btn = document.getElementById('btnSubmitKasAngsuran');
-      if (id) {
-        const noPinj = opt.getAttribute('data-no-pinjaman');
-        const nama = opt.getAttribute('data-nama');
-        const plafon = opt.getAttribute('data-plafon');
-        const tenor = opt.getAttribute('data-tenor');
-        const terbayar = opt.getAttribute('data-terbayar');
-        const nextKe = opt.getAttribute('data-next-ke');
-        const sisaPokok = opt.getAttribute('data-sisa-pokok');
-        const pokok = parseInt(opt.getAttribute('data-pokok'), 10) || 0;
-        const bunga = parseInt(opt.getAttribute('data-bunga'), 10) || 0;
-
-        hid.value = id;
-        hidKe.value = nextKe;
-        txt.innerHTML = '<strong>' + noPinj + '</strong> - ' + nama + ' (Sisa Pokok: ' + formatRpKas(sisaPokok) + ')';
-        txt.style.color = 'var(--secondary)';
-
-        document.getElementById('detKasAngsPlafon').textContent = formatRpKas(plafon);
-        document.getElementById('detKasAngsTenor').textContent = tenor + ' Bulan (Terbayar: ' + terbayar + 'x)';
-        document.getElementById('detKasAngsSisaPokok').textContent = formatRpKas(sisaPokok);
-        document.getElementById('display_kas_angs_ke').value = 'Bulan ke-' + nextKe + ' dari ' + tenor + ' bulan';
-        document.getElementById('kas_angs_pokok').value = formatRpKas(pokok);
-        document.getElementById('kas_angs_bunga').value = formatRpKas(bunga);
-        hitungTotalKasAngsuran();
-
-        ph.style.display = 'none';
-        fields.style.display = 'block';
-        btn.disabled = false;
-      } else {
-        hid.value = '';
-        txt.textContent = '-- Klik untuk Memilih Pinjaman --';
-        txt.style.color = 'var(--text-muted)';
-        ph.style.display = 'block';
-        fields.style.display = 'none';
-        btn.disabled = true;
+    // 5. Bayar Angsuran
+    initDynamicSearchDropdown({
+      triggerId: 'kasAngsPinjTrigger', menuId: 'kasAngsPinjMenu', searchId: 'kasAngsPinjSearch', listId: 'kasAngsPinjList',
+      itemClass: 'kas-angs-pinj-opt', clearLabel: '&larr; Batalkan Pilihan Pinjaman', emptyText: 'Tidak ada pinjaman berjalan yang cocok.',
+      items: KAS_PINJ_BERJALAN, searchKey: it => it.no + ' ' + it.nama + ' ' + it.no_ag,
+      renderItem: (it, esc) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span style="font-weight:700;color:var(--secondary);font-size:0.86rem;">${esc(it.no)} - ${esc(it.nama)}</span>
+          <span class="badge badge-info" style="font-size:0.72rem;font-weight:700;white-space:nowrap;">${it.next_ke}/${it.tenor}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);margin-top:3px;">
+          <span>No. Angg: <strong>${esc(it.no_ag)}</strong> &bull; Plafon: ${formatRpKas(it.plafon)}</span>
+          <span>Sisa Pokok: <strong style="color:#dc2626;">${formatRpKas(it.sisa)}</strong></span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:var(--primary);margin-top:2px;">
+          <span>Cicilan: <strong>${formatRpKas(it.cicilan)}</strong> / bln</span>
+          <span style="color:var(--text-subtle);">Pokok: ${formatNomKas(it.pokok)} | Bunga: ${formatNomKas(it.bunga)}</span>
+        </div>`,
+      onPick: (it) => {
+        const hid = document.getElementById('hidden_kas_angs_pinj_id');
+        const hidKe = document.getElementById('hidden_kas_angs_ke');
+        const txt = document.getElementById('kasAngsPinjTriggerText');
+        const ph = document.getElementById('kasAngsPlaceholder');
+        const fields = document.getElementById('kasAngsDetailFields');
+        const btn = document.getElementById('btnSubmitKasAngsuran');
+        if (it) {
+          hid.value = it.id; hidKe.value = it.next_ke;
+          txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama + ' (Sisa Pokok: ' + formatRpKas(it.sisa) + ')';
+          txt.style.color = 'var(--secondary)';
+          document.getElementById('detKasAngsPlafon').textContent = formatRpKas(it.plafon);
+          document.getElementById('detKasAngsTenor').textContent = it.tenor + ' Bulan (Terbayar: ' + it.terbayar + 'x)';
+          document.getElementById('detKasAngsSisaPokok').textContent = formatRpKas(it.sisa);
+          document.getElementById('display_kas_angs_ke').value = 'Bulan ke-' + it.next_ke + ' dari ' + it.tenor + ' bulan';
+          document.getElementById('kas_angs_pokok').value = formatRpKas(it.pokok);
+          document.getElementById('kas_angs_bunga').value = formatRpKas(it.bunga);
+          hitungTotalKasAngsuran();
+          ph.style.display = 'none'; fields.style.display = 'block'; btn.disabled = false;
+        } else {
+          hid.value = ''; txt.textContent = '-- Klik untuk Memilih Pinjaman --'; txt.style.color = 'var(--text-muted)';
+          ph.style.display = 'block'; fields.style.display = 'none'; btn.disabled = true;
+        }
       }
-    }
-  });
+    });
+  }
 
   // Validasi wajib pilih anggota/rekening/pinjaman sebelum submit
   document.getElementById('formKasSimpanan')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_kas_simp_anggota_id').value) {
       e.preventDefault();
-      alert('Silakan pilih anggota koperasi terlebih dahulu.');
+      showAppAlert('Silakan pilih anggota koperasi terlebih dahulu.');
       document.getElementById('kasSimpAnggotaTrigger').click();
     }
   });
   document.getElementById('formKasSetoranPendidikan')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_kas_sp_setor_id').value) {
       e.preventDefault();
-      alert('Silakan pilih rekening simpanan pendidikan terlebih dahulu.');
+      showAppAlert('Silakan pilih rekening simpanan pendidikan terlebih dahulu.');
       document.getElementById('kasSpSetorTrigger').click();
     }
   });
   document.getElementById('formKasDaftarPendidikan')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_kas_sp_daftar_anggota_id').value) {
       e.preventDefault();
-      alert('Silakan pilih anggota terlebih dahulu.');
+      showAppAlert('Silakan pilih anggota terlebih dahulu.');
       document.getElementById('kasSpDaftarTrigger').click();
     }
   });
   document.getElementById('formKasPinjamanBaru')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_kas_pinj_anggota_id').value) {
       e.preventDefault();
-      alert('Silakan pilih anggota peminjam terlebih dahulu.');
+      showAppAlert('Silakan pilih anggota peminjam terlebih dahulu.');
       document.getElementById('kasPinjAnggotaTrigger').click();
     }
   });
   document.getElementById('formKasBayarAngsuran')?.addEventListener('submit', function(e) {
     if (!document.getElementById('hidden_kas_angs_pinj_id').value) {
       e.preventDefault();
-      alert('Silakan pilih pinjaman berjalan terlebih dahulu.');
+      showAppAlert('Silakan pilih pinjaman berjalan terlebih dahulu.');
       document.getElementById('kasAngsPinjTrigger').click();
     }
   });
 });
+
+// Excel-Style Sort, AutoFilter & Pagination (assets/js/excel-filter.js)
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof initExcelTableFilter !== 'function') return;
+  const kasSpExcel = initExcelTableFilter({
+    tableId: 'tableKasSp',
+    rowSelector: 'tr.kas-sp-data-row',
+    emptyRowId: 'kasSpFilterEmptyRow',
+    quickSearchId: 'kasSpQuickSearch',
+    resetBtnId: 'btnResetExcelKasSp',
+    visibleCountId: 'kasSpVisibleCount',
+    totalSuffixId: 'kasSpTotalCountSuffix',
+    freezeContainerId: 'kasSpFreezeContainer',
+    paginationId: 'kasSpPaginationBar',
+    defaultPageSize: 100,
+    columns: {
+      tanggal: { label: 'Tanggal', type: 'date' },
+      sumber:  { label: 'Transaksi', type: 'text' },
+      nama:    { label: 'Anggota', type: 'text' }
+    }
+  });
+  window.resetAllKasSpExcelFilters = function() {
+    if (kasSpExcel) kasSpExcel.resetAll();
+  };
+});
+</script>
+
+<!-- MODAL: MUTASI ANTAR KAS DARI KAS SP -->
+<div class="modal-overlay" id="modalMutasiKasSp">
+  <div class="modal-card" style="max-width: 580px;">
+    <div class="modal-header">
+      <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">
+        🔁 Mutasi Antar Kas Koperasi (Kas SP)
+      </h3>
+      <button type="button" class="modal-close-btn" onclick="closeModal('modalMutasiKasSp')">&times;</button>
+    </div>
+
+    <form method="POST" action="laporan_kas_sp.php" id="formMutasiKasSp">
+      <?= csrf_field() ?>
+      <input type="hidden" name="action" value="mutasi_kas">
+      <input type="hidden" name="return_url" value="<?= htmlspecialchars($returnUrl) ?>">
+
+      <div class="modal-body" style="padding: 20px 24px;">
+        <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.85rem; color: #0369a1; line-height: 1.5;">
+          <strong>ℹ Info Mutasi Otomatis:</strong> Setiap mutasi antar kas yang dicatat di sini akan otomatis membuat catatan berpasangan di unit kas tujuan/sumber secara seimbang (double-entry).
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Arah Aliran Mutasi *</label>
+          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+            <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;">
+              <input type="radio" name="arah_mutasi" value="keluar" checked onchange="updateMutasiKasSpPreview()">
+              <div>
+                <strong style="color: #dc2626;">Kas Keluar dari Kas SP &rarr; Masuk ke Unit Kas Terkait</strong>
+                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo Kas SP berkurang, Kas tujuan bertambah</div>
+              </div>
+            </label>
+            <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;">
+              <input type="radio" name="arah_mutasi" value="masuk" onchange="updateMutasiKasSpPreview()">
+              <div>
+                <strong style="color: #16a34a;">Kas Masuk ke Kas SP &larr; Diambil dari Unit Kas Terkait</strong>
+                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo Kas SP bertambah, Kas sumber berkurang</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+          <div class="form-group">
+            <label class="form-label">Unit Kas Terkait *</label>
+            <select name="kas_terkait" id="mutasi_sp_kas_terkait" class="form-select" required onchange="updateMutasiKasSpPreview()" style="font-weight: 600;">
+              <option value="kas_umum">Kas Umum</option>
+              <option value="kas_bank">Kas Bank</option>
+              <option value="kas_toko">Kas Toko</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">No. Bukti Mutasi *</label>
+            <input type="text" name="no_bukti" id="inputNoBuktiMutSp" class="form-control" value="<?= htmlspecialchars($rekomNoBuktiMutSp) ?>" required>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+          <div class="form-group">
+            <label class="form-label">Tanggal Transaksi *</label>
+            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+              <input type="text" name="tanggal" class="form-control date-dmy-input" value="<?= date('d/m/Y') ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required>
+              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
+                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              </button>
+              <input type="date" class="native-date-hidden" tabindex="-1" value="<?= date('Y-m-d') ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Nominal Mutasi (Rp) *</label>
+            <input type="text" name="nominal" id="mutasi_sp_nominal" class="form-control" placeholder="Rp 0" required oninput="formatRupiahInput(this); updateMutasiKasSpPreview();" style="font-size: 1.05rem; font-weight: 700;">
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 8px;">
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
+        </div>
+
+        <div style="background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 12px; font-size: 0.82rem; color: #334155;">
+          <strong>Simulasi Pembukuan Berpasangan:</strong>
+          <div id="mutasiKasSpPreviewText" style="margin-top: 4px; line-height: 1.4;"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalMutasiKasSp')">Batal</button>
+        <button type="submit" class="btn btn-primary" style="background: #0284c7; border-color: #0284c7;">
+          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
+          Proses Mutasi Kas
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+const rekomMutSp = <?= json_encode($rekomNoBuktiMutSp) ?>;
+function bukaModalMutasiKasSp() {
+  const form = document.getElementById('formMutasiKasSp');
+  if (form) form.reset();
+  const inp = document.getElementById('inputNoBuktiMutSp');
+  if (inp) inp.value = rekomMutSp;
+  updateMutasiKasSpPreview();
+  openModal('modalMutasiKasSp');
+}
+function updateMutasiKasSpPreview() {
+  const arahEl = document.querySelector('#formMutasiKasSp input[name="arah_mutasi"]:checked');
+  const arah = arahEl ? arahEl.value : 'keluar';
+  const sel = document.getElementById('mutasi_sp_kas_terkait');
+  const namaTerkait = sel ? sel.options[sel.selectedIndex].text : 'Unit Kas Terkait';
+  const nomEl = document.getElementById('mutasi_sp_nominal');
+  const nom = (nomEl && nomEl.value && nomEl.value.trim() !== '') ? nomEl.value : 'Rp 0';
+  const div = document.getElementById('mutasiKasSpPreviewText');
+  if (!div) return;
+  if (arah === 'keluar') {
+    div.innerHTML = `<div style="color:#dc2626;">&bull; <strong>Kas SP:</strong> Kas Keluar sebesar <strong>${nom}</strong></div><div style="color:#16a34a;margin-top:2px;">&bull; <strong>${namaTerkait}:</strong> Kas Masuk sebesar <strong>${nom}</strong> (Otomatis tercatat)</div>`;
+  } else {
+    div.innerHTML = `<div style="color:#16a34a;">&bull; <strong>Kas SP:</strong> Kas Masuk sebesar <strong>${nom}</strong></div><div style="color:#dc2626;margin-top:2px;">&bull; <strong>${namaTerkait}:</strong> Kas Keluar sebesar <strong>${nom}</strong> (Otomatis tercatat)</div>`;
+  }
+}
 </script>
 
 <?php include 'footer.php'; ?>

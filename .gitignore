@@ -20,4 +20,9 @@ $RECYCLE.BIN/
 *.tmp
 *.temp
 *.log
+*.sqlite-wal
+*.sqlite-shm
+
+# Local backups
+backups/
 

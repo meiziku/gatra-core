@@ -4,11 +4,32 @@
  * Mendukung MySQL dan SQLite secara transparan
  */
 
+define('GATRA_SCHEMA_VERSION', '5');
+
 function initialize_database($pdo) {
+    // Fast path: jika sesi sudah memverifikasi versi skema saat ini, 0 query!
+    if (isset($_SESSION['gatra_schema_ver']) && $_SESSION['gatra_schema_ver'] === GATRA_SCHEMA_VERSION) {
+        return;
+    }
+    // Cek cepat versi skema (1 query ringan saja di awal sesi)
+    try {
+        $ver = $pdo->query("SELECT nilai FROM pengaturan WHERE kunci = 'db_schema_version' LIMIT 1")->fetchColumn();
+        if ($ver === GATRA_SCHEMA_VERSION) {
+            $_SESSION['gatra_schema_ver'] = GATRA_SCHEMA_VERSION;
+            return;
+        }
+    } catch (Exception $e) {
+        // Lanjutkan pemeriksaan/migrasi
+    }
+
     // Cek apakah tabel 'users' sudah ada
     try {
-        $check = $pdo->query("SELECT 1 FROM users LIMIT 1");
-        if ($check !== false) {
+        $checkStmt = $pdo->query("SELECT 1 FROM users LIMIT 1");
+        $hasUsersTable = ($checkStmt !== false);
+        if ($checkStmt) {
+            $checkStmt->closeCursor();
+        }
+        if ($hasUsersTable) {
             // Pastikan kolom tanggal_keluar sudah ada di tabel anggota
             try {
                 $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_keluar DATE NULL");
@@ -22,16 +43,29 @@ function initialize_database($pdo) {
             // Pastikan tabel pengaturan tersedia dan terisi
             ensure_pengaturan_table($pdo);
 
-            // Pastikan tabel simpanan pendidikan tersedia
+            // Pastikan tabel simpanan pendidikan tersedia (dan ENUM MySQL mendukung 'lunas')
             ensure_simpanan_pendidikan_tables($pdo);
 
             // Pastikan kolom urutan_input tersedia dan terisi pada tabel transaksi SP
             ensure_urutan_input_columns($pdo);
 
-            // Pastikan tabel buku kas (Kas Umum, Kas Bank, Kas Toko) tersedia
+            // Pastikan tabel buku kas (Kas Umum, Kas Bank, Kas Toko, Kas SP) tersedia
             ensure_buku_kas_table($pdo);
 
-            return; // Database sudah terinisialisasi
+            // Pastikan tabel tutup buku tahunan tersedia
+            ensure_tutup_buku_table($pdo);
+
+            // Pastikan seluruh index performa tersedia
+            ensure_performance_indexes($pdo);
+
+            // Tandai skema sudah mutakhir
+            try {
+                $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('db_schema_version', ?)")
+                    ->execute([GATRA_SCHEMA_VERSION]);
+                $_SESSION['gatra_schema_ver'] = GATRA_SCHEMA_VERSION;
+            } catch (Exception $e) {}
+
+            return; // Database sudah terinisialisasi & dimigrasi
         }
     } catch (Exception $e) {
         // Tabel belum ada, lanjutkan instalasi
@@ -115,17 +149,6 @@ function initialize_database($pdo) {
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (pinjaman_id) REFERENCES pinjaman(id) ON DELETE CASCADE
             );
-
-            CREATE TABLE IF NOT EXISTS kas_transaksi (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                kategori VARCHAR(20) NOT NULL, -- pemasukan, pengeluaran
-                jenis VARCHAR(100) NOT NULL,
-                nominal DECIMAL(15,2) NOT NULL,
-                tanggal DATE NOT NULL,
-                keterangan TEXT,
-                petugas VARCHAR(100),
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
         ");
     } else {
         // Schema untuk MySQL / MariaDB (Rumahweb cPanel)
@@ -203,17 +226,6 @@ function initialize_database($pdo) {
                 `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (`pinjaman_id`) REFERENCES `pinjaman`(`id`) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-            CREATE TABLE IF NOT EXISTS `kas_transaksi` (
-                `id` INT AUTO_INCREMENT PRIMARY KEY,
-                `kategori` ENUM('pemasukan', 'pengeluaran') NOT NULL,
-                `jenis` VARCHAR(100) NOT NULL,
-                `nominal` DECIMAL(15,2) NOT NULL,
-                `tanggal` DATE NOT NULL,
-                `keterangan` TEXT NULL,
-                `petugas` VARCHAR(100) NULL,
-                `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         ");
     }
 
@@ -223,6 +235,12 @@ function initialize_database($pdo) {
     ensure_simpanan_pendidikan_tables($pdo);
     ensure_urutan_input_columns($pdo);
     ensure_buku_kas_table($pdo);
+    ensure_tutup_buku_table($pdo);
+    ensure_performance_indexes($pdo);
+    try {
+        $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('db_schema_version', ?)")
+            ->execute([GATRA_SCHEMA_VERSION]);
+    } catch (Exception $e) {}
 }
 
 function seed_initial_data($pdo) {
@@ -333,7 +351,9 @@ function ensure_pengaturan_table($pdo) {
                     'items' => [
                         ['kode' => 'B.3.1', 'nama' => 'Simpanan Pokok', 'saldo' => 0],
                         ['kode' => 'B.3.2', 'nama' => 'Simpanan Wajib', 'saldo' => 0],
-                        ['kode' => 'B.3.3', 'nama' => 'Seragam', 'saldo' => 0],
+                        ['kode' => 'B.3.3', 'nama' => 'Cadangan Modal', 'saldo' => 0],
+                        ['kode' => 'B.3.4', 'nama' => 'Dana Asuransi', 'saldo' => 0],
+                        ['kode' => 'B.3.5', 'nama' => 'Seragam', 'saldo' => 0],
                     ]
                 ],
                 'B4' => [
@@ -361,7 +381,7 @@ function ensure_pengaturan_table($pdo) {
                     ['kode' => 'A.5', 'nama' => 'Pendapatan Lain-Lain'],
                 ],
                 'pengeluaran' => [
-                    ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Sukarela'],
+                    ['kode' => 'B.1', 'nama' => 'Jasa Simpanan Manasuka'],
                     ['kode' => 'B.2', 'nama' => 'Jasa Bank'],
                     ['kode' => 'B.3', 'nama' => 'Beban Asuransi'],
                     ['kode' => 'B.4', 'nama' => 'Beban Audit'],
@@ -439,7 +459,7 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                     `setoran_bulanan` DECIMAL(15,2) NOT NULL,
                     `tanggal_mulai` DATE NOT NULL,
                     `tanggal_jatuh_tempo` DATE NULL,
-                    `status` ENUM('aktif', 'selesai', 'batal') DEFAULT 'aktif',
+                    `status` ENUM('aktif', 'lunas', 'selesai', 'batal') DEFAULT 'aktif',
                     `keterangan` TEXT NULL,
                     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (`anggota_id`) REFERENCES `anggota`(`id`) ON DELETE CASCADE
@@ -460,7 +480,53 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
         }
+        if ($driver !== 'sqlite') {
+            try {
+                $pdo->exec("ALTER TABLE `simpanan_pendidikan` MODIFY COLUMN `status` ENUM('aktif', 'lunas', 'selesai', 'batal') DEFAULT 'aktif'");
+            } catch (Exception $e) {}
+        }
     } catch (Exception $e) {}
+}
+
+/**
+ * Memastikan seluruh index performa pada tabel transaksi tersedia
+ */
+function ensure_performance_indexes($pdo) {
+    $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $indexes = [
+        ['idx_simpanan_ag_jenis_tgl', 'simpanan', 'anggota_id, jenis_simpanan, tanggal'],
+        ['idx_simpanan_tgl', 'simpanan', 'tanggal'],
+        ['idx_pinjaman_ag_status_tgl', 'pinjaman', 'anggota_id, status, tanggal_pencairan'],
+        ['idx_angsuran_pinj_tgl', 'angsuran', 'pinjaman_id, tanggal_bayar'],
+        ['idx_angsuran_tgl', 'angsuran', 'tanggal_bayar'],
+        ['idx_sp_anggota_status', 'simpanan_pendidikan', 'anggota_id, status'],
+        ['idx_sps_sp_tgl', 'simpanan_pendidikan_setoran', 'simpanan_pendidikan_id, tanggal_bayar'],
+        ['idx_sps_tgl', 'simpanan_pendidikan_setoran', 'tanggal_bayar'],
+        ['idx_sps_created', 'simpanan_pendidikan_setoran', 'created_at'],
+        ['idx_simpanan_created', 'simpanan', 'created_at'],
+        ['idx_simpanan_tipe', 'simpanan', 'tipe_transaksi'],
+        ['idx_angsuran_created', 'angsuran', 'created_at'],
+        ['idx_pinjaman_created', 'pinjaman', 'created_at'],
+        ['idx_buku_kas_tipe_tgl', 'buku_kas', 'tipe_kas, tanggal'],
+        ['idx_buku_kas_bukti', 'buku_kas', 'no_bukti']
+    ];
+
+    // Hapus index duplikat lama pada buku_kas jika ada (identik dengan idx_buku_kas_tipe_tgl)
+    if ($driver === 'sqlite') {
+        try { $pdo->exec("DROP INDEX IF EXISTS idx_buku_kas_tipe"); } catch (Exception $e) {}
+    }
+
+    foreach ($indexes as [$name, $table, $cols]) {
+        try {
+            if ($driver === 'sqlite') {
+                $pdo->exec("CREATE INDEX IF NOT EXISTS {$name} ON {$table} ({$cols})");
+            } else {
+                $pdo->exec("CREATE INDEX `{$name}` ON `{$table}` ({$cols})");
+            }
+        } catch (Exception $e) {
+            // Index sudah ada
+        }
+    }
 }
 
 /**
@@ -485,7 +551,7 @@ function ensure_buku_kas_table($pdo) {
                     petugas VARCHAR(100) NULL,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
-                CREATE INDEX IF NOT EXISTS idx_buku_kas_tipe ON buku_kas(tipe_kas, tanggal);
+                CREATE INDEX IF NOT EXISTS idx_buku_kas_tipe_tgl ON buku_kas(tipe_kas, tanggal);
             ");
         } else {
             $pdo->exec("
@@ -503,6 +569,42 @@ function ensure_buku_kas_table($pdo) {
                     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                     INDEX `idx_buku_kas_tipe` (`tipe_kas`, `tanggal`),
                     INDEX `idx_buku_kas_bukti` (`no_bukti`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            ");
+        }
+    } catch (Exception $e) {}
+}
+
+/**
+ * Memastikan tabel tutup_buku_tahunan tersedia untuk arsip tutup buku & kunci periode
+ */
+function ensure_tutup_buku_table($pdo) {
+    $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    try {
+        if ($driver === 'sqlite') {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS tutup_buku_tahunan (
+                    tahun INTEGER PRIMARY KEY,
+                    shu_dipindahkan DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    total_aktiva DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    total_pasiva DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    is_locked INTEGER NOT NULL DEFAULT 1,
+                    tanggal_tutup DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    petugas VARCHAR(100) NULL,
+                    catatan TEXT NULL
+                );
+            ");
+        } else {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS `tutup_buku_tahunan` (
+                    `tahun` INT PRIMARY KEY,
+                    `shu_dipindahkan` DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    `total_aktiva` DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    `total_pasiva` DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    `is_locked` TINYINT(1) NOT NULL DEFAULT 1,
+                    `tanggal_tutup` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    `petugas` VARCHAR(100) NULL,
+                    `catatan` TEXT NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
         }

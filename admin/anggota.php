@@ -182,26 +182,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     redirect('anggota.php');
 }
 
-// Sorting Parameter
-$allowedSort = [
-    'no_anggota'        => 'a.no_anggota',
-    'nama'              => 'a.nama',
-    'tanggal_bergabung' => 'a.tanggal_bergabung',
-    'id'                => 'a.id'
-];
-$sort = $_GET['sort'] ?? 'id';
-if (!array_key_exists($sort, $allowedSort)) {
-    $sort = 'id';
-}
-$order = (isset($_GET['order']) && strtolower($_GET['order']) === 'asc') ? 'ASC' : 'DESC';
-$orderBy = $allowedSort[$sort] . ' ' . $order;
+// Ambil tahun buku aktif untuk default urutan (anggota baru di tahun buku & yang sudah keluar tapi masih punya utang tampil paling bawah)
+$kopSetting = get_koperasi_info();
+$tahunBukuAktif = (string)($kopSetting['tahun_buku'] ?? date('Y'));
+$orderSqlAnggota = get_anggota_order_sql($tahunBukuAktif, 'a');
 
-// Ambil daftar seluruh anggota dengan sorting
 $listAnggota = $db->query("
     SELECT a.*, u.username
     FROM anggota a
     LEFT JOIN users u ON a.user_id = u.id
-    ORDER BY $orderBy
+    ORDER BY $orderSqlAnggota
 ")->fetchAll();
 
 $pageTitle = 'Data Anggota';
@@ -211,166 +201,127 @@ $activePage = 'anggota';
 require_once __DIR__ . '/header.php';
 ?>
 
+<style>
+#tableAnggota {
+  width: 100%;
+  font-size: 0.78rem;
+}
+#tableAnggota th,
+#tableAnggota td {
+  padding: 5px 8px !important;
+  vertical-align: middle;
+  line-height: 1.25;
+}
+#tableAnggota .btn-icon {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+}
+#tableAnggota .btn-icon svg {
+  width: 13px;
+  height: 13px;
+}
+#tableAnggota .badge {
+  font-size: 0.7rem !important;
+  padding: 2px 7px;
+}
+</style>
+
 <div class="card">
-  <div class="card-header" style="flex-wrap: wrap; gap: 14px;">
+  <div class="card-header" style="flex-wrap: wrap; gap: 10px; padding: 14px 18px;">
     <div>
       <h3 style="margin-bottom: 2px;">Direktori Anggota Koperasi</h3>
-      <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0;">Total terdaftar: <strong><?= count($listAnggota) ?> Anggota</strong> (Semua Data dalam 1 Halaman)</p>
+      <p style="font-size: 0.78rem; color: var(--text-muted); margin: 0;">Menampilkan <strong id="anggotaVisibleCount"><?= count($listAnggota) ?></strong><span id="anggotaTotalSuffix"></span> Anggota</p>
     </div>
     
-    <div class="card-header-actions" style="flex-wrap: wrap; gap: 10px;">
-      <!-- Dropdown Urutkan Cepat -->
-      <div style="display: flex; align-items: center; gap: 6px;">
-        <label for="sortSelector" style="font-size: 0.82rem; color: var(--text-muted); font-weight: 600; white-space: nowrap;">Urutkan:</label>
-        <select id="sortSelector" class="form-control" style="padding: 6px 10px; font-size: 0.82rem; width: auto;" onchange="window.location.href=this.value">
-          <option value="anggota.php?sort=id&order=desc" <?= ($sort === 'id') ? 'selected' : '' ?>>Terbaru Ditambahkan</option>
-          <option value="anggota.php?sort=no_anggota&order=asc" <?= ($sort === 'no_anggota' && $order === 'ASC') ? 'selected' : '' ?>>No. Anggota (A &rarr; Z)</option>
-          <option value="anggota.php?sort=no_anggota&order=desc" <?= ($sort === 'no_anggota' && $order === 'DESC') ? 'selected' : '' ?>>No. Anggota (Z &rarr; A)</option>
-          <option value="anggota.php?sort=nama&order=asc" <?= ($sort === 'nama' && $order === 'ASC') ? 'selected' : '' ?>>Nama Anggota (A &rarr; Z)</option>
-          <option value="anggota.php?sort=nama&order=desc" <?= ($sort === 'nama' && $order === 'DESC') ? 'selected' : '' ?>>Nama Anggota (Z &rarr; A)</option>
-          <option value="anggota.php?sort=tanggal_bergabung&order=desc" <?= ($sort === 'tanggal_bergabung' && $order === 'DESC') ? 'selected' : '' ?>>Tgl Bergabung (Terbaru)</option>
-          <option value="anggota.php?sort=tanggal_bergabung&order=asc" <?= ($sort === 'tanggal_bergabung' && $order === 'ASC') ? 'selected' : '' ?>>Tgl Bergabung (Terlama)</option>
-        </select>
-      </div>
-
+    <div class="card-header-actions" style="flex-wrap: wrap; gap: 8px;">
       <!-- Live Search Filter -->
-      <input type="text" class="form-control" style="width: 220px; padding: 6px 12px; font-size: 0.85rem;" placeholder="Cari nama, NIK, No. Anggota..." data-table-search="tableAnggota">
+      <input type="text" id="anggotaQuickSearch" class="form-control" style="width: 220px; padding: 6px 12px; font-size: 0.82rem;" placeholder="Cari nama, NIK, No. Anggota...">
       
       <!-- Tombol Tambah Anggota -->
-      <button type="button" class="btn btn-primary" onclick="openModal('modalTambahAnggota')">
-        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
+      <button type="button" class="btn btn-primary btn-sm" style="padding: 7px 14px; font-size: 0.82rem;" onclick="openModal('modalTambahAnggota')">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
         Tambah Anggota Baru
       </button>
     </div>
   </div>
 
   <!-- Container Freeze Header saat Scroll ke Bawah -->
-  <div class="table-freeze-container">
-    <table class="table" id="tableAnggota">
+  <div class="table-freeze-container" id="anggotaFreezeContainer">
+    <table class="table table-cv" id="tableAnggota">
       <thead>
         <tr>
-          <!-- Kolom No. Anggota dengan Klik Sort -->
-          <th style="cursor: pointer; user-select: none;" onclick="window.location.href='anggota.php?sort=no_anggota&order=<?= ($sort === 'no_anggota' && $order === 'ASC') ? 'desc' : 'asc' ?>'" title="Klik untuk mengurutkan berdasarkan No. Anggota">
-            <div style="display:flex; align-items:center; gap:4px;">
-              No. Anggota
-              <span style="font-size:0.75rem; color:<?= $sort === 'no_anggota' ? 'var(--primary)' : 'var(--text-subtle)' ?>;">
-                <?= $sort === 'no_anggota' ? ($order === 'ASC' ? '▲' : '▼') : '↕' ?>
-              </span>
-            </div>
+          <th class="th-excel-filter" data-excel-col="no_anggota" data-excel-label="No. Anggota" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>No. Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-
-          <!-- Kolom Nama dengan Klik Sort -->
-          <th style="cursor: pointer; user-select: none;" onclick="window.location.href='anggota.php?sort=nama&order=<?= ($sort === 'nama' && $order === 'ASC') ? 'desc' : 'asc' ?>'" title="Klik untuk mengurutkan berdasarkan Nama">
-            <div style="display:flex; align-items:center; gap:4px;">
-              Nama
-              <span style="font-size:0.75rem; color:<?= $sort === 'nama' ? 'var(--primary)' : 'var(--text-subtle)' ?>;">
-                <?= $sort === 'nama' ? ($order === 'ASC' ? '▲' : '▼') : '↕' ?>
-              </span>
-            </div>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama">
+            <div class="th-excel-wrap"><span>Nama</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-
           <th>NIK</th>
-          <th>Pekerjaan</th>
+          <th class="th-excel-filter" data-excel-col="pekerjaan" data-excel-label="Pekerjaan" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>Pekerjaan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
           <th>Kontak</th>
           <th>Alamat</th>
-
-          <!-- Kolom Tanggal Bergabung dengan Klik Sort -->
-          <th style="cursor: pointer; user-select: none;" onclick="window.location.href='anggota.php?sort=tanggal_bergabung&order=<?= ($sort === 'tanggal_bergabung' && $order === 'ASC') ? 'desc' : 'asc' ?>'" title="Klik untuk mengurutkan berdasarkan Tanggal Bergabung">
-            <div style="display:flex; align-items:center; gap:4px;">
-              Tgl Bergabung
-              <span style="font-size:0.75rem; color:<?= $sort === 'tanggal_bergabung' ? 'var(--primary)' : 'var(--text-subtle)' ?>;">
-                <?= $sort === 'tanggal_bergabung' ? ($order === 'ASC' ? '▲' : '▼') : '↕' ?>
-              </span>
-            </div>
+          <th class="th-excel-filter" data-excel-col="tgl_bergabung" data-excel-label="Tgl Bergabung" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>Tgl Bergabung</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-
           <th>Username</th>
-          <th style="min-width: 190px;">Status & Aksi</th>
+          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th style="text-align: center; white-space: nowrap;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listAnggota)): ?>
-          <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
+          <tr><td colspan="10" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
         <?php else: ?>
-          <?php foreach ($listAnggota as $ag): ?>
-            <tr>
-              <td style="white-space: nowrap;">
-                <span class="badge badge-info" style="font-size:0.8rem;"><?= htmlspecialchars($ag['no_anggota']) ?></span>
+          <?php foreach ($listAnggota as $ag):
+            $stLabel = ($ag['status'] === 'aktif') ? 'Aktif' : 'Tidak Aktif';
+            $pkLabel = ($ag['pekerjaan'] ?: 'NON ASN');
+            $tglDmy = date('d/m/Y', strtotime($ag['tanggal_bergabung']));
+          ?>
+            <tr data-excel-row data-id="<?= (int)$ag['id'] ?>"
+                data-no_anggota="<?= htmlspecialchars($ag['no_anggota']) ?>"
+                data-nama="<?= htmlspecialchars($ag['nama']) ?>"
+                data-pekerjaan="<?= htmlspecialchars($pkLabel) ?>"
+                data-tgl_bergabung="<?= htmlspecialchars($tglDmy) ?>"
+                data-tgl_bergabung-ymd="<?= htmlspecialchars($ag['tanggal_bergabung']) ?>"
+                data-status="<?= htmlspecialchars($stLabel) ?>">
+              <td class="nw"><span class="badge badge-info"><?= htmlspecialchars($ag['no_anggota']) ?></span></td>
+              <td class="fw-7 c-sec nw"><?= htmlspecialchars($ag['nama']) ?></td>
+              <td class="nw" style="font-family:monospace;font-size:.76rem"><?= htmlspecialchars($ag['nik'] ?: '-') ?></td>
+              <td class="nw"><span class="badge <?= ($pkLabel === 'ASN') ? 'badge-primary' : 'badge-neutral' ?>"<?= ($pkLabel === 'ASN') ? ' style="background:#dbeafe;color:#1e40af"' : '' ?>><?= htmlspecialchars($pkLabel) ?></span></td>
+              <td class="nw"><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></td>
+              <td class="nw c-mut" style="font-size:.75rem;max-width:180px;overflow:hidden;text-overflow:ellipsis" title="<?= htmlspecialchars($ag['alamat'] ?: '-') ?>"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></td>
+              <td class="nw"><?= $tglDmy ?></td>
+              <td class="nw"><span style="font-family:monospace;font-size:.76rem;background:#f1f5f9;padding:1px 5px;border-radius:4px"><?= htmlspecialchars($ag['username'] ?: '-') ?></span></td>
+              <td class="nw">
+                <?php if ($ag['status'] === 'aktif'): ?>
+                  <span class="badge badge-success"><svg class="ico-dot"><use href="#i-dot"/></svg> Aktif</span>
+                <?php else: ?>
+                  <span class="badge badge-danger" title="Keluar: <?= !empty($ag['tanggal_keluar']) ? tgl_indo($ag['tanggal_keluar']) : '-' ?>"><svg class="ico-dot"><use href="#i-dot"/></svg> Tidak Aktif</span>
+                  <?php if (!empty($ag['tanggal_keluar'])): ?><span style="color:#dc2626;font-size:.68rem;font-weight:700;margin-left:3px"><?= date('d/m/y', strtotime($ag['tanggal_keluar'])) ?></span><?php endif; ?>
+                <?php endif; ?>
               </td>
-              <td style="font-weight: 700; color: var(--secondary);"><?= htmlspecialchars($ag['nama']) ?></td>
-              <td style="font-family: monospace; font-size: 0.82rem; white-space: nowrap;"><?= htmlspecialchars($ag['nik'] ?: '-') ?></td>
-              <td>
-                <span class="badge <?= ($ag['pekerjaan'] === 'ASN') ? 'badge-primary' : 'badge-neutral' ?>" style="font-size:0.75rem; <?= ($ag['pekerjaan'] === 'ASN') ? 'background: #dbeafe; color: #1e40af;' : '' ?>">
-                  <?= htmlspecialchars($ag['pekerjaan'] ?: 'NON ASN') ?>
-                </span>
-              </td>
-              <td style="white-space: nowrap;"><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></td>
-              <td style="font-size: 0.82rem; color: var(--text-muted);"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></td>
-              <td><?= date('d/m/Y', strtotime($ag['tanggal_bergabung'])) ?></td>
-              <td>
-                <span style="font-family: monospace; font-size:0.85rem; background:#f1f5f9; padding:2px 6px; border-radius:4px;">
-                  <?= htmlspecialchars($ag['username'] ?: '-') ?>
-                </span>
-              </td>
-              
-              <!-- Kolom Status & Aksi Gabungan (Icon Only) -->
-              <td>
-                <div style="display: flex; flex-direction: column; gap: 8px;">
-                  
-                  <!-- Tampilan Status & Informasi Tanggal Keluar -->
-                  <div>
-                    <?php if ($ag['status'] === 'aktif'): ?>
-                      <span class="badge badge-success" style="font-size: 0.76rem;">
-                        <svg width="8" height="8" fill="currentColor" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>
-                        Aktif
-                      </span>
-                    <?php else: ?>
-                      <span class="badge badge-danger" style="font-size: 0.76rem;">
-                        <svg width="8" height="8" fill="currentColor" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>
-                        Tidak Aktif
-                      </span>
-                      <!-- Tulisan warna merah sebagai informasi tanggal keluarnya -->
-                      <div style="color: #dc2626; font-size: 0.75rem; font-weight: 700; margin-top: 4px; display: flex; align-items: center; gap: 3px;">
-                        <span>🚪 Keluar:</span>
-                        <span><?= !empty($ag['tanggal_keluar']) ? tgl_indo($ag['tanggal_keluar']) : '-' ?></span>
-                      </div>
-                    <?php endif; ?>
-                  </div>
-
-                  <!-- Tombol Aksi Icon Only (Edit, Reset Password, Nonaktif/Aktif, Hapus) -->
-                  <div style="display: flex; gap: 6px; align-items: center;">
-                    
-                    <!-- 1. Tombol Edit (Icon Only) -->
-                    <button type="button" class="btn btn-secondary btn-icon" onclick='openEditModal(<?= htmlspecialchars(json_encode($ag), ENT_QUOTES, 'UTF-8') ?>)' title="Edit Profil Anggota">
-                      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
-                    </button>
-
-                    <!-- 2. Tombol Reset Password (Modal Putih di Tengah) -->
-                    <button type="button" class="btn btn-secondary btn-icon" onclick="openResetModal(<?= $ag['id'] ?>, '<?= htmlspecialchars(addslashes($ag['nama'])) ?>')" title="Reset Kata Sandi ke Default (anggota123)">
-                      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
-                    </button>
-
-                    <!-- 3. Tombol Status Nonaktif / Aktif (Modal Putih di Tengah) -->
-                    <?php if ($ag['status'] === 'aktif'): ?>
-                      <button type="button" class="btn btn-warning btn-icon" onclick="openNonaktifModal(<?= $ag['id'] ?>, '<?= htmlspecialchars(addslashes($ag['nama'])) ?>')" title="Ubah Status Menjadi Tidak Aktif">
-                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
-                      </button>
-                    <?php else: ?>
-                      <button type="button" class="btn btn-outline-primary btn-icon" onclick="openAktifkanModal(<?= $ag['id'] ?>, '<?= htmlspecialchars(addslashes($ag['nama'])) ?>')" title="Aktifkan Kembali Keanggotaan">
-                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                      </button>
-                    <?php endif; ?>
-
-                    <!-- 4. Tombol Hapus (Modal Putih di Tengah) -->
-                    <button type="button" class="btn btn-danger btn-icon" onclick="openHapusModal(<?= $ag['id'] ?>, '<?= htmlspecialchars(addslashes($ag['nama'])) ?>')" title="Hapus Data Anggota">
-                      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                    </button>
-
-                  </div>
+              <td class="nw tc">
+                <div class="act-grp">
+                  <button type="button" class="btn btn-secondary btn-icon" data-act="edit" title="Edit Profil Anggota"><svg class="ico"><use href="#i-pencil"/></svg></button>
+                  <button type="button" class="btn btn-secondary btn-icon" data-act="reset" title="Reset Kata Sandi ke Default (anggota123)"><svg class="ico"><use href="#i-key"/></svg></button>
+                  <?php if ($ag['status'] === 'aktif'): ?>
+                    <button type="button" class="btn btn-warning btn-icon" data-act="nonaktif" title="Ubah Status Menjadi Tidak Aktif"><svg class="ico"><use href="#i-ban"/></svg></button>
+                  <?php else: ?>
+                    <button type="button" class="btn btn-outline-primary btn-icon" data-act="aktif" title="Aktifkan Kembali Keanggotaan"><svg class="ico"><use href="#i-check"/></svg></button>
+                  <?php endif; ?>
+                  <button type="button" class="btn btn-danger btn-icon" data-act="hapus" title="Hapus Data Anggota"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="anggotaFilterEmptyRow" style="display: none;">
+            <td colspan="10" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada anggota yang cocok dengan filter / pencarian.</td>
+          </tr>
         <?php endif; ?>
       </tbody>
     </table>
@@ -385,6 +336,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalTambahAnggota')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="tambah_anggota">
       <div class="modal-body">
         
@@ -448,6 +400,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditAnggota')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_anggota">
       <input type="hidden" name="anggota_id" id="edit_anggota_id">
       <div class="modal-body">
@@ -528,6 +481,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalNonaktifAnggota')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="toggle_status">
       <input type="hidden" name="target_status" value="nonaktif">
       <input type="hidden" name="anggota_id" id="nonaktif_anggota_id">
@@ -564,6 +518,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalResetPassword')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="reset_password">
       <input type="hidden" name="anggota_id" id="reset_anggota_id">
       <div class="modal-body">
@@ -599,6 +554,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalHapusAnggota')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="hapus_anggota">
       <input type="hidden" name="anggota_id" id="hapus_anggota_id">
       <div class="modal-body">
@@ -633,6 +589,7 @@ require_once __DIR__ . '/header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalAktifkanAnggota')">&times;</button>
     </div>
     <form method="POST" action="anggota.php">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="toggle_status">
       <input type="hidden" name="target_status" value="aktif">
       <input type="hidden" name="anggota_id" id="aktifkan_anggota_id">
@@ -720,6 +677,48 @@ function openAktifkanModal(id, nama) {
   document.getElementById('aktifkan_nama_anggota').textContent = nama;
   openModal('modalAktifkanAnggota');
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+  const tbodyAg = document.querySelector('#tableAnggota tbody');
+  if (tbodyAg) {
+    tbodyAg.addEventListener('click', function(e) {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      const id = parseInt(tr.getAttribute('data-id'), 10);
+      const nama = tr.getAttribute('data-nama') || '';
+      const act = btn.getAttribute('data-act');
+      if (act === 'edit') {
+        fetch('ajax_detail.php?type=edit_anggota&id=' + id)
+          .then(r => r.json())
+          .then(d => { if (d && !d.error) openEditModal(d); else showAppAlert(d?.error || 'Gagal memuat data anggota.'); })
+          .catch(() => showAppAlert('Gagal memuat data anggota.'));
+      } else if (act === 'reset') openResetModal(id, nama);
+      else if (act === 'nonaktif') openNonaktifModal(id, nama);
+      else if (act === 'aktif') openAktifkanModal(id, nama);
+      else if (act === 'hapus') openHapusModal(id, nama);
+    });
+  }
+  if (typeof initExcelTableFilter === 'function') {
+    initExcelTableFilter({
+      tableId: 'tableAnggota',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'anggotaFilterEmptyRow',
+      quickSearchId: 'anggotaQuickSearch',
+      visibleCountId: 'anggotaVisibleCount',
+      totalSuffixId: 'anggotaTotalSuffix',
+      freezeContainerId: 'anggotaFreezeContainer',
+      columns: {
+        no_anggota: { label: 'No. Anggota', type: 'text' },
+        nama: { label: 'Nama', type: 'text' },
+        pekerjaan: { label: 'Pekerjaan', type: 'text' },
+        tgl_bergabung: { label: 'Tgl Bergabung', type: 'date' },
+        status: { label: 'Status', type: 'text' }
+      }
+    });
+  }
+});
 </script>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

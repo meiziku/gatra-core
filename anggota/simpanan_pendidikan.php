@@ -1,6 +1,6 @@
 <?php
 /**
- * Simpanan Pendidikan Anggota - Koperasi Gatra Mandiri
+ * Simpanan Pendidikan Anggota - Koperasi Gatra Teknika
  */
 $pageTitle = 'Simpanan Pendidikan';
 $pageSubtitle = 'Program tabungan berjangka pendidikan anggota terdaftar';
@@ -147,39 +147,40 @@ if (!empty($rekeningSpList)) {
             <th>Tanggal Bayar</th>
             <th>No. Rekening</th>
             <th>Bulan Ke</th>
-            <th>Nominal</th>
-            <th>Metode Pembayaran</th>
+            <th style="text-align: right;">Nominal</th>
+            <th>Keterangan</th>
             <th>Petugas</th>
-            <th>Catatan</th>
           </tr>
         </thead>
         <tbody>
           <?php if (empty($riwayatSetoran)): ?>
-            <tr><td colspan="7" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada catatan setoran masuk.</td></tr>
+            <tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada catatan setoran masuk.</td></tr>
           <?php else: ?>
-            <?php foreach ($riwayatSetoran as $r): ?>
+            <?php foreach ($riwayatSetoran as $r):
+              $ketRaw = trim($r['keterangan'] ?? '');
+              $catRaw = trim($r['catatan'] ?? '');
+              $ketParts = [];
+              if ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) $ketParts[] = $ketRaw;
+              if ($catRaw !== '') $ketParts[] = $catRaw;
+              $ketGabung = !empty($ketParts) ? implode(' - ', $ketParts) : '-';
+            ?>
               <tr>
                 <td><?= tgl_dmy($r['tanggal_bayar']) ?></td>
                 <td><strong><?= htmlspecialchars($r['no_rekening']) ?></strong></td>
                 <td><span class="badge badge-info">Bulan ke-<?= $r['setoran_ke'] ?></span></td>
-                <td style="font-weight: 800; color: #047857;"><?= rupiah($r['nominal']) ?></td>
+                <td class="table-amount" style="font-weight: 800; color: <?= (float)$r['nominal'] < 0 ? '#dc2626' : '#047857' ?>;"><?= nominal($r['nominal']) ?></td>
                 <td>
-                  <?php 
-                    $ket = trim($r['keterangan'] ?? '');
-                    if ($ket === 'Langsung'): ?>
-                      <span class="badge badge-success">Langsung</span>
-                  <?php elseif ($ket === 'TF'): ?>
+                  <?php if ($ketRaw === 'TF' && $catRaw === ''): ?>
                       <span class="badge badge-info">TF</span>
-                  <?php elseif ($ket === 'Gaji'): ?>
+                  <?php elseif ($ketRaw === 'Gaji' && $catRaw === ''): ?>
                       <span class="badge badge-warning">Gaji</span>
-                  <?php elseif ($ket === 'TPP'): ?>
+                  <?php elseif ($ketRaw === 'TPP' && $catRaw === ''): ?>
                       <span class="badge badge-purple" style="background:#f3e8ff; color:#7e22ce;">TPP</span>
                   <?php else: ?>
-                      <span><?= htmlspecialchars($ket ?: '-') ?></span>
+                      <span><?= htmlspecialchars($ketGabung) ?></span>
                   <?php endif; ?>
                 </td>
                 <td><small><?= htmlspecialchars($r['petugas'] ?? 'Kasir') ?></small></td>
-                <td><small><?= htmlspecialchars($r['catatan'] ?: '-') ?></small></td>
               </tr>
             <?php endforeach; ?>
           <?php endif; ?>
@@ -287,7 +288,7 @@ if (!empty($rekeningSpList)) {
         <?php foreach ($matriks as $target => $barisTenor): ?>
           <tr class="matrix-row" style="border: 1.5px solid #0f172a;">
             <td style="border: 1.5px solid #0f172a; padding: 9px 14px; font-weight: 800; font-size: 0.98rem; text-align: right; background-color: #ffffff; color: #0f172a;">
-              <?= number_format($target, 0, ',', ',') ?>
+              <?= number_format($target, 0, ',', '.') ?>
             </td>
             <?php foreach ($kolomTenor as $col): 
               $tenorBulan = $col['bulan'];
@@ -298,7 +299,7 @@ if (!empty($rekeningSpList)) {
                   data-tenor="<?= $tenorBulan ?>" 
                   onclick="selectCell(<?= $target ?>, <?= $tenorBulan ?>)"
                   style="border: 1.5px solid #0f172a; padding: 9px 14px; font-size: 0.95rem; text-align: right; font-weight: 600; cursor: pointer;">
-                <?= number_format($nominal, 0, ',', ',') ?>
+                <?= number_format($nominal, 0, ',', '.') ?>
               </td>
             <?php endforeach; ?>
           </tr>
@@ -329,7 +330,9 @@ if (!empty($rekeningSpList)) {
 const matriksData = <?= json_encode($matriks) ?>;
 
 function formatRpJs(num) {
-  return 'Rp ' + Number(num).toLocaleString('id-ID');
+  const n = Math.round(Number(num) || 0);
+  if (n < 0) return '-Rp ' + Math.abs(n).toLocaleString('id-ID');
+  return 'Rp ' + n.toLocaleString('id-ID');
 }
 
 function hitungSimulasi() {

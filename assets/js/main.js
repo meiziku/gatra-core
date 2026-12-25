@@ -1,5 +1,5 @@
 /**
- * Koperasi Gatra Mandiri - Interactive JavaScript
+ * Koperasi Gatra Teknika - Interactive JavaScript
  */
 
 // Modal Helper Functions (Available immediately globally)
@@ -180,16 +180,19 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   };
 
-  // 5. Quick Fill Demo Login Form
-  window.fillDemoLogin = function (username, password) {
-    const userField = document.getElementById('username');
-    const passField = document.getElementById('password');
-    if (userField && passField) {
-      userField.value = username;
-      passField.value = password;
-      userField.focus();
-    }
-  };
+  // 5. Auto-attach CSRF Token untuk form POST yang dibuat secara dinamis
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  if (csrfMeta && csrfMeta.content) {
+    document.querySelectorAll('form[method="POST"], form[method="post"]').forEach(f => {
+      if (!f.querySelector('input[name="_csrf_token"]')) {
+        const inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = '_csrf_token';
+        inp.value = csrfMeta.content;
+        f.appendChild(inp);
+      }
+    });
+  }
 
   // 6. Print Trigger Helper
   window.printPage = function () {
@@ -284,5 +287,282 @@ document.addEventListener('DOMContentLoaded', function () {
       const items = getVisibleItems();
       highlight(items, -1);
     });
+  };
+
+  // 9. Modern In-App Alert & Confirm Modal (pengganti alert() / confirm() browser)
+  function ensureAppDialogModal() {
+    let overlay = document.getElementById('appSharedDialogOverlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'appSharedDialogOverlay';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '9999';
+    overlay.innerHTML = `
+      <div class="modal-card" style="max-width: 430px;">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span id="appDialogIcon" style="display:flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:50%; background:#fef2f2; color:#dc2626; flex-shrink:0;">
+              <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+            </span>
+            <h3 id="appDialogTitle" style="margin: 0; font-size: 1.02rem;">Konfirmasi</h3>
+          </div>
+          <button type="button" class="modal-close-btn" id="appDialogCloseBtn">&times;</button>
+        </div>
+        <div class="modal-body" style="padding: 18px 20px;">
+          <p id="appDialogMessage" style="margin: 0; font-size: 0.9rem; color: var(--secondary); line-height: 1.55;"></p>
+        </div>
+        <div class="modal-footer" style="padding: 12px 20px; gap: 8px;">
+          <button type="button" class="btn btn-secondary" id="appDialogCancelBtn">Batal</button>
+          <button type="button" class="btn btn-danger" id="appDialogOkBtn">Ya, Lanjutkan</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    return overlay;
+  }
+
+  window.showAppAlert = function(message, title) {
+    const overlay = ensureAppDialogModal();
+    const elTitle = overlay.querySelector('#appDialogTitle');
+    const elMsg = overlay.querySelector('#appDialogMessage');
+    const elIcon = overlay.querySelector('#appDialogIcon');
+    const btnCancel = overlay.querySelector('#appDialogCancelBtn');
+    const btnOk = overlay.querySelector('#appDialogOkBtn');
+    const btnClose = overlay.querySelector('#appDialogCloseBtn');
+
+    elTitle.textContent = title || 'Perhatian';
+    elMsg.textContent = message || '';
+    elIcon.style.background = '#fffbeb';
+    elIcon.style.color = '#d97706';
+    btnCancel.style.display = 'none';
+    btnOk.className = 'btn btn-primary';
+    btnOk.textContent = 'Oke';
+
+    const close = () => { overlay.classList.remove('active'); document.body.style.overflow = ''; };
+    btnOk.onclick = close;
+    btnClose.onclick = close;
+    overlay.classList.add('active');
+    document.body.style.overflow = 'hidden';
+  };
+
+  window.showAppConfirm = function(message, onConfirm, title, okLabel) {
+    const overlay = ensureAppDialogModal();
+    const elTitle = overlay.querySelector('#appDialogTitle');
+    const elMsg = overlay.querySelector('#appDialogMessage');
+    const elIcon = overlay.querySelector('#appDialogIcon');
+    const btnCancel = overlay.querySelector('#appDialogCancelBtn');
+    const btnOk = overlay.querySelector('#appDialogOkBtn');
+    const btnClose = overlay.querySelector('#appDialogCloseBtn');
+
+    elTitle.textContent = title || 'Konfirmasi Hapus';
+    elMsg.textContent = message || 'Apakah Anda yakin?';
+    elIcon.style.background = '#fef2f2';
+    elIcon.style.color = '#dc2626';
+    btnCancel.style.display = '';
+    btnOk.className = 'btn btn-danger';
+    btnOk.textContent = okLabel || 'Ya, Hapus';
+
+    const close = () => { overlay.classList.remove('active'); document.body.style.overflow = ''; };
+    btnCancel.onclick = close;
+    btnClose.onclick = close;
+    btnOk.onclick = () => {
+      close();
+      if (typeof onConfirm === 'function') onConfirm();
+    };
+    overlay.classList.add('active');
+    document.body.style.overflow = 'hidden';
+  };
+
+  // 10. Persistensi Pencarian [data-table-search] & Posisi Scroll Tabel (reset hanya saat logout)
+  const pageStateKey = (window.location.pathname || '') + (function() {
+    const p = new URLSearchParams(window.location.search);
+    return p.has('tab') ? ('?tab=' + p.get('tab')) : '';
+  })();
+
+  // Restore & persist [data-table-search]
+  document.querySelectorAll('[data-table-search]').forEach(inp => {
+    const targetId = inp.getAttribute('data-table-search') || '';
+    if (!targetId || inp.closest('.modal-overlay')) return;
+    const sKey = 'gatra_search_' + pageStateKey + '_' + targetId;
+    try {
+      const saved = localStorage.getItem(sKey);
+      if (saved !== null && saved !== '') {
+        inp.value = saved;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } catch (e) {}
+    inp.addEventListener('input', function() {
+      try {
+        if (this.value === '') localStorage.removeItem(sKey);
+        else localStorage.setItem(sKey, this.value);
+      } catch (e) {}
+    });
+  });
+
+  // Persist & restore scroll tabel (.table-freeze-container) & window scrollY
+  const scrollKey = 'gatra_scroll_' + pageStateKey;
+  function savePageScroll() {
+    try {
+      const containers = Array.from(document.querySelectorAll('.table-freeze-container')).filter(c => !c.closest('.modal-overlay'));
+      const data = {
+        winY: window.scrollY || 0,
+        boxes: containers.map(c => ({ id: c.id || '', top: c.scrollTop, left: c.scrollLeft }))
+      };
+      localStorage.setItem(scrollKey, JSON.stringify(data));
+    } catch (e) {}
+  }
+
+  let scrollTimer = null;
+  function scheduleSaveScroll() {
+    if (scrollTimer) return;
+    scrollTimer = setTimeout(() => { scrollTimer = null; savePageScroll(); }, 150);
+  }
+  window.addEventListener('scroll', scheduleSaveScroll, { passive: true });
+  document.querySelectorAll('.table-freeze-container').forEach(c => {
+    if (!c.closest('.modal-overlay')) {
+      c.addEventListener('scroll', scheduleSaveScroll, { passive: true });
+    }
+  });
+  document.addEventListener('submit', savePageScroll, true);
+  window.addEventListener('beforeunload', savePageScroll);
+
+  // Restore scroll setelah layout & filter selesai
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(scrollKey);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (!data) return;
+        const containers = Array.from(document.querySelectorAll('.table-freeze-container')).filter(c => !c.closest('.modal-overlay'));
+        if (Array.isArray(data.boxes)) {
+          data.boxes.forEach((b, idx) => {
+            const target = (b.id && document.getElementById(b.id)) || containers[idx];
+            if (target) {
+              if (b.top > 0) target.scrollTop = b.top;
+              if (b.left > 0) target.scrollLeft = b.left;
+            }
+          });
+        }
+        if (data.winY > 0) window.scrollTo(0, data.winY);
+      } catch (e) {}
+    }, 60);
+  });
+
+  // 11. Hapus semua state tersimpan saat klik Logout
+  document.querySelectorAll('a[href*="logout.php"]').forEach(link => {
+    link.addEventListener('click', function() {
+      try {
+        Object.keys(localStorage).forEach(k => {
+          if (k.startsWith('gatra_')) localStorage.removeItem(k);
+        });
+      } catch (e) {}
+    });
+  });
+
+  // 12. Reusable Dynamic Searchable Dropdown (render on-demand saat dibuka/diketik -> hemat ribuan DOM node)
+  window.initDynamicSearchDropdown = function(cfg) {
+    const trigger = document.getElementById(cfg.triggerId);
+    const menu = document.getElementById(cfg.menuId);
+    const searchInput = document.getElementById(cfg.searchId);
+    const list = document.getElementById(cfg.listId);
+    if (!trigger || !menu || !list) return null;
+
+    const items = Array.isArray(cfg.items) ? cfg.items : [];
+    const maxRender = cfg.maxRender || 60;
+    const itemClass = cfg.itemClass || 'dyn-dd-item';
+    let selectedId = cfg.initialId ? String(cfg.initialId) : '';
+    let rendered = false;
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function render(kwRaw) {
+      const kw = String(kwRaw || '').trim().toLowerCase();
+      let html = '';
+      if (cfg.clearLabel && kw === '') {
+        html += `<div class="${itemClass}" data-dyn-id="" style="padding:8px 14px;cursor:pointer;color:var(--text-muted);font-size:0.84rem;border-bottom:1px solid #f1f5f9;">${cfg.clearLabel}</div>`;
+      }
+      let shown = 0;
+      let totalMatch = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const key = it._k || (it._k = String(cfg.searchKey ? cfg.searchKey(it) : ((it.no || '') + ' ' + (it.nama || ''))).toLowerCase());
+        if (kw !== '' && !key.includes(kw)) continue;
+        totalMatch++;
+        if (shown < maxRender) {
+          const idStr = String(it.id);
+          const selCls = (selectedId !== '' && idStr === selectedId) ? ' is-selected' : '';
+          html += `<div class="${itemClass}${selCls}" data-dyn-id="${esc(idStr)}" data-dyn-idx="${i}" style="padding:8px 14px;border-bottom:1px solid #f1f5f9;cursor:pointer;">${cfg.renderItem(it, esc)}</div>`;
+          shown++;
+        }
+      }
+      if (totalMatch === 0) {
+        html += `<div class="is-empty-notice" style="padding:16px;text-align:center;color:var(--text-muted);font-size:0.84rem;">${esc(cfg.emptyText || 'Tidak ada data yang cocok.')}</div>`;
+      } else if (totalMatch > maxRender) {
+        html += `<div class="is-empty-notice" style="padding:8px 14px;text-align:center;color:var(--text-subtle);font-size:0.75rem;background:#f8fafc;">Menampilkan ${maxRender} dari ${totalMatch} hasil. Ketik lebih spesifik untuk menyaring...</div>`;
+      }
+      list.innerHTML = html;
+      rendered = true;
+    }
+
+    trigger.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const open = menu.style.display === 'block';
+      menu.style.display = open ? 'none' : 'block';
+      if (!open) {
+        if (searchInput) searchInput.value = '';
+        render('');
+        if (searchInput) setTimeout(() => searchInput.focus(), 30);
+      }
+    });
+
+    if (searchInput) {
+      let tmr = null;
+      searchInput.addEventListener('click', e => e.stopPropagation());
+      searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+      searchInput.addEventListener('input', function() {
+        const v = this.value;
+        clearTimeout(tmr);
+        tmr = setTimeout(() => render(v), 50);
+      });
+      if (typeof window.initSearchDropdownKeyNav === 'function') {
+        window.initSearchDropdownKeyNav({
+          input: searchInput,
+          list: list,
+          itemSelector: '.' + itemClass,
+          onEscape: () => { menu.style.display = 'none'; }
+        });
+      }
+    }
+
+    // 1 single delegated click listener instead of 200-500 individual listeners!
+    list.addEventListener('click', function(e) {
+      const el = e.target.closest('.' + itemClass);
+      if (!el || !list.contains(el)) return;
+      const idStr = el.getAttribute('data-dyn-id') || '';
+      const idx = el.getAttribute('data-dyn-idx');
+      const item = (idx !== null && idx !== '') ? items[parseInt(idx, 10)] : null;
+      selectedId = idStr;
+      menu.style.display = 'none';
+      if (typeof cfg.onPick === 'function') cfg.onPick(item, idStr);
+    });
+
+    document.addEventListener('click', function(e) {
+      if (menu.style.display === 'block' && !trigger.contains(e.target) && !menu.contains(e.target)) {
+        menu.style.display = 'none';
+      }
+    });
+
+    return {
+      setSelected(id) { selectedId = id ? String(id) : ''; },
+      close() { menu.style.display = 'none'; },
+      refresh() { if (rendered) render(searchInput ? searchInput.value : ''); }
+    };
   };
 });

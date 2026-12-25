@@ -1,6 +1,6 @@
 <?php
 /**
- * Simulasi & Form Pengajuan Pinjaman - Anggota Koperasi Gatra Mandiri
+ * Simulasi & Form Pengajuan Pinjaman - Anggota Koperasi Gatra Teknika
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
@@ -23,7 +23,7 @@ $anggotaId = $memberProfile['id'];
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'ajukan_pinjaman') {
     $jumlah_pinjaman = (float)$_POST['jumlah_pinjaman'];
     $lama_bulan = (int)$_POST['lama_bulan'];
-    $bunga_persen = 1.0; // 1% flat per bulan standar koperasi
+    $bunga_persen = 0.8; // 0.8% flat per bulan standar koperasi
     $keterangan = trim($_POST['keterangan'] ?? '');
 
     $angsuran_pokok = $jumlah_pinjaman / $lama_bulan;
@@ -67,16 +67,17 @@ $activePage = 'simulasi';
 require_once __DIR__ . '/header.php';
 ?>
 
-<div style="display: grid; grid-template-columns: 1fr 380px; gap: 24px; align-items: flex-start;">
+<div class="pengajuan-grid">
   
   <!-- Kalkulator Simulasi Interaktif -->
   <div class="card" style="margin-bottom:0;">
     <div class="card-header">
       <h3>Kalkulator Simulasi Pinjaman</h3>
-      <span class="badge badge-success">Bunga Ringan 1.0% / Bulan Flat</span>
+      <span class="badge badge-success">Bunga Ringan 0.8% / Bulan Flat</span>
     </div>
     <div class="card-body">
       <form method="POST" action="pengajuan.php">
+      <?= csrf_field() ?>
         <input type="hidden" name="action" value="ajukan_pinjaman">
 
         <div class="form-group">
@@ -100,13 +101,13 @@ require_once __DIR__ . '/header.php';
 
           <div class="form-col form-group">
             <label class="form-label">Suku Bunga Koperasi</label>
-            <input type="text" class="form-control" value="1.0% Per Bulan" readonly style="background-color:#f8fafc; font-weight:600;">
+            <input type="text" class="form-control" value="0.8% Per Bulan" readonly style="background-color:#f8fafc; font-weight:600;">
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Tujuan / Keperluan Pinjaman</label>
-          <textarea name="keterangan" class="form-control" rows="2" placeholder="Contoh: Tambahan modal usaha warung atau kebutuhan renovasi"></textarea>
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Contoh: Tambahan modal usaha warung atau kebutuhan renovasi">
         </div>
 
         <!-- Result Box -->
@@ -121,7 +122,7 @@ require_once __DIR__ . '/header.php';
               <div id="sim_pokok_bulan" class="table-amount" style="font-size:1rem; font-weight:700; color:var(--secondary);">Rp 0</div>
             </div>
             <div>
-              <span style="font-size:0.8rem; color:var(--text-muted);">Jasa Bunga / Bln:</span>
+              <span style="font-size:0.8rem; color:var(--text-muted);">Bunga / Bln:</span>
               <div id="sim_bunga_bulan" class="table-amount" style="font-size:1rem; font-weight:700; color:var(--secondary);">Rp 0</div>
             </div>
           </div>
@@ -155,7 +156,7 @@ require_once __DIR__ . '/header.php';
       <ul style="padding-left: 18px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px;">
         <li>Telah terdaftar resmi sebagai anggota aktif Gatra Teknika.</li>
         <li>Telah melunasi simpanan pokok dan rutin membayar simpanan wajib.</li>
-        <li>Bunga pinjaman <strong>1.0% per bulan (flat)</strong> tanpa biaya tersembunyi.</li>
+        <li>Bunga pinjaman <strong>0.8% per bulan (flat)</strong> tanpa biaya tersembunyi.</li>
         <li>Pembayaran angsuran jatuh tempo setiap tanggal 10 setiap bulannya.</li>
         <li>Pencairan dana langsung dilakukan setelah verifikasi pengurus.</li>
       </ul>

@@ -1,9 +1,9 @@
 <?php
 /**
- * Rincian Sisa Simpanan & Buku Tabungan Anggota - Koperasi Gatra Mandiri
+ * Rincian Sisa Simpanan & Buku Tabungan Anggota - Koperasi Gatra Teknika
  */
 $pageTitle = 'Sisa & Mutasi Simpanan';
-$pageSubtitle = 'Rincian saldo simpanan pokok, wajib, sukarela dan buku mutasi Anda';
+$pageSubtitle = 'Rincian saldo simpanan pokok, wajib, manasuka dan buku mutasi Anda';
 $activePage = 'simpanan';
 
 require_once __DIR__ . '/header.php';
@@ -13,14 +13,16 @@ $anggotaId = $memberProfile['id'];
 // 1. Hitung Saldo per Jenis
 $simpananPokok = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='pokok'")->fetchColumn() ?: 0;
 $simpananWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='wajib'")->fetchColumn() ?: 0;
-$simpananSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='sukarela'")->fetchColumn() ?: 0;
+$simpananSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan IN ('sukarela', 'manasuka')")->fetchColumn() ?: 0;
 $totalSimpanan = $simpananPokok + $simpananWajib + $simpananSukarela;
 
 // Filter Jenis jika ada
 $filterJenis = $_GET['jenis'] ?? '';
 $sqlFilter = "";
 $params = [$anggotaId];
-if (!empty($filterJenis)) {
+if ($filterJenis === 'sukarela' || $filterJenis === 'manasuka') {
+    $sqlFilter = " AND jenis_simpanan IN ('sukarela', 'manasuka')";
+} elseif (!empty($filterJenis)) {
     $sqlFilter = " AND jenis_simpanan = ?";
     $params[] = $filterJenis;
 }
@@ -35,9 +37,11 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
 ?>
 
 <!-- Print-Only Header -->
+<?php $kopInfo = get_koperasi_info(); ?>
 <div class="print-header">
-  <h2 style="font-size: 1.4rem; font-weight:800;">KOPERASI SIMPAN PINJAM GATRA TEKNIKA</h2>
-  <p style="font-size: 0.9rem;">REKENING KORAN / BUKU MUTASI SIMPANAN ANGGOTA</p>
+  <h2 style="font-size: 1.4rem; font-weight:800;"><?= strtoupper(htmlspecialchars($kopInfo['nama'])) ?></h2>
+  <p style="font-size: 0.85rem; margin-bottom: 4px;"><?= htmlspecialchars($kopInfo['alamat']) ?><?= !empty($kopInfo['telp']) ? ' &bull; Telp: ' . htmlspecialchars($kopInfo['telp']) : '' ?></p>
+  <p style="font-size: 0.9rem; font-weight: 700;">REKENING KORAN / BUKU MUTASI SIMPANAN ANGGOTA</p>
   <div style="display: flex; justify-content: space-between; margin-top: 14px; font-size: 0.85rem; text-align: left;">
     <div>
       <div>No. Anggota : <strong><?= htmlspecialchars($memberProfile['no_anggota']) ?></strong></div>
@@ -51,7 +55,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
 </div>
 
 <!-- Kartu Ringkasan Sisa Saldo -->
-<div class="stats-grid">
+<div class="stats-row-4">
   <div class="stat-card">
     <div>
       <div class="stat-title">Simpanan Pokok</div>
@@ -76,7 +80,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
 
   <div class="stat-card">
     <div>
-      <div class="stat-title">Simpanan Sukarela</div>
+      <div class="stat-title">Simpanan Manasuka</div>
       <div class="stat-value text-green"><?= rupiah($simpananSukarela) ?></div>
       <div class="stat-hint">Bisa disetor & ditarik sewaktu-waktu</div>
     </div>
@@ -106,14 +110,14 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
         <a href="simpanan.php" class="btn <?= empty($filterJenis) ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Semua</a>
         <a href="simpanan.php?jenis=pokok" class="btn <?= $filterJenis === 'pokok' ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Pokok</a>
         <a href="simpanan.php?jenis=wajib" class="btn <?= $filterJenis === 'wajib' ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Wajib</a>
-        <a href="simpanan.php?jenis=sukarela" class="btn <?= $filterJenis === 'sukarela' ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Sukarela</a>
+        <a href="simpanan.php?jenis=manasuka" class="btn <?= ($filterJenis === 'sukarela' || $filterJenis === 'manasuka') ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Manasuka</a>
       </div>
     </div>
 
     <div class="card-header-actions">
       <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        Cetak Mutasi
+        Cetak
       </button>
     </div>
   </div>
@@ -147,15 +151,15 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
           ?>
             <tr>
               <td><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></td>
-              <td><span class="badge badge-info">Simpanan <?= ucfirst($rs['jenis_simpanan']) ?></span></td>
+              <td><span class="badge badge-info">Simpanan <?= htmlspecialchars(label_jenis_simpanan($rs['jenis_simpanan'])) ?></span></td>
               <td>
                 <span class="badge <?= $isSetor ? 'badge-success' : 'badge-danger' ?>">
                   <?= ucfirst($rs['tipe_transaksi']) ?>
                 </span>
               </td>
-              <td class="table-amount text-red"><?= !$isSetor ? rupiah($rs['nominal']) : '-' ?></td>
-              <td class="table-amount text-green"><?= $isSetor ? rupiah($rs['nominal']) : '-' ?></td>
-              <td class="table-amount" style="font-weight:800;"><?= rupiah($runningSaldo) ?></td>
+              <td class="table-amount text-red"><?= !$isSetor ? nominal($rs['nominal']) : '0' ?></td>
+              <td class="table-amount text-green"><?= $isSetor ? nominal($rs['nominal']) : '0' ?></td>
+              <td class="table-amount" style="font-weight:800;"><?= nominal($runningSaldo) ?></td>
               <td><small style="color:var(--text-muted);"><?= htmlspecialchars($rs['keterangan'] ?? '-') ?></small></td>
             </tr>
           <?php endforeach; ?>

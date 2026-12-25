@@ -1,6 +1,6 @@
 <?php
 /**
- * Konfigurasi Database Koperasi Gatra Mandiri
+ * Konfigurasi Database Koperasi Gatra Teknika
  * Mendukung MySQL/MariaDB (Hosting Rumahweb & Laragon) serta Auto-Fallback SQLite
  */
 
@@ -34,9 +34,14 @@ function get_db_connection() {
 
     $driver_mode = DB_DRIVER_MODE;
     $connected = false;
+    $sqlitePath = __DIR__ . '/../data/koperasi.sqlite';
+    $httpHost = strtolower($_SERVER['HTTP_HOST'] ?? 'localhost');
+    $isLocalEnv = (PHP_SAPI === 'cli') || str_starts_with($httpHost, 'localhost') || str_starts_with($httpHost, '127.0.0.1');
 
-    // Coba MySQL jika mode 'auto' atau 'mysql'
-    if ($driver_mode === 'auto' || $driver_mode === 'mysql') {
+    // Mode 'auto': di lingkungan lokal dengan file SQLite aktif, langsung gunakan SQLite tanpa membuang waktu koneksi MySQL gagal
+    $tryMysql = ($driver_mode === 'mysql') || ($driver_mode === 'auto' && !($isLocalEnv && file_exists($sqlitePath)));
+
+    if ($tryMysql) {
         try {
             $dsn = "mysql:host=" . DB_HOST . ";dbname=" . DB_NAME . ";charset=utf8mb4";
             $options = [
@@ -64,14 +69,19 @@ function get_db_connection() {
             if (!is_dir($dataDir)) {
                 mkdir($dataDir, 0777, true);
             }
-            $sqlitePath = $dataDir . '/koperasi.sqlite';
             $dsn = "sqlite:" . $sqlitePath;
             $pdo = new PDO($dsn);
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 
-            // Aktifkan foreign keys di SQLite
+            // Aktifkan foreign keys dan optimasi performa SQLite (WAL + RAM cache + mmap)
             $pdo->exec("PRAGMA foreign_keys = ON;");
+            $pdo->exec("PRAGMA journal_mode = WAL;");
+            $pdo->exec("PRAGMA synchronous = NORMAL;");
+            $pdo->exec("PRAGMA cache_size = -16000;");
+            $pdo->exec("PRAGMA temp_store = MEMORY;");
+            $pdo->exec("PRAGMA mmap_size = 67108864;");
+            $pdo->exec("PRAGMA busy_timeout = 5000;");
         } catch (PDOException $e) {
             die("Gagal menginisialisasi Database SQLite: " . $e->getMessage());
         }

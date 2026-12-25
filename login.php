@@ -1,6 +1,6 @@
 <?php
 /**
- * Halaman Login - Koperasi Gatra Mandiri
+ * Halaman Login - Koperasi Gatra Teknika
  */
 require_once __DIR__ . '/config/database.php';
 require_once __DIR__ . '/config/helper.php';
@@ -19,39 +19,45 @@ if (is_logged_in()) {
 $error_msg = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $username = trim($_POST['username'] ?? '');
-    $password = trim($_POST['password'] ?? '');
-
-    if (empty($username) || empty($password)) {
-        $error_msg = 'Silakan isi username dan password Anda.';
+    if (!verify_csrf_token()) {
+        $error_msg = 'Sesi keamanan tidak valid. Silakan muat ulang halaman dan coba login kembali.';
     } else {
-        $stmt = $db->prepare("SELECT * FROM users WHERE username = ? LIMIT 1");
-        $stmt->execute([$username]);
-        $user = $stmt->fetch();
+        $username = trim($_POST['username'] ?? '');
+        $password = trim($_POST['password'] ?? '');
 
-        if ($user && password_verify($password, $user['password'])) {
-            // Login Berhasil
-            $_SESSION['user_id'] = $user['id'];
-            $_SESSION['username'] = $user['username'];
-            $_SESSION['nama_lengkap'] = $user['nama_lengkap'];
-            $_SESSION['role'] = $user['role'];
-
-            // Jika anggota, ambil info anggota
-            if ($user['role'] === 'anggota') {
-                $stmtAnggota = $db->prepare("SELECT id, no_anggota FROM anggota WHERE user_id = ? LIMIT 1");
-                $stmtAnggota->execute([$user['id']]);
-                $anggota = $stmtAnggota->fetch();
-                if ($anggota) {
-                    $_SESSION['anggota_id'] = $anggota['id'];
-                    $_SESSION['no_anggota'] = $anggota['no_anggota'];
-                }
-                header('Location: ' . base_url('anggota/index.php'));
-            } else {
-                header('Location: ' . base_url('admin/index.php'));
-            }
-            exit;
+        if (empty($username) || empty($password)) {
+            $error_msg = 'Silakan isi username dan password Anda.';
         } else {
-            $error_msg = 'Username atau kata sandi tidak cocok. Silakan coba lagi.';
+            $stmt = $db->prepare("SELECT * FROM users WHERE username = ? LIMIT 1");
+            $stmt->execute([$username]);
+            $user = $stmt->fetch();
+
+            if ($user && password_verify($password, $user['password'])) {
+                // Login Berhasil - Regenerasi ID sesi untuk cegah session fixation
+                session_regenerate_id(true);
+                $_SESSION['_csrf_token'] = bin2hex(random_bytes(32));
+                $_SESSION['user_id'] = $user['id'];
+                $_SESSION['username'] = $user['username'];
+                $_SESSION['nama_lengkap'] = $user['nama_lengkap'];
+                $_SESSION['role'] = $user['role'];
+
+                // Jika anggota, ambil info anggota
+                if ($user['role'] === 'anggota') {
+                    $stmtAnggota = $db->prepare("SELECT id, no_anggota FROM anggota WHERE user_id = ? LIMIT 1");
+                    $stmtAnggota->execute([$user['id']]);
+                    $anggota = $stmtAnggota->fetch();
+                    if ($anggota) {
+                        $_SESSION['anggota_id'] = $anggota['id'];
+                        $_SESSION['no_anggota'] = $anggota['no_anggota'];
+                    }
+                    header('Location: ' . base_url('anggota/index.php'));
+                } else {
+                    header('Location: ' . base_url('admin/index.php'));
+                }
+                exit;
+            } else {
+                $error_msg = 'Username atau kata sandi tidak cocok. Silakan coba lagi.';
+            }
         }
     }
 }
@@ -62,7 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Login - Gatra Teknika</title>
-  <link rel="stylesheet" href="assets/css/style.css">
+  <link rel="stylesheet" href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/assets/css/style.css') ?>">
   <link rel="icon" type="image/png" href="assets/img/logo.png">
 </head>
 <body class="login-page-body">
@@ -87,6 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="POST" action="login.php" autocomplete="off">
+      <?= csrf_field() ?>
       <div class="form-group">
         <label for="username" class="form-label">Username / ID Anggota</label>
         <input type="text" id="username" name="username" class="form-control" placeholder="Contoh: admin atau budi" required autofocus>
@@ -114,6 +121,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
   <script src="assets/js/main.js"></script>
   <script>
+  try {
+    Object.keys(localStorage).forEach(function(k) {
+      if (k.indexOf('gatra_') === 0) localStorage.removeItem(k);
+    });
+  } catch (e) {}
   function togglePasswordVisibility() {
     const pwdInput = document.getElementById('password');
     const eyeOpen = document.getElementById('eyeOpenIcon');

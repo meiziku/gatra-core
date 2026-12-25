@@ -33,15 +33,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'tambah_kas') {
         $tanggalRaw = $_POST['tanggal'] ?? date('d/m/Y');
         $tanggal = parse_dmy_to_ymd($tanggalRaw);
+        reject_if_period_locked($tanggal, $pageSelf);
         $noBukti = trim($_POST['no_bukti'] ?? '');
         $jenisTransaksi = ($_POST['jenis_transaksi'] ?? 'masuk') === 'keluar' ? 'keluar' : 'masuk';
         $kategori = trim($_POST['kategori'] ?? '');
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         // Bersihkan nominal Rupiah
-        $rawNominal = str_replace(['Rp', '.', ' '], '', $_POST['nominal'] ?? '0');
-        $rawNominal = str_replace(',', '.', $rawNominal);
-        $nominal = (float)$rawNominal;
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
 
         if ($nominal <= 0) {
             set_flash('error', 'Nominal kas harus lebih besar dari Rp 0.');
@@ -51,7 +50,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($noBukti === '') {
             $prefix = ($jenisTransaksi === 'masuk') ? $prefixBuktiM : $prefixBuktiK;
             $ym = date('Ym', strtotime($tanggal));
-            $c = $db->query("SELECT COUNT(*) FROM buku_kas WHERE tipe_kas = '$tipeKas'")->fetchColumn() + 1;
+            $stmtCntBukti = $db->prepare("SELECT COUNT(*) FROM buku_kas WHERE tipe_kas = ?");
+            $stmtCntBukti->execute([$tipeKas]);
+            $c = (int)$stmtCntBukti->fetchColumn() + 1;
             $noBukti = "{$prefix}-{$ym}-" . str_pad($c, 3, '0', STR_PAD_LEFT);
         }
 
@@ -93,9 +94,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $kategori = trim($_POST['kategori'] ?? '');
         $keterangan = trim($_POST['keterangan'] ?? '');
 
-        $rawNominal = str_replace(['Rp', '.', ' '], '', $_POST['nominal'] ?? '0');
-        $rawNominal = str_replace(',', '.', $rawNominal);
-        $nominal = (float)$rawNominal;
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
 
         if ($id <= 0 || $nominal <= 0) {
             set_flash('error', 'Data perubahan tidak valid.');
@@ -115,6 +114,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (!$oldRow) {
                 throw new Exception("Transaksi dengan ID {$id} tidak ditemukan.");
+            }
+            $lockErrOld = get_period_lock_error($oldRow['tanggal'] ?? '');
+            if ($lockErrOld !== null) {
+                throw new Exception($lockErrOld);
+            }
+            $lockErrNew = get_period_lock_error($tanggal);
+            if ($lockErrNew !== null) {
+                throw new Exception($lockErrNew);
             }
 
             $oldNoBukti = $oldRow['no_bukti'] ?? '';
@@ -185,36 +192,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect($pageSelf);
     }
 
-    // MUTASI KAS ANTAR UNIT (KHUSUS KAS UMUM)
-    if ($action === 'mutasi_kas' && $tipeKas === 'kas_umum') {
+    // MUTASI KAS ANTAR UNIT (SEMUA BUKU KAS: UMUM, BANK, TOKO)
+    if ($action === 'mutasi_kas') {
         $tanggalRaw = $_POST['tanggal'] ?? date('d/m/Y');
         $tanggal = parse_dmy_to_ymd($tanggalRaw);
+        reject_if_period_locked($tanggal, $pageSelf);
         $arahMutasi = ($_POST['arah_mutasi'] ?? 'keluar') === 'masuk' ? 'masuk' : 'keluar';
         $kasTerkait = trim($_POST['kas_terkait'] ?? '');
         $noBukti = trim($_POST['no_bukti'] ?? '');
         $keteranganUser = trim($_POST['keterangan'] ?? '');
 
-        $validTerkait = [
+        $allUnits = [
+            'kas_umum' => 'Kas Umum',
             'kas_bank' => 'Kas Bank',
             'kas_toko' => 'Kas Toko',
             'kas_sp'   => 'Kas SP'
         ];
+        $namaAsal = $allUnits[$tipeKas] ?? $pageTitle;
 
-        if (!array_key_exists($kasTerkait, $validTerkait)) {
-            set_flash('error', 'Pilih unit kas terkait yang valid (Kas Bank, Kas Toko, atau Kas SP).');
+        if (!array_key_exists($kasTerkait, $allUnits) || $kasTerkait === $tipeKas) {
+            set_flash('error', 'Pilih unit kas tujuan/sumber yang berbeda dan valid.');
             redirect($pageSelf);
         }
 
-        $rawNominal = str_replace(['Rp', '.', ' '], '', $_POST['nominal'] ?? '0');
-        $rawNominal = str_replace(',', '.', $rawNominal);
-        $nominal = (float)$rawNominal;
+        $nominal = parse_nominal($_POST['nominal'] ?? '0');
 
         if ($nominal <= 0) {
             set_flash('error', 'Nominal mutasi kas harus lebih besar dari Rp 0.');
             redirect($pageSelf);
         }
 
-        $namaTerkait = $validTerkait[$kasTerkait];
+        $namaTerkait = $allUnits[$kasTerkait];
         $ym = date('Ym', strtotime($tanggal));
 
         if ($noBukti === '') {
@@ -228,17 +236,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $db->beginTransaction();
 
             if ($arahMutasi === 'keluar') {
-                // 1. Kas Umum: Kas Keluar
-                $ketUmum = "Mutasi kas keluar ke {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
-                $katUmum = "[Mutasi] Pengeluaran Kas ke {$namaTerkait}";
+                // 1. Kas Asal: Kas Keluar
+                $ketAsal = "Mutasi kas keluar ke {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katAsal = "[Mutasi] Pengeluaran Kas ke {$namaTerkait}";
                 $stmt1 = $db->prepare("INSERT INTO buku_kas 
                     (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) 
                     VALUES (?, ?, ?, ?, ?, 'keluar', 0, ?, ?)");
-                $stmt1->execute(['kas_umum', $tanggal, $noBukti, $ketUmum, $katUmum, $nominal, $petugas]);
+                $stmt1->execute([$tipeKas, $tanggal, $noBukti, $ketAsal, $katAsal, $nominal, $petugas]);
 
                 // 2. Kas Terkait: Kas Masuk
-                $ketLain = "Penerimaan mutasi kas dari Kas Umum" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
-                $katLain = "[Mutasi] Penerimaan Kas dari Kas Umum";
+                $ketLain = "Penerimaan mutasi kas dari {$namaAsal}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katLain = "[Mutasi] Penerimaan Kas dari {$namaAsal}";
                 $stmt2 = $db->prepare("INSERT INTO buku_kas 
                     (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) 
                     VALUES (?, ?, ?, ?, ?, 'masuk', ?, 0, ?)");
@@ -246,17 +254,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $msg = "Mutasi kas keluar ke <strong>{$namaTerkait}</strong> sebesar " . rupiah($nominal) . " berhasil disimpan dan otomatis dicatat sebagai kas masuk di {$namaTerkait}.";
             } else {
-                // 1. Kas Umum: Kas Masuk
-                $ketUmum = "Penerimaan mutasi kas dari {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
-                $katUmum = "[Mutasi] Penerimaan Kas dari {$namaTerkait}";
+                // 1. Kas Asal: Kas Masuk
+                $ketAsal = "Penerimaan mutasi kas dari {$namaTerkait}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katAsal = "[Mutasi] Penerimaan Kas dari {$namaTerkait}";
                 $stmt1 = $db->prepare("INSERT INTO buku_kas 
                     (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) 
                     VALUES (?, ?, ?, ?, ?, 'masuk', ?, 0, ?)");
-                $stmt1->execute(['kas_umum', $tanggal, $noBukti, $ketUmum, $katUmum, $nominal, $petugas]);
+                $stmt1->execute([$tipeKas, $tanggal, $noBukti, $ketAsal, $katAsal, $nominal, $petugas]);
 
                 // 2. Kas Terkait: Kas Keluar
-                $ketLain = "Mutasi pengeluaran kas ke Kas Umum" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
-                $katLain = "[Mutasi] Pengeluaran Kas ke Kas Umum";
+                $ketLain = "Mutasi pengeluaran kas ke {$namaAsal}" . ($keteranganUser !== '' ? " - {$keteranganUser}" : "");
+                $katLain = "[Mutasi] Pengeluaran Kas ke {$namaAsal}";
                 $stmt2 = $db->prepare("INSERT INTO buku_kas 
                     (tipe_kas, tanggal, no_bukti, keterangan, kategori, jenis_transaksi, kas_masuk, kas_keluar, petugas) 
                     VALUES (?, ?, ?, ?, ?, 'keluar', 0, ?, ?)");
@@ -279,9 +287,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'hapus_kas') {
         $id = (int)($_POST['id'] ?? 0);
         if ($id > 0) {
-            $stmtCek = $db->prepare("SELECT no_bukti FROM buku_kas WHERE id = ?");
+            $stmtCek = $db->prepare("SELECT no_bukti, tanggal FROM buku_kas WHERE id = ?");
             $stmtCek->execute([$id]);
-            $noBkt = $stmtCek->fetchColumn();
+            $bkDelRow = $stmtCek->fetch(PDO::FETCH_ASSOC);
+            if ($bkDelRow) {
+                reject_if_period_locked($bkDelRow['tanggal'], $pageSelf);
+            }
+            $noBkt = $bkDelRow['no_bukti'] ?? '';
 
             if ($noBkt && strpos($noBkt, 'MUT-') === 0) {
                 // Hapus kedua sisi transaksi mutasi agar selalu seimbang
@@ -297,15 +309,86 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // =========================================================================
-// 2. FILTER PARAMETERS & PERIODE PEMBUKUAN
+// 2. FILTER PARAMETERS & PERIODE PEMBUKUAN (BULAN & TAHUN)
 // =========================================================================
-$tglMulaiRaw = $_GET['tgl_mulai'] ?? date('Y-01-01');
-$tglSelesaiRaw = $_GET['tgl_selesai'] ?? date('Y-12-31');
-$tglMulai = parse_dmy_to_ymd($tglMulaiRaw);
-$tglSelesai = parse_dmy_to_ymd($tglSelesaiRaw);
+$rawKoperasi = get_setting('data_koperasi');
+$koperasiData = $rawKoperasi ? json_decode($rawKoperasi, true) : [];
+$tahunBukuDefault = !empty($koperasiData['tahun_buku']) ? (int)$koperasiData['tahun_buku'] : (int)date('Y');
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
 
-$filterArus = $_GET['arus'] ?? 'semua'; // semua, masuk, keluar
-$filterKategori = trim($_GET['kategori'] ?? 'semua');
+// Persistensi Filter di PHP Session (1x klik sidebar = 1x request, tanpa double reload!)
+if (isset($_GET['reset_filter'])) {
+    unset($_SESSION['gatra_filters'][$tipeKas]);
+    redirect($pageSelf);
+}
+if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
+    $rawBlnIn = $_GET['filter_bulan'] ?? '';
+    $_SESSION['gatra_filters'][$tipeKas] = [
+        'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
+        'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuDefault
+    ];
+} elseif (!empty($_SESSION['gatra_filters'][$tipeKas]) && is_array($_SESSION['gatra_filters'][$tipeKas])) {
+    $_GET['filter_bulan'] = $_SESSION['gatra_filters'][$tipeKas]['bulan'] ?? '';
+    $_GET['filter_tahun'] = $_SESSION['gatra_filters'][$tipeKas]['tahun'] ?? (string)$tahunBukuDefault;
+}
+
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) {
+                $filterBulanArr[] = (int)$bItem;
+            }
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+
+$filterTahunRaw = $_GET['filter_tahun'] ?? (string)$tahunBukuDefault;
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw))
+    ? (int)$filterTahunRaw
+    : 'semua';
+
+if ($filterTahun !== 'semua') {
+    if (!empty($filterBulanArr)) {
+        $minB = min($filterBulanArr);
+        $maxB = max($filterBulanArr);
+        $tglMulai = sprintf('%04d-%02d-01', $filterTahun, $minB);
+        $tglSelesai = date('Y-m-t', strtotime(sprintf('%04d-%02d-01', $filterTahun, $maxB)));
+    } else {
+        $tglMulai = sprintf('%04d-01-01', $filterTahun);
+        $tglSelesai = sprintf('%04d-12-31', $filterTahun);
+    }
+} else {
+    $tglMulai = '2000-01-01';
+    $tglSelesai = '2099-12-31';
+}
+
+$filterLabelParts = [];
+$filterLabelParts[] = empty($filterBulanArr)
+    ? 'Semua Bulan'
+    : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr));
+$filterLabelParts[] = ($filterTahun === 'semua') ? 'Semua Tahun' : (string)$filterTahun;
+$activeFilterLabel = implode(' • ', $filterLabelParts);
+$isFilterActive = (!empty($filterBulanArr) || $filterTahun !== $tahunBukuDefault);
+
+// Kumpulkan daftar tahun tersedia dari database
+$availableYears = [$tahunBukuDefault => true, (int)date('Y') => true];
+$stmtYears = $db->prepare("SELECT DISTINCT tanggal FROM buku_kas WHERE tipe_kas = ?");
+$stmtYears->execute([$tipeKas]);
+foreach ($stmtYears->fetchAll(PDO::FETCH_COLUMN) as $tStr) {
+    $yr = (int)date('Y', strtotime($tStr));
+    if ($yr >= 2000 && $yr <= 2100) $availableYears[$yr] = true;
+}
+krsort($availableYears);
 
 // =========================================================================
 // 3. HITUNG SALDO AWAL (NERACA + TRANSAKSI SEBELUM TGL MULAI)
@@ -325,23 +408,9 @@ $saldoAwalPeriode = $saldoAwalNeraca + $mutasiSebelumMulai;
 // =========================================================================
 // 4. AMBIL TRANSAKSI PERIODE INI
 // =========================================================================
-$sql = "SELECT * FROM buku_kas WHERE tipe_kas = ? AND tanggal BETWEEN ? AND ?";
-$params = [$tipeKas, $tglMulai, $tglSelesai];
-
-if ($filterArus === 'masuk') {
-    $sql .= " AND jenis_transaksi = 'masuk'";
-} elseif ($filterArus === 'keluar') {
-    $sql .= " AND jenis_transaksi = 'keluar'";
-}
-
-if ($filterKategori !== 'semua' && $filterKategori !== '') {
-    $sql .= " AND kategori = ?";
-    $params[] = $filterKategori;
-}
-
-$sql .= " ORDER BY tanggal ASC, id ASC";
+$sql = "SELECT * FROM buku_kas WHERE tipe_kas = ? AND tanggal BETWEEN ? AND ? ORDER BY tanggal ASC, id ASC";
 $stmt = $db->prepare($sql);
-$stmt->execute($params);
+$stmt->execute([$tipeKas, $tglMulai, $tglSelesai]);
 $rawRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $filteredData = [];
@@ -350,6 +419,12 @@ $totalMasukPeriode = 0;
 $totalKeluarPeriode = 0;
 
 foreach ($rawRows as $r) {
+    if (!empty($filterBulanArr)) {
+        $mNum = (int)date('n', strtotime($r['tanggal']));
+        if (!in_array($mNum, $filterBulanArr, true)) {
+            continue;
+        }
+    }
     $masuk = (float)$r['kas_masuk'];
     $keluar = (float)$r['kas_keluar'];
     $runningSaldo += ($masuk - $keluar);
@@ -384,224 +459,184 @@ $nextNumMut = (int)$stmtCountMut->fetchColumn() + 1;
 $rekomNoBuktiMut = "MUT-{$ym}-" . str_pad($nextNumMut, 3, '0', STR_PAD_LEFT);
 
 // =========================================================================
-// 5. EXPORT CSV
+// 5. EXPORT EXCEL (.XLSX)
 // =========================================================================
-if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-    if (ob_get_level()) {
-        ob_end_clean();
-    }
-    ini_set('display_errors', '0');
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=Buku_' . ucfirst($tipeKas) . '_' . date('Ymd_His') . '.csv');
-    $out = fopen('php://output', 'w');
-    fputs($out, "\xEF\xBB\xBF"); // BOM UTF-8
-    fputcsv($out, ['BUKU ' . strtoupper($pageTitle) . ' - KOPERASI GATRA TEKNIKA'], ';', '"', '\\');
-    fputcsv($out, ['Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai)], ';', '"', '\\');
-    fputcsv($out, ['Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)], ';', '"', '\\');
-    fputcsv($out, [], ';', '"', '\\');
-    fputcsv($out, ['Tanggal', 'No. Bukti', 'Keterangan', 'Kategori', 'Kas Masuk', 'Kas Keluar', 'Saldo'], ';', '"', '\\');
-
-    // Saldo Awal
-    fputcsv($out, [
-        tgl_dmy($tglMulai),
-        'SALDO-AWAL',
-        'Saldo Awal Periode',
-        'Saldo Awal Neraca',
-        0,
-        0,
-        $saldoAwalPeriode
-    ], ';', '"', '\\');
-
+if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) {
+    require_once __DIR__ . '/../config/xlsx_helper.php';
+    $metaLines = [
+        'BUKU ' . strtoupper($pageTitle) . ' - KOPERASI SIMPAN PINJAM GATRA TEKNIKA',
+        'Periode: ' . tgl_dmy($tglMulai) . ' s/d ' . tgl_dmy($tglSelesai) . '  |  Tanggal Unduh: ' . tgl_indo(date('Y-m-d'), true)
+    ];
+    $headers = ['Tanggal', 'No. Bukti', 'Keterangan', 'Kategori', 'Kas Masuk', 'Kas Keluar', 'Saldo'];
+    $rows = [];
+    $rows[] = [
+        '_type' => 'subtotal',
+        'cells' => [tgl_dmy($tglMulai), 'SALDO-AWAL', 'Saldo Awal Periode', 'Saldo Awal', '', '', (float)$saldoAwalPeriode]
+    ];
     foreach ($filteredData as $row) {
-        fputcsv($out, [
+        $km = (float)$row['kas_masuk'];
+        $kk = (float)$row['kas_keluar'];
+        $rows[] = [
             tgl_dmy($row['tanggal']),
             $row['no_bukti'],
             $row['keterangan'],
             $row['kategori'],
-            $row['kas_masuk'],
-            $row['kas_keluar'],
-            $row['saldo']
-        ], ';', '"', '\\');
+            $km > 0 ? $km : '',
+            $kk > 0 ? $kk : '',
+            (float)$row['saldo']
+        ];
     }
-
-    fputcsv($out, [], ';', '"', '\\');
-    fputcsv($out, ['TOTAL MUTASI PERIODE', '', '', '', $totalMasukPeriode, $totalKeluarPeriode, $saldoAkhirPeriode], ';', '"', '\\');
-    fclose($out);
-    exit;
+    $rows[] = [
+        '_type' => 'total',
+        'cells' => ['TOTAL MUTASI PERIODE', '', '', '', (float)$totalMasukPeriode, (float)$totalKeluarPeriode, (float)$saldoAkhirPeriode]
+    ];
+    xlsx_send_download(
+        'Buku_' . ucfirst($tipeKas) . '_' . date('Ymd_His') . '.xlsx',
+        $metaLines,
+        $headers,
+        $rows,
+        ['sheetName' => $pageTitle, 'orientation' => 'landscape', 'centerCols' => [0, 1]]
+    );
 }
 
 include __DIR__ . '/header.php';
 ?>
 
-<!-- Header Halaman & Action Buttons -->
-<div class="row" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
-  <div>
-    <h2 style="font-size: 1.45rem; font-weight: 800; color: var(--secondary); margin-bottom: 4px;">
-      <?= htmlspecialchars($pageTitle) ?>
-    </h2>
-    <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0;">
-      <?= htmlspecialchars($pageSubtitle) ?>
-    </p>
-  </div>
-  <div style="display: flex; gap: 10px; flex-wrap: wrap;" class="no-print">
-    <?php if ($tipeKas === 'kas_umum'): ?>
-    <button type="button" class="btn btn-secondary" onclick="bukaModalMutasiKas()" style="border: 1px solid #0284c7; background: #f0f9ff; color: #0284c7; font-weight: 700;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
-      🔁 Mutasi Antar Kas
-    </button>
-    <?php endif; ?>
-    <button type="button" class="btn btn-primary" onclick="bukaModalTambahKas()">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-      + Input Transaksi <?= htmlspecialchars($pageTitle) ?>
-    </button>
-    <a href="<?= $pageSelf ?>?tgl_mulai=<?= urlencode($tglMulai) ?>&tgl_selesai=<?= urlencode($tglSelesai) ?>&arus=<?= urlencode($filterArus) ?>&kategori=<?= urlencode($filterKategori) ?>&export=csv" 
-       class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-      Unduh Excel (CSV)
-    </a>
-    <button type="button" class="btn btn-secondary" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-      Cetak / PDF
-    </button>
-  </div>
-</div>
-
 <!-- Print-Only Header Resmi Koperasi -->
+<?php $kopInfo = get_koperasi_info(); ?>
 <div class="print-header">
-  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;">KOPERASI SIMPAN PINJAM GATRA TEKNIKA</h2>
-  <p style="font-size: 0.88rem; margin-bottom: 4px;">Jl. By Pass Sunyaragi No. 45, Cirebon, Jawa Barat &bull; Telp: (0231) 482910</p>
+  <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 2px;"><?= strtoupper(htmlspecialchars($kopInfo['nama'])) ?></h2>
+  <p style="font-size: 0.88rem; margin-bottom: 4px;"><?= htmlspecialchars($kopInfo['alamat']) ?><?= !empty($kopInfo['telp']) ? ' &bull; Telp: ' . htmlspecialchars($kopInfo['telp']) : '' ?></p>
   <div style="border-bottom: 2px solid #0f172a; margin: 12px 0;"></div>
   <p style="font-size: 1.05rem; font-weight: 800; text-transform: uppercase; margin: 4px 0;">
     BUKU LAPORAN <?= strtoupper($pageTitle) ?>
   </p>
   <p style="font-size: 0.85rem; color: #334155;">
-    Periode Pembukuan: <strong><?= tgl_dmy($tglMulai) ?></strong> s/d <strong><?= tgl_dmy($tglSelesai) ?></strong> &bull; Dicetak: <?= tgl_indo(date('Y-m-d'), true) ?>
+    Periode Pembukuan: <strong><?= htmlspecialchars($activeFilterLabel) ?></strong> &bull; Dicetak: <?= tgl_indo(date('Y-m-d'), true) ?>
   </p>
-</div>
-
-<!-- Card Filter Parameter (No-Print) -->
-<div class="card no-print" style="margin-bottom: 24px;">
-  <div class="card-header" style="padding: 14px 20px;">
-    <h3 style="font-size: 1rem; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
-      Filter Parameter <?= htmlspecialchars($pageTitle) ?>
-    </h3>
-    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-      <a href="<?= $pageSelf ?>?tgl_mulai=<?= date('Y-m-01') ?>&tgl_selesai=<?= date('Y-m-t') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Bulan Ini</a>
-      <a href="<?= $pageSelf ?>?tgl_mulai=<?= date('Y-01-01') ?>&tgl_selesai=<?= date('Y-12-31') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Tahun <?= date('Y') ?></a>
-      <a href="<?= $pageSelf ?>?tgl_mulai=2020-01-01&tgl_selesai=<?= date('Y-12-31') ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Semua Waktu</a>
-      <a href="<?= $pageSelf ?>" class="btn btn-secondary btn-sm" style="font-size: 0.78rem;">Reset</a>
-    </div>
-  </div>
-
-  <form method="GET" action="<?= $pageSelf ?>" style="padding: 16px 20px;">
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; align-items: end;">
-      
-      <!-- Dari Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Dari Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_mulai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglMulai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglMulai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Sampai Tanggal -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Sampai Tanggal:</label>
-        <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-          <input type="text" name="tgl_selesai" class="form-control date-dmy-input" value="<?= tgl_dmy($tglSelesai) ?>" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" style="padding-right: 36px; font-size: 0.86rem;">
-          <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 2px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-          </button>
-          <input type="date" class="native-date-hidden" tabindex="-1" value="<?= $tglSelesai ?>" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-        </div>
-      </div>
-
-      <!-- Arus Kas -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Arus Kas:</label>
-        <select name="arus" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua" <?= $filterArus === 'semua' ? 'selected' : '' ?>>Semua (Masuk & Keluar)</option>
-          <option value="masuk" <?= $filterArus === 'masuk' ? 'selected' : '' ?>>Kas Masuk Saja</option>
-          <option value="keluar" <?= $filterArus === 'keluar' ? 'selected' : '' ?>>Kas Keluar Saja</option>
-        </select>
-      </div>
-
-      <!-- Filter Kategori (Dari Neraca & Laba Rugi) -->
-      <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-size: 0.8rem; margin-bottom: 4px;">Kategori Rekening:</label>
-        <select name="kategori" class="form-select" style="font-size: 0.86rem; padding: 8px 12px;">
-          <option value="semua">Semua Kategori</option>
-          <?php foreach ($kategoriGrouped as $grpTitle => $items): ?>
-            <?php if (!empty($items)): ?>
-              <optgroup label="<?= htmlspecialchars($grpTitle) ?>">
-                <?php foreach ($items as $it): ?>
-                  <option value="<?= htmlspecialchars($it['val']) ?>" <?= $filterKategori === $it['val'] ? 'selected' : '' ?>>
-                    <?= htmlspecialchars($it['val']) ?>
-                  </option>
-                <?php endforeach; ?>
-              </optgroup>
-            <?php endif; ?>
-          <?php endforeach; ?>
-        </select>
-      </div>
-
-      <!-- Tombol Submit Filter -->
-      <div style="margin: 0;">
-        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 9px 16px; font-size: 0.88rem;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          Terapkan Filter
-        </button>
-      </div>
-
-    </div>
-  </form>
 </div>
 
 <!-- Main Table Card: Buku Kas -->
 <div class="card">
-  <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
-    <div>
-      <h3 style="margin: 0; font-weight: 800;">Daftar Transaksi <?= htmlspecialchars($pageTitle) ?></h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-        Menampilkan <strong><?= count($filteredData) ?></strong> catatan transaksi pada periode terpilih
-      </p>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-size: 1.02rem;">Daftar Transaksi <?= htmlspecialchars($pageTitle) ?></h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
+          Menampilkan <strong id="kasBukuVisibleCount"><?= count($filteredData) ?></strong><span id="kasBukuTotalCountSuffix"></span> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)
+        </p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="kasBukuQuickSearch" class="form-control" style="width: 180px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari bukti, ket, kategori...">
+        <button type="button" class="btn btn-secondary" onclick="bukaModalMutasiKas()" style="border: 1px solid #0284c7; background: #f0f9ff; color: #0284c7; font-weight: 700;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
+          Mutasi
+        </button>
+        <button type="button" class="btn btn-primary" onclick="bukaModalTambahKas()">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Input Transaksi
+        </button>
+        <a href="<?= $pageSelf ?>?filter_bulan=<?= urlencode(implode(',', $filterBulanArr)) ?>&filter_tahun=<?= urlencode($filterTahun === 'semua' ? 'semua' : (string)$filterTahun) ?>&export=xlsx"
+           class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Unduh Excel (.xlsx)">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Cetak / PDF">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
+      </div>
     </div>
-    <div class="card-header-actions">
-      <input type="text" class="form-control" style="width: 250px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari bukti, ket, kategori..." data-table-search="tableBukuKas">
-    </div>
+
+    <form method="GET" action="<?= $pageSelf ?>" id="formBukuKasFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="filter_bulan" id="hidBukuKasFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleBukuKasBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="filter_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availableYears) as $yr): ?>
+                <option value="<?= $yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= $yr ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
 
-  <div class="table-freeze-container">
-    <table class="table" id="tableBukuKas">
+  <script>
+  // Filter periode kini dipersistensikan di PHP Session (tanpa double-reload!)
+  window.toggleBukuKasBulan = function(blnNum, btnEl) {
+    const hid = document.getElementById('hidBukuKasFilterBulan');
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
+
+  <div class="table-freeze-container" id="kasBukuFreezeContainer">
+    <table class="table table-kas-fit table-cv" id="tableBukuKas">
       <thead>
         <tr>
-          <th style="width: 105px;">Tanggal</th>
-          <th style="width: 140px;">No. Bukti</th>
-          <th>Keterangan</th>
-          <th style="width: 220px;">Kategori</th>
-          <th style="text-align: right; width: 145px;">Kas Masuk (Rp)</th>
-          <th style="text-align: right; width: 145px;">Kas Keluar (Rp)</th>
-          <th style="text-align: right; width: 160px;">Saldo (Rp)</th>
-          <th style="text-align: center; width: 100px;" class="no-print">Aksi</th>
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 1%; white-space: nowrap;">
+            <div class="th-excel-wrap">
+              <span>Tanggal</span>
+              <button type="button" class="excel-th-btn no-print" title="Sort & Filter Tanggal" aria-label="Sort & Filter Tanggal">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th style="width: 1%; white-space: nowrap;">No. Bukti</th>
+          <th style="width: 24%;">Keterangan</th>
+          <th class="th-excel-filter" data-excel-col="kategori" data-excel-label="Kategori" style="width: 20%;">
+            <div class="th-excel-wrap">
+              <span>Kategori</span>
+              <button type="button" class="excel-th-btn no-print" title="Sort & Filter Kategori" aria-label="Sort & Filter Kategori">
+                <svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg>
+              </button>
+            </div>
+          </th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Masuk</th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Keluar</th>
+          <th style="text-align: right; width: 1%; white-space: nowrap;">Saldo</th>
+          <th style="text-align: center; width: 1%; white-space: nowrap;" class="no-print">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <!-- Baris Saldo Awal Periode -->
         <tr style="background-color: #f8fafc; font-weight: 700; border-bottom: 2px solid #e2e8f0;">
-          <td><?= tgl_dmy($tglMulai) ?></td>
-          <td><span class="badge badge-neutral" style="font-size:0.75rem;">SALDO-AWAL</span></td>
+          <td style="white-space: nowrap;"><?= tgl_dmy($tglMulai) ?></td>
+          <td style="white-space: nowrap;"><span class="badge badge-neutral" style="font-size:0.75rem;">SALDO-AWAL</span></td>
           <td style="color: var(--secondary);">
             <em>Saldo awal <?= htmlspecialchars($pageTitle) ?> sebelum periode <?= tgl_dmy($tglMulai) ?></em>
           </td>
           <td><span class="badge badge-info" style="font-size:0.75rem;">Saldo Awal Neraca</span></td>
-          <td class="table-amount">-</td>
-          <td class="table-amount">-</td>
-          <td class="table-amount text-blue" style="font-weight: 800; font-size: 0.95rem;">
+          <td class="table-amount"></td>
+          <td class="table-amount"></td>
+          <td class="table-amount text-blue" style="font-weight: 800; font-size: 0.95rem; white-space: nowrap;">
             <?= nominal($saldoAwalPeriode) ?>
           </td>
           <td class="no-print" style="text-align: center; color: var(--text-muted);">-</td>
@@ -617,58 +652,61 @@ include __DIR__ . '/header.php';
           <?php foreach ($filteredData as $row): 
             $masuk = (float)$row['kas_masuk'];
             $keluar = (float)$row['kas_keluar'];
+            $isMutasiRow = (strpos($row['no_bukti'] ?? '', 'MUT-') === 0 || stripos($row['kategori'] ?? '', '[Mutasi]') !== false || stripos($row['kategori'] ?? '', 'Mutasi') !== false);
+            $katFilterVal = $isMutasiRow ? 'Mutasi' : $row['kategori'];
           ?>
-            <tr>
-              <td><?= tgl_dmy($row['tanggal']) ?></td>
-              <td>
-                <strong style="color: var(--secondary); font-size: 0.85rem;">
+            <tr class="buku-kas-data-row"
+                data-tanggal="<?= htmlspecialchars(tgl_dmy($row['tanggal'])) ?>"
+                data-tanggal-ymd="<?= htmlspecialchars($row['tanggal']) ?>"
+                data-kategori="<?= htmlspecialchars($katFilterVal) ?>">
+              <td style="white-space: nowrap;"><?= tgl_dmy($row['tanggal']) ?></td>
+              <td style="white-space: nowrap;">
+                <strong style="color: var(--secondary); white-space: nowrap;">
                   <?= htmlspecialchars($row['no_bukti']) ?>
                 </strong>
               </td>
               <td>
-                <div style="font-weight: 600; color: var(--text-main); font-size: 0.88rem;">
+                <div style="font-weight: 600; color: var(--text-main);">
                   <?= htmlspecialchars($row['keterangan']) ?>
                 </div>
               </td>
               <td>
-                <span class="badge <?= $masuk > 0 ? 'badge-success' : 'badge-neutral' ?>" style="font-size: 0.75rem; font-weight: 600; white-space: normal; text-align: left; display: inline-block; max-width: 210px; line-height: 1.3; padding: 4px 8px;">
+                <span class="badge <?= $masuk > 0 ? 'badge-success' : 'badge-neutral' ?>" style="font-weight: 600; white-space: normal; text-align: left; display: inline-block; line-height: 1.25;">
                   <?= htmlspecialchars($row['kategori']) ?>
                 </span>
               </td>
               
               <!-- Kas Masuk -->
-              <td class="table-amount <?= $masuk > 0 ? 'text-green' : '' ?>" style="font-weight: 700;">
-                <?= $masuk > 0 ? nominal($masuk) : '-' ?>
+              <td class="table-amount <?= $masuk > 0 ? 'text-green' : '' ?>" style="font-weight: 700; white-space: nowrap;">
+                <?= $masuk > 0 ? nominal($masuk) : '' ?>
               </td>
 
               <!-- Kas Keluar -->
-              <td class="table-amount <?= $keluar > 0 ? 'text-red' : '' ?>" style="font-weight: 700;">
-                <?= $keluar > 0 ? nominal($keluar) : '-' ?>
+              <td class="table-amount <?= $keluar > 0 ? 'text-red' : '' ?>" style="font-weight: 700; white-space: nowrap;">
+                <?= $keluar > 0 ? nominal($keluar) : '' ?>
               </td>
 
               <!-- Saldo -->
-              <td class="table-amount" style="font-weight: 800; color: var(--secondary);">
+              <td class="table-amount" style="font-weight: 800; color: var(--secondary); white-space: nowrap;">
                 <?= nominal($row['saldo']) ?>
               </td>
 
               <!-- Aksi -->
-              <td class="no-print" style="text-align: center;">
-                <div style="display: inline-flex; gap: 4px;">
-                  <button type="button" class="btn btn-secondary btn-sm" style="padding: 4px 7px;" title="Edit Transaksi"
-                          onclick='bukaModalEditKas(<?= json_encode($row, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
-                    <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
-                  </button>
-                  <form method="POST" action="<?= $pageSelf ?>" style="display: inline;" onsubmit="return confirm('Apakah Anda yakin ingin menghapus transaksi bukti <?= htmlspecialchars($row['no_bukti']) ?> ini?')">
-                    <input type="hidden" name="action" value="hapus_kas">
-                    <input type="hidden" name="id" value="<?= $row['id'] ?>">
-                    <button type="submit" class="btn btn-secondary btn-sm" style="padding: 4px 7px; color: #ef4444;" title="Hapus Transaksi">
-                      <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                    </button>
-                  </form>
+              <td class="no-print tc nw">
+                <div class="act-grp">
+                  <button type="button" class="btn btn-secondary btn-sm btn-act-sec" title="Edit Transaksi"
+                          onclick='bukaModalEditKas(<?= json_encode($row, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'><svg class="ico"><use href="#i-pencil"/></svg></button>
+                  <button type="button" class="btn btn-secondary btn-sm btn-act-sec-del" title="Hapus Transaksi"
+                          onclick="hapusTransaksiBukuKas(<?= (int)$row['id'] ?>, '<?= htmlspecialchars(addslashes($row['no_bukti'])) ?>')"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="kasBukuFilterEmptyRow" style="display: none;">
+            <td colspan="8" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+              Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
+            </td>
+          </tr>
         <?php endif; ?>
       </tbody>
 
@@ -676,7 +714,7 @@ include __DIR__ . '/header.php';
       <tfoot>
         <tr style="background: #f1f5f9; font-weight: 800; border-top: 2px solid #cbd5e1;">
           <td colspan="4" style="padding: 14px 18px; text-transform: uppercase;">
-            TOTAL MUTASI PERIODE INI (<?= tgl_dmy($tglMulai) ?> s/d <?= tgl_dmy($tglSelesai) ?>)
+            TOTAL MUTASI PERIODE INI (<?= htmlspecialchars($activeFilterLabel) ?>)
           </td>
           <td class="table-amount text-green" style="font-size: 0.98rem;">
             <?= nominal($totalMasukPeriode) ?>
@@ -692,12 +730,19 @@ include __DIR__ . '/header.php';
       </tfoot>
     </table>
   </div>
+  <div id="kasBukuPaginationBar" class="table-pagination-bar no-print" style="display: none;"></div>
 </div>
+
+<form method="POST" action="<?= $pageSelf ?>" id="formHapusBukuKas" style="display:none;">
+  <?= csrf_field() ?>
+  <input type="hidden" name="action" value="hapus_kas">
+  <input type="hidden" name="id" id="hapus_buku_kas_id">
+</form>
 
 <!-- ========================================================================= -->
 <!-- MODAL: TAMBAH TRANSAKSI KAS                                              -->
 <!-- ========================================================================= -->
-<div class="modal-overlay" id="modalTambahKas" style="display:none;">
+<div class="modal-overlay" id="modalTambahKas">
   <div class="modal-card" style="max-width: 580px;">
     <div class="modal-header">
       <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">
@@ -707,6 +752,7 @@ include __DIR__ . '/header.php';
     </div>
 
     <form method="POST" action="<?= $pageSelf ?>" id="formTambahKas">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="tambah_kas">
 
       <div class="modal-body" style="padding: 20px 24px;">
@@ -838,7 +884,7 @@ include __DIR__ . '/header.php';
 <!-- ========================================================================= -->
 <!-- MODAL: EDIT TRANSAKSI KAS                                                -->
 <!-- ========================================================================= -->
-<div class="modal-overlay" id="modalEditKas" style="display:none;">
+<div class="modal-overlay" id="modalEditKas">
   <div class="modal-card" style="max-width: 580px;">
     <div class="modal-header">
       <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">
@@ -848,6 +894,7 @@ include __DIR__ . '/header.php';
     </div>
 
     <form method="POST" action="<?= $pageSelf ?>" id="formEditKas">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_kas">
       <input type="hidden" name="id" id="edit_id" value="">
 
@@ -973,20 +1020,29 @@ include __DIR__ . '/header.php';
   </div>
 </div>
 
-<?php if ($tipeKas === 'kas_umum'): ?>
+<?php
+$mutasiTargetOptions = [
+    'kas_umum' => 'Kas Umum',
+    'kas_bank' => 'Kas Bank',
+    'kas_toko' => 'Kas Toko',
+    'kas_sp'   => 'Kas SP (Simpan Pinjam)'
+];
+unset($mutasiTargetOptions[$tipeKas]);
+?>
 <!-- ========================================================================= -->
-<!-- MODAL: MUTASI ANTAR KAS (KHUSUS KAS UMUM)                                -->
+<!-- MODAL: MUTASI ANTAR KAS                                                  -->
 <!-- ========================================================================= -->
-<div class="modal-overlay" id="modalMutasiKas" style="display:none;">
+<div class="modal-overlay" id="modalMutasiKas">
   <div class="modal-card" style="max-width: 580px;">
     <div class="modal-header">
       <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">
-        🔁 Mutasi Antar Kas Koperasi
+        🔁 Mutasi Antar Kas Koperasi (<?= htmlspecialchars($pageTitle) ?>)
       </h3>
       <button type="button" class="modal-close" onclick="closeModal('modalMutasiKas')">&times;</button>
     </div>
 
     <form method="POST" action="<?= $pageSelf ?>" id="formMutasiKas">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="mutasi_kas">
 
       <div class="modal-body" style="padding: 20px 24px;">
@@ -1001,15 +1057,15 @@ include __DIR__ . '/header.php';
             <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;" id="lblArahKeluar">
               <input type="radio" name="arah_mutasi" value="keluar" checked onchange="updateMutasiPreview()">
               <div>
-                <strong style="color: #dc2626;">Kas Keluar dari Kas Umum &rarr; Masuk ke Unit Kas Terkait</strong>
-                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo Kas Umum berkurang, Kas tujuan bertambah (misal: setor ke bank, modal kasir toko, atau kas SP)</div>
+                <strong style="color: #dc2626;">Kas Keluar dari <?= htmlspecialchars($pageTitle) ?> &rarr; Masuk ke Unit Kas Terkait</strong>
+                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo <?= htmlspecialchars($pageTitle) ?> berkurang, Kas tujuan bertambah</div>
               </div>
             </label>
             <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;" id="lblArahMasuk">
               <input type="radio" name="arah_mutasi" value="masuk" onchange="updateMutasiPreview()">
               <div>
-                <strong style="color: #16a34a;">Kas Masuk ke Kas Umum &larr; Diambil dari Unit Kas Terkait</strong>
-                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo Kas Umum bertambah, Kas sumber berkurang (misal: penarikan bank, setoran kasir toko, atau kas SP)</div>
+                <strong style="color: #16a34a;">Kas Masuk ke <?= htmlspecialchars($pageTitle) ?> &larr; Diambil dari Unit Kas Terkait</strong>
+                <div style="font-size: 0.78rem; color: var(--text-muted);">Saldo <?= htmlspecialchars($pageTitle) ?> bertambah, Kas sumber berkurang</div>
               </div>
             </label>
           </div>
@@ -1020,9 +1076,9 @@ include __DIR__ . '/header.php';
           <div class="form-group">
             <label class="form-label">Unit Kas Terkait *</label>
             <select name="kas_terkait" id="mutasi_kas_terkait" class="form-select" required onchange="updateMutasiPreview()" style="font-weight: 600;">
-              <option value="kas_bank">Kas Bank</option>
-              <option value="kas_toko">Kas Toko</option>
-              <option value="kas_sp">Kas SP (Simpan Pinjam)</option>
+              <?php foreach ($mutasiTargetOptions as $tKey => $tLabel): ?>
+                <option value="<?= htmlspecialchars($tKey) ?>"><?= htmlspecialchars($tLabel) ?></option>
+              <?php endforeach; ?>
             </select>
           </div>
 
@@ -1053,19 +1109,16 @@ include __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Keterangan Tambahan -->
+        <!-- Keterangan -->
         <div class="form-group" style="margin-bottom: 8px;">
-          <label class="form-label">Keterangan / Keperluan (Opsional)</label>
-          <textarea name="keterangan" id="mutasi_keterangan" class="form-control" rows="2" placeholder="Contoh: Setor tunai ke rekening bank operasional, alokasi kas kasir toko..." oninput="updateMutasiPreview()"></textarea>
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" id="mutasi_keterangan" class="form-control" placeholder="Contoh: Setor tunai ke rekening bank operasional, alokasi kas kasir toko..." oninput="updateMutasiPreview()">
         </div>
 
         <!-- Live Preview Efek Pembukuan -->
         <div id="mutasiPreviewBox" style="background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 12px; font-size: 0.82rem; color: #334155;">
           <strong>Simulasi Pembukuan Berpasangan:</strong>
-          <div id="mutasiPreviewText" style="margin-top: 4px; line-height: 1.4;">
-            - Kas Umum: Pengeluaran (Rp 0)<br>
-            - Kas Bank: Penerimaan (Rp 0)
-          </div>
+          <div id="mutasiPreviewText" style="margin-top: 4px; line-height: 1.4;"></div>
         </div>
 
       </div>
@@ -1080,9 +1133,9 @@ include __DIR__ . '/header.php';
     </form>
   </div>
 </div>
-<?php endif; ?>
 
 <script>
+const namaKasSaatIni = <?= json_encode($pageTitle) ?>;
 const rekomMasuk = <?= json_encode($rekomNoBuktiMasuk) ?>;
 const rekomKeluar = <?= json_encode($rekomNoBuktiKeluar) ?>;
 const rekomMut = <?= json_encode($rekomNoBuktiMut) ?>;
@@ -1109,12 +1162,12 @@ function updateMutasiPreview() {
 
   if (arah === 'keluar') {
     previewDiv.innerHTML = `
-      <div style="color: #dc2626;">&bull; <strong>Kas Umum:</strong> Kas Keluar sebesar <strong>${nom}</strong></div>
+      <div style="color: #dc2626;">&bull; <strong>${namaKasSaatIni}:</strong> Kas Keluar sebesar <strong>${nom}</strong></div>
       <div style="color: #16a34a; margin-top: 2px;">&bull; <strong>${namaTerkait}:</strong> Kas Masuk sebesar <strong>${nom}</strong> (Otomatis tercatat)</div>
     `;
   } else {
     previewDiv.innerHTML = `
-      <div style="color: #16a34a;">&bull; <strong>Kas Umum:</strong> Kas Masuk sebesar <strong>${nom}</strong></div>
+      <div style="color: #16a34a;">&bull; <strong>${namaKasSaatIni}:</strong> Kas Masuk sebesar <strong>${nom}</strong></div>
       <div style="color: #dc2626; margin-top: 2px;">&bull; <strong>${namaTerkait}:</strong> Kas Keluar sebesar <strong>${nom}</strong> (Otomatis tercatat)</div>
     `;
   }
@@ -1273,7 +1326,7 @@ document.addEventListener('DOMContentLoaded', function() {
       const kat = document.getElementById('hidden_kategori_tambah').value.trim();
       if (!kat) {
         e.preventDefault();
-        alert('Silakan cari dan pilih kategori rekening terlebih dahulu.');
+        showAppAlert('Silakan cari dan pilih kategori rekening terlebih dahulu.');
         document.getElementById('kategoriTriggerTambah').click();
       }
     });
@@ -1286,12 +1339,19 @@ document.addEventListener('DOMContentLoaded', function() {
       const kat = document.getElementById('hidden_kategori_edit').value.trim();
       if (!kat) {
         e.preventDefault();
-        alert('Silakan cari dan pilih kategori rekening terlebih dahulu.');
+        showAppAlert('Silakan cari dan pilih kategori rekening terlebih dahulu.');
         document.getElementById('kategoriTriggerEdit').click();
       }
     });
   }
 });
+
+function hapusTransaksiBukuKas(id, noBukti) {
+  showAppConfirm('Apakah Anda yakin ingin menghapus transaksi bukti ' + noBukti + '?', function() {
+    document.getElementById('hapus_buku_kas_id').value = id;
+    document.getElementById('formHapusBukuKas').submit();
+  }, 'Hapus Transaksi', 'Ya, Hapus');
+}
 
 function bukaModalEditKas(data) {
   document.getElementById('edit_id').value = data.id || '';
@@ -1333,6 +1393,30 @@ function bukaModalEditKas(data) {
 
   openModal('modalEditKas');
 }
+
+// Excel-Style Sort, AutoFilter & Pagination (assets/js/excel-filter.js)
+document.addEventListener('DOMContentLoaded', function() {
+  if (typeof initExcelTableFilter !== 'function') return;
+  const bukuKasExcel = initExcelTableFilter({
+    tableId: 'tableBukuKas',
+    rowSelector: 'tr.buku-kas-data-row',
+    emptyRowId: 'kasBukuFilterEmptyRow',
+    quickSearchId: 'kasBukuQuickSearch',
+    resetBtnId: 'btnResetExcelBukuKas',
+    visibleCountId: 'kasBukuVisibleCount',
+    totalSuffixId: 'kasBukuTotalCountSuffix',
+    freezeContainerId: 'kasBukuFreezeContainer',
+    paginationId: 'kasBukuPaginationBar',
+    defaultPageSize: 100,
+    columns: {
+      tanggal:  { label: 'Tanggal', type: 'date' },
+      kategori: { label: 'Kategori', type: 'text' }
+    }
+  });
+  window.resetAllBukuKasExcelFilters = function() {
+    if (bukuKasExcel) bukuKasExcel.resetAll();
+  };
+});
 </script>
 
 <?php include __DIR__ . '/footer.php'; ?>

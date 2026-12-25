@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $targetDana = (float)($_POST['target_dana'] ?? 0);
         $tenorBulan = (int)($_POST['tenor_bulan'] ?? 0);
         $tglMulai = parse_dmy_to_ymd($_POST['tanggal_mulai'] ?? date('d/m/Y'));
+        reject_if_period_locked($tglMulai, 'simpanan_pendidikan.php');
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         if (!$anggotaId || !$targetDana || !$tenorBulan) {
@@ -89,18 +90,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('simpanan_pendidikan.php');
     }
 
-    // 2. Input Setoran Bulanan
+    // 2. Input Setoran / Penarikan Bulanan (Identik dengan Laporan Kas SP)
     if ($action === 'bayar_setoran') {
         $spId = (int)($_POST['simpanan_pendidikan_id'] ?? 0);
-        $nominalRaw = preg_replace('/[^0-9]/', '', $_POST['nominal'] ?? '0');
-        $nominal = (float)$nominalRaw;
+        $rawNomStr = trim($_POST['nominal'] ?? '0');
+        $isNeg = str_starts_with($rawNomStr, '-');
+        $nominalAbs = (float)preg_replace('/[^0-9]/', '', $rawNomStr);
+        $nominal = $isNeg ? -$nominalAbs : $nominalAbs;
         $tglBayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? date('d/m/Y'));
-        $keterangan = trim($_POST['keterangan'] ?? 'Langsung');
+        reject_if_period_locked($tglBayar, 'simpanan_pendidikan.php');
+        $keterangan = trim($_POST['keterangan'] ?? '');
         $catatan = trim($_POST['catatan'] ?? '');
         $petugas = current_user()['nama_lengkap'] ?? 'Admin';
 
-        if (!$spId || $nominal <= 0) {
-            set_flash('error', 'Pilih rekening simpanan pendidikan dan masukkan nominal setoran yang valid.');
+        if (!$spId || $nominal == 0) {
+            set_flash('error', 'Pilih rekening simpanan pendidikan dan masukkan nominal yang valid.');
             redirect('simpanan_pendidikan.php');
         }
 
@@ -114,31 +118,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('simpanan_pendidikan.php');
         }
 
-        // Hitung setoran ke-berapa (hanya hitung setoran masuk positif)
-        $stmtCekSetor = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
-        $stmtCekSetor->execute([$spId]);
-        $setoranKe = $stmtCekSetor->fetchColumn() + 1;
-
         try {
-            $stmtInsSetor = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
-                (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) 
-                VALUES (?, ?, ?, ?, ?, ?, ?)");
-            $stmtInsSetor->execute([
-                $spId,
-                $setoranKe,
-                $nominal,
-                $tglBayar,
-                $keterangan,
-                $petugas,
-                $catatan
-            ]);
-
-            // Cek apakah sudah lunas mencapai tenor (Lunas = penuh, menunggu diambil)
-            if ($setoranKe >= $sp['tenor_bulan']) {
-                $db->prepare("UPDATE simpanan_pendidikan SET status = 'lunas' WHERE id = ?")->execute([$spId]);
-                set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Rekening {$sp['no_rekening']} telah mencapai target tenor (Status: Lunas - siap diambil).");
+            $urutanInput = get_next_urutan_input($db);
+            if ($nominal < 0) {
+                $catatanFinal = $catatan !== '' ? $catatan : ($keterangan !== '' ? $keterangan : 'Pengembalian Simpanan Pendidikan');
+                $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
+                    (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) 
+                    VALUES (?, 0, ?, ?, ?, ?, ?, ?)");
+                $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal, $urutanInput]);
+                $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
+                set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah(abs($nominal)) . " berhasil dicatat (Status: Selesai).");
             } else {
-                set_flash('success', "Setoran ke-{$setoranKe} sebesar " . rupiah($nominal) . " untuk rekening {$sp['no_rekening']} berhasil dicatat.");
+                $stmtCekSetor = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
+                $stmtCekSetor->execute([$spId]);
+                $setoranKe = $stmtCekSetor->fetchColumn() + 1;
+
+                $stmtInsSetor = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
+                    (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmtInsSetor->execute([
+                    $spId,
+                    $setoranKe,
+                    $nominal,
+                    $tglBayar,
+                    $keterangan,
+                    $petugas,
+                    $catatan,
+                    $urutanInput
+                ]);
+
+                if ($setoranKe >= $sp['tenor_bulan']) {
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = 'lunas' WHERE id = ?")->execute([$spId]);
+                    set_flash('success', "Setoran ke-{$setoranKe} berhasil dicatat! Rekening {$sp['no_rekening']} telah mencapai target tenor (Status: Lunas - siap diambil).");
+                } else {
+                    set_flash('success', "Setoran ke-{$setoranKe} sebesar " . rupiah($nominal) . " untuk rekening {$sp['no_rekening']} berhasil dicatat.");
+                }
             }
         } catch (Exception $e) {
             set_flash('error', 'Gagal mencatat setoran: ' . $e->getMessage());
@@ -153,6 +167,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $nominalRaw = preg_replace('/[^0-9]/', '', $_POST['nominal'] ?? '0');
         $nominal = (float)$nominalRaw;
         $tglKembali = parse_dmy_to_ymd($_POST['tanggal_kembali'] ?? date('d/m/Y'));
+        reject_if_period_locked($tglKembali, 'simpanan_pendidikan.php');
         $keterangan = trim($_POST['keterangan'] ?? 'Tunai');
         $catatan = trim($_POST['catatan'] ?? '');
         $petugas = current_user()['nama_lengkap'] ?? 'Admin';
@@ -173,16 +188,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         try {
             $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
+            $urutanInput = get_next_urutan_input($db);
             $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
-                (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan) 
-                VALUES (?, 0, ?, ?, ?, ?, ?)");
+                (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) 
+                VALUES (?, 0, ?, ?, ?, ?, ?, ?)");
             $stmtIns->execute([
                 $spId,
                 -$nominal,
                 $tglKembali,
                 $keterangan,
                 $petugas,
-                $catatanFinal
+                $catatanFinal,
+                $urutanInput
             ]);
 
             $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
@@ -196,10 +213,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // 4. Hapus Transaksi Setoran
     if ($action === 'hapus_setoran') {
         $setoranId = (int)($_POST['setoran_id'] ?? 0);
+        $stOldSetor = $db->prepare("SELECT simpanan_pendidikan_id, tanggal_bayar FROM simpanan_pendidikan_setoran WHERE id = ?");
+        $stOldSetor->execute([$setoranId]);
+        $oldSetorRow = $stOldSetor->fetch(PDO::FETCH_ASSOC);
+        if ($oldSetorRow) {
+            reject_if_period_locked($oldSetorRow['tanggal_bayar'], 'simpanan_pendidikan.php');
+        }
         try {
-            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id FROM simpanan_pendidikan_setoran WHERE id = ?");
-            $stmtOld->execute([$setoranId]);
-            $oldSpId = (int)$stmtOld->fetchColumn();
+            $oldSpId = (int)($oldSetorRow['simpanan_pendidikan_id'] ?? 0);
 
             $stmtDel = $db->prepare("DELETE FROM simpanan_pendidikan_setoran WHERE id = ?");
             $stmtDel->execute([$setoranId]);
@@ -260,9 +281,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $catatan = trim($_POST['catatan'] ?? '');
 
         if ($setoranId > 0 && $newSpId > 0 && $nominal > 0) {
-            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id FROM simpanan_pendidikan_setoran WHERE id = ?");
+            $stmtOld = $db->prepare("SELECT simpanan_pendidikan_id, tanggal_bayar FROM simpanan_pendidikan_setoran WHERE id = ?");
             $stmtOld->execute([$setoranId]);
-            $oldSpId = (int)$stmtOld->fetchColumn();
+            $oldSetor = $stmtOld->fetch(PDO::FETCH_ASSOC);
+            reject_if_period_locked([$oldSetor['tanggal_bayar'] ?? '', $tglBayar], 'simpanan_pendidikan.php');
+            $oldSpId = (int)($oldSetor['simpanan_pendidikan_id'] ?? 0);
 
             $stmtUp = $db->prepare("UPDATE simpanan_pendidikan_setoran SET simpanan_pendidikan_id = ?, setoran_ke = ?, nominal = ?, tanggal_bayar = ?, keterangan = ?, catatan = ? WHERE id = ?");
             $stmtUp->execute([$newSpId, $setoranKe, $nominal, $tglBayar, $keterangan, $catatan, $setoranId]);
@@ -415,15 +438,16 @@ function sp_sort_icon($col, $currentSort, $currentDir) {
     return $currentDir === 'asc' ? '<span style="color:var(--primary); font-size:0.8rem;">&#9650;</span>' : '<span style="color:var(--primary); font-size:0.8rem;">&#9660;</span>';
 }
 
-// Ambil riwayat setoran masuk terbaru
+// Ambil seluruh riwayat setoran masuk (tanpa LIMIT 50 agar konsisten 1 halaman penuh)
 $sqlSetoran = "SELECT sps.*, sp.no_rekening, sp.target_dana, sp.tenor_bulan, sp.setoran_bulanan,
                       a.nama as nama_anggota, a.no_anggota
                FROM simpanan_pendidikan_setoran sps
                JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
                JOIN anggota a ON sp.anggota_id = a.id
-               ORDER BY sps.tanggal_bayar DESC, sps.id DESC
-               LIMIT 50";
+               ORDER BY sps.tanggal_bayar DESC, sps.id DESC";
 $listSetoran = $db->query($sqlSetoran)->fetchAll(PDO::FETCH_ASSOC);
+
+$koperasiInfo = get_koperasi_info();
 
 // Preset target & tenor dari URL jika diarahkan dari tabel matriks
 $presetTarget = (int)($_GET['daftar_target'] ?? 0);
@@ -433,73 +457,99 @@ $autoOpenDaftar = ($presetTarget > 0 && $presetTenor > 0) || (isset($_GET['actio
 include 'header.php';
 ?>
 
-<!-- Header Actions -->
-<div class="row no-print" style="margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
-  <div>
-    <h2 style="font-size: 1.4rem; font-weight: 800; color: var(--secondary); margin-bottom: 4px;">Simpanan Pendidikan</h2>
-    <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0;">Khusus anggota terdaftar &bull; Setoran terencana dengan jaminan pencairan target dana</p>
-  </div>
-  <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-    <!-- Tombol 1: Tabel Matriks & Simulasi (Modal Popup Cepat & Navigasi) -->
-    <button type="button" class="btn btn-secondary" onclick="openModal('modalLihatMatriks')" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-      Tabel Matriks & Simulasi
-    </button>
-
-    <!-- Tombol 2: Input Setoran Bulanan -->
-    <button type="button" class="btn btn-secondary" onclick="openModal('modalInputSetoran')" style="background: #ffffff;">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-      + Input Setoran Bulanan
-    </button>
-
-    <!-- Tombol 3: Pendaftaran Baru -->
-    <button type="button" class="btn btn-primary" onclick="openModal('modalDaftarPeserta')">
-      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
-      + Pendaftaran Baru
-    </button>
-  </div>
-</div>
-
-<!-- Stat Cards (1 Baris ke Samping) -->
+<!-- Stat Cards (1 Baris ke Samping Full & Split) -->
 <style>
-.stats-grid-sp {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  margin-bottom: 24px;
-}
-@media (max-width: 1024px) {
-  .stats-grid-sp {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-@media (max-width: 576px) {
-  .stats-grid-sp {
-    grid-template-columns: 1fr;
-  }
-}
 .sp-row-clickable {
   transition: background-color 0.15s ease;
 }
 .sp-row-clickable:hover {
   background-color: #f1f5f9 !important;
 }
-.th-sort-link {
-  color: inherit;
-  text-decoration: none;
-  display: inline-flex;
+.sp-toolbar-single {
+  display: flex;
   align-items: center;
   gap: 5px;
+  flex-wrap: nowrap;
+  width: 100%;
+  margin-top: 8px;
 }
-.th-sort-link:hover {
-  color: var(--primary);
+.sp-toolbar-single .form-control {
+  flex: 1 1 130px;
+  min-width: 100px;
+  max-width: 240px;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 0.76rem;
+}
+.sp-toolbar-single .btn {
+  padding: 5px 8px;
+  font-size: 0.74rem;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 30px;
+}
+.sp-toolbar-single .btn svg {
+  width: 13px;
+  height: 13px;
+}
+@media (max-width: 1050px) {
+  .sp-toolbar-single {
+    gap: 4px;
+  }
+  .sp-toolbar-single .form-control {
+    flex: 1 1 85px;
+    min-width: 75px;
+    font-size: 0.7rem;
+    padding: 3px 6px;
+    height: 27px;
+  }
+  .sp-toolbar-single .btn {
+    padding: 4px 6px;
+    font-size: 0.68rem;
+    gap: 3px;
+    height: 27px;
+  }
+  .sp-toolbar-single .btn svg {
+    width: 11px;
+    height: 11px;
+  }
+}
+#tableSimpananPendidikan {
+  width: 100%;
+  table-layout: fixed;
+  font-size: 0.73rem;
+}
+#tableSimpananPendidikan th,
+#tableSimpananPendidikan td {
+  padding: 5px 4px !important;
+  vertical-align: middle;
+}
+#tableSimpananPendidikan td.col-ellipsis {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tableSimpananPendidikan .badge {
+  font-size: 0.67rem;
+  padding: 2px 5px;
+}
+#tableSimpananPendidikan .btn-icon {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+}
+#tableSimpananPendidikan .btn-icon svg {
+  width: 12px;
+  height: 12px;
 }
 </style>
-<div class="stats-grid stats-grid-sp no-print">
+<div class="stats-row-4 no-print">
   <div class="stat-card">
     <div>
       <div class="stat-title">Peserta Aktif</div>
-      <div class="stat-value"><?= number_format($totalPesertaAktif, 0, ',', '.') ?> <span style="font-size: 0.9rem; font-weight: 500; color: var(--text-muted);">Anggota</span></div>
+      <div class="stat-value"><?= number_format($totalPesertaAktif, 0, ',', '.') ?> <span style="font-size: 0.78rem; font-weight: 500; color: var(--text-muted);">Anggota</span></div>
       <div class="stat-hint">Rekening berjangka aktif</div>
     </div>
     <div class="stat-icon blue">
@@ -513,7 +563,7 @@ include 'header.php';
       <div class="stat-value"><?= rupiah($totalTargetDana) ?></div>
       <div class="stat-hint">Komitmen pencairan masa depan</div>
     </div>
-    <div class="stat-icon orange">
+    <div class="stat-icon amber">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
     </div>
   </div>
@@ -535,7 +585,7 @@ include 'header.php';
       <div class="stat-value"><?= rupiah($setoranBulanIni) ?></div>
       <div class="stat-hint"><?= date('F Y') ?></div>
     </div>
-    <div class="stat-icon purple">
+    <div class="stat-icon blue">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
     </div>
   </div>
@@ -543,61 +593,79 @@ include 'header.php';
 
 <!-- Print-Only Header Resmi -->
 <div class="print-header">
-  <h2><?= htmlspecialchars($koperasi['nama_koperasi'] ?? 'Koperasi Simpan Pinjam Gatra Teknika') ?></h2>
-  <p>Daftar Rekening Simpanan Pendidikan Anggota &bull; Status: <?= $filterStatus === 'semua' ? 'Semua' : ucfirst($filterStatus) ?> &bull; Dicetak: <?= date('d/m/Y H:i') ?></p>
+  <h2><?= htmlspecialchars($koperasiInfo['nama_koperasi']) ?></h2>
+  <p><?= htmlspecialchars($koperasiInfo['alamat']) ?><?= !empty($koperasiInfo['telepon']) ? ' &bull; Telp: ' . htmlspecialchars($koperasiInfo['telepon']) : '' ?></p>
+  <p>Daftar Rekening Simpanan Pendidikan Anggota &bull; Dicetak: <?= date('d/m/Y H:i') ?></p>
 </div>
 
 <!-- Main Table Card: Daftar Anggota Terdaftar -->
 <div class="card" style="margin-bottom: 24px;">
-  <div class="card-header no-print" style="flex-wrap: wrap; gap: 12px;">
-    <div>
-      <h3 style="margin: 0; font-weight: 800;">Daftar Rekening Simpanan Pendidikan</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-        Klik baris anggota untuk melihat Kartu Simpanan &amp; riwayat pembayarannya.
-      </p>
+  <div class="card-header no-print" style="display: block; padding: 12px 16px;">
+    <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px;">
+      <h3 style="margin: 0; font-weight: 800; font-size: 1rem;">Daftar Rekening Simpanan Pendidikan</h3>
+      <span style="font-size: 0.76rem; color: var(--text-muted);">
+        Menampilkan <strong id="spRekVisibleCount"><?= count($listSp) ?></strong><span id="spRekTotalSuffix"></span> rekening &bull; Klik baris untuk Kartu Simpanan
+      </span>
     </div>
-    <div class="card-header-actions" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-      <select class="form-select" style="width: auto; min-width: 170px; padding: 7px 12px; font-size: 0.85rem;" onchange="window.location.href='simpanan_pendidikan.php?status=' + encodeURIComponent(this.value) + '&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>'">
-        <option value="semua" <?= $filterStatus === 'semua' ? 'selected' : '' ?>>Semua Status</option>
-        <option value="aktif" <?= $filterStatus === 'aktif' ? 'selected' : '' ?>>Aktif (Masih Berjalan)</option>
-        <option value="lunas" <?= $filterStatus === 'lunas' ? 'selected' : '' ?>>Lunas (Belum Diambil)</option>
-        <option value="selesai" <?= $filterStatus === 'selesai' ? 'selected' : '' ?>>Selesai (Sudah Diambil)</option>
-        <option value="batal" <?= $filterStatus === 'batal' ? 'selected' : '' ?>>Batal</option>
-      </select>
-      <input type="text" class="form-control" style="width: 220px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari nama, no rekening..." data-table-search="tableSimpananPendidikan">
-      <a href="simpanan_pendidikan.php?status=<?= urlencode($filterStatus) ?>&sort=<?= urlencode($sortBy) ?>&dir=<?= urlencode($sortDir) ?>&export=xlsx" class="btn btn-secondary" style="padding: 7px 12px; font-size: 0.85rem;">
-        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-        Unduh Excel
+    <div class="sp-toolbar-single">
+      <input type="text" id="spRekQuickSearch" class="form-control" placeholder="Cari nama, no rekening...">
+      <a href="simpanan_pendidikan.php?export=xlsx" class="btn btn-secondary" title="Unduh Excel">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+        Excel
       </a>
-      <button type="button" class="btn btn-secondary" onclick="window.print()" style="padding: 7px 12px; font-size: 0.85rem;">
-        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        Cetak / PDF
+      <button type="button" class="btn btn-secondary" onclick="window.print()" title="Cetak / PDF">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+        Cetak
+      </button>
+      <button type="button" class="btn btn-secondary" onclick="openModal('modalLihatMatriks')" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" title="Tabel Matriks & Simulasi">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+        Matriks
+      </button>
+      <button type="button" class="btn btn-secondary" onclick="openModal('modalInputSetoran')" style="border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        Setoran
+      </button>
+      <button type="button" class="btn btn-primary" onclick="openModal('modalDaftarPeserta'); updateDaftarKalkulasi();">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        Pend. Baru
       </button>
     </div>
   </div>
 
-  <div class="table-freeze-container">
-    <table class="table" id="tableSimpananPendidikan" style="font-size: 0.8rem;">
+  <div class="table-freeze-container" id="spRekFreezeContainer" style="overflow-x: hidden;">
+    <table class="table" id="tableSimpananPendidikan">
       <thead>
         <tr>
-          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('tanggal', $sortBy, $sortDir, $filterStatus) ?>">Tanggal<br>Mulai <?= sp_sort_icon('tanggal', $sortBy, $sortDir) ?></a></th>
-          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('no_rekening', $sortBy, $sortDir, $filterStatus) ?>">No.<br>Rekening <?= sp_sort_icon('no_rekening', $sortBy, $sortDir) ?></a></th>
-          <th style="line-height: 1.2; white-space: nowrap;">ID<br>Anggota</th>
-          <th style="line-height: 1.2;"><a class="th-sort-link" href="<?= sp_sort_url('nama', $sortBy, $sortDir, $filterStatus) ?>">Nama<br>Anggota <?= sp_sort_icon('nama', $sortBy, $sortDir) ?></a></th>
-          <th style="text-align: right; line-height: 1.2;">Target<br>Dana (Rp)</th>
-          <th style="line-height: 1.2;">Tenor</th>
-          <th style="text-align: right; line-height: 1.2;">Setoran<br>/ Bln (Rp)</th>
-          <th style="min-width: 155px; line-height: 1.2;">Progres<br>Tabungan</th>
-          <th style="line-height: 1.2;">Jatuh<br>Tempo</th>
-          <th style="line-height: 1.2;">Status</th>
-          <th class="no-print" style="text-align: right; width: 120px; line-height: 1.2;">Aksi</th>
+          <th class="th-excel-filter" data-excel-col="tgl_mulai" data-excel-label="Tgl Mulai" style="width: 78px; line-height: 1.2;">
+            <div class="th-excel-wrap"><span>Tgl<br>Mulai</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="width: 112px; line-height: 1.2;">
+            <div class="th-excel-wrap"><span>No.<br>Rekening</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 18%; line-height: 1.2;">
+            <div class="th-excel-wrap"><span>Nama<br>Anggota</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="target" data-excel-label="Target Dana" style="width: 11%; text-align: right; line-height: 1.2;">
+            <div class="th-excel-wrap right"><span>Target<br>Dana</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="setoran" data-excel-label="Setoran/Bln" style="width: 10%; text-align: right; line-height: 1.2;">
+            <div class="th-excel-wrap right"><span>Setoran<br>/ Bln</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th style="width: 15%; line-height: 1.2;">Progres<br>Tabungan</th>
+          <th class="th-excel-filter" data-excel-col="jatuh_tempo" data-excel-label="Jatuh Tempo" style="width: 78px; line-height: 1.2;">
+            <div class="th-excel-wrap"><span>Jatuh<br>Tempo</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 78px; line-height: 1.2;">
+            <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="no-print" style="text-align: center; width: 84px; line-height: 1.2;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSp)): ?>
           <tr>
-            <td colspan="11" style="text-align:center; padding: 36px; color: var(--text-subtle);">
-              Belum ada data rekening simpanan pendidikan untuk filter ini.<br>
+            <td colspan="9" style="text-align:center; padding: 36px; color: var(--text-subtle);">
+              Belum ada data rekening simpanan pendidikan.<br>
               <button type="button" class="btn btn-primary no-print" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
                 + Daftarkan Anggota Sekarang
               </button>
@@ -614,66 +682,69 @@ include 'header.php';
             ][$item['status']] ?? 'badge-secondary';
             $statusLabel = [
                 'aktif' => 'Aktif',
-                'lunas' => 'Lunas (Belum Diambil)',
-                'selesai' => 'Selesai (Diambil)',
+                'lunas' => 'Lunas',
+                'selesai' => 'Selesai',
                 'batal' => 'Batal'
             ][$item['status']] ?? ucfirst($item['status']);
             $tglJatuhTempoCalc = (!empty($item['tanggal_mulai']) && (int)$item['tenor_bulan'] > 0)
                 ? date('Y-m-d', strtotime('+' . (int)$item['tenor_bulan'] . ' month', strtotime($item['tanggal_mulai'])))
                 : $item['tanggal_jatuh_tempo'];
+            $tglMulaiDmy = tgl_dmy($item['tanggal_mulai']);
+            $tglJtDmy = tgl_dmy($tglJatuhTempoCalc);
           ?>
-            <tr class="sp-row-clickable" onclick="lihatDetailSp(<?= (int)$item['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat Kartu Simpanan & Riwayat Pembayaran">
-              <td style="font-size: 0.82rem; white-space: nowrap;">
-                <?= tgl_dmy($item['tanggal_mulai']) ?>
-              </td>
+            <tr class="sp-row-clickable"
+                data-excel-row
+                data-tgl_mulai="<?= htmlspecialchars($tglMulaiDmy) ?>"
+                data-tgl_mulai-ymd="<?= htmlspecialchars($item['tanggal_mulai']) ?>"
+                data-no_rekening="<?= htmlspecialchars($item['no_rekening']) ?>"
+                data-nama="<?= htmlspecialchars($item['nama_anggota']) ?>"
+                data-target="<?= (float)$item['target_dana'] ?>"
+                data-setoran="<?= (float)$item['setoran_bulanan'] ?>"
+                data-jatuh_tempo="<?= htmlspecialchars($tglJtDmy) ?>"
+                data-jatuh_tempo-ymd="<?= htmlspecialchars($tglJatuhTempoCalc) ?>"
+                data-status="<?= htmlspecialchars($statusLabel) ?>"
+                onclick="lihatDetailSp(<?= (int)$item['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat Kartu Simpanan & Riwayat Pembayaran">
               <td style="white-space: nowrap;">
+                <?= $tglMulaiDmy ?>
+              </td>
+              <td style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="<?= htmlspecialchars($item['no_rekening']) ?>">
                 <strong style="color: var(--secondary);"><?= htmlspecialchars($item['no_rekening']) ?></strong>
               </td>
-              <td style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600; white-space: nowrap;">
-                <?= htmlspecialchars($item['no_anggota']) ?>
-              </td>
-              <td>
+              <td class="col-ellipsis" title="<?= htmlspecialchars($item['nama_anggota']) ?>">
                 <strong><?= htmlspecialchars($item['nama_anggota']) ?></strong>
               </td>
-              <td class="table-amount" style="font-weight: 800; color: #047857;">
+              <td class="table-amount" style="font-weight: 800; color: #047857; white-space: nowrap;">
                 <?= nominal($item['target_dana']) ?>
               </td>
-              <td>
-                <span class="badge badge-info" style="font-weight: 700;">
-                  <?= $item['tenor_bulan'] ?> Bln (<?= round($item['tenor_bulan'] / 12) ?> Thn)
-                </span>
-              </td>
-              <td class="table-amount" style="font-weight: 700;">
+              <td class="table-amount" style="font-weight: 700; white-space: nowrap;">
                 <?= nominal($item['setoran_bulanan']) ?>
               </td>
               <td>
-                <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 3px;">
-                  <span><strong><?= $item['total_setoran_kali'] ?></strong>/<?= $item['tenor_bulan'] ?> bln</span>
-                  <span style="font-weight: 700; color: var(--primary);"><?= nominal($item['total_setoran_nominal']) ?></span>
+                <div style="display: flex; justify-content: space-between; font-size: 0.69rem; margin-bottom: 2px; gap: 3px;">
+                  <span style="white-space: nowrap;"><strong><?= $item['total_setoran_kali'] ?></strong>/<?= $item['tenor_bulan'] ?></span>
+                  <span style="font-weight: 700; color: var(--primary); white-space: nowrap;"><?= nominal($item['total_setoran_nominal']) ?></span>
                 </div>
-                <div style="background: #e2e8f0; height: 7px; border-radius: 4px; overflow: hidden;">
+                <div style="background: #e2e8f0; height: 6px; border-radius: 4px; overflow: hidden;">
                   <div style="background: <?= $progressPersen >= 100 ? '#10b981' : '#3b82f6' ?>; width: <?= $progressPersen ?>%; height: 100%;"></div>
                 </div>
               </td>
-              <td style="font-size: 0.82rem; white-space: nowrap;">
-                <?= tgl_dmy($tglJatuhTempoCalc) ?>
+              <td style="white-space: nowrap;">
+                <?= $tglJtDmy ?>
               </td>
-              <td>
+              <td style="white-space: nowrap;">
                 <span class="badge <?= $statusBadgeClass ?>">
                   <?= htmlspecialchars($statusLabel) ?>
                 </span>
               </td>
-              <td class="no-print" style="text-align: right;">
-                <div style="display: inline-flex; gap: 6px; align-items: center;">
-                  <!-- Tombol 1: Input Bayar Setoran Bulanan (Icon Plus) -->
+              <td class="no-print" style="text-align: center; white-space: nowrap;">
+                <div style="display: inline-flex; gap: 3px; align-items: center;">
                   <?php if ($item['status'] === 'aktif'): ?>
                     <button type="button" class="btn btn-secondary btn-icon" style="color: #047857; background: #ecfdf5; border-color: #a7f3d0;" 
                             onclick="event.stopPropagation(); bukaModalBayarLangsung(<?= $item['id'] ?>)" title="Bayar Setoran Bulanan">
-                      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                     </button>
                   <?php endif; ?>
 
-                  <!-- Tombol Edit Rekening & Anggota -->
                   <button type="button" class="btn btn-secondary btn-icon" style="color: var(--primary); background: #ecfdf5; border-color: #a7f3d0;"
                           onclick='event.stopPropagation(); openEditRekeningSp(<?= json_encode([
                             "id" => $item["id"],
@@ -689,20 +760,22 @@ include 'header.php';
                             "keterangan" => $item["keterangan"] ?? ""
                           ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'
                           title="Edit Rekening / Anggota">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
 
-                  <!-- Tombol 3: Pengembalian Simpanan -->
                   <?php if ($item['status'] !== 'selesai' && $item['status'] !== 'batal'): ?>
                     <button type="button" class="btn btn-secondary btn-icon" style="color: #b45309; background: #fef3c7; border-color: #fcd34d;" 
                             onclick="event.stopPropagation(); bukaModalPengembalian(<?= (int)$item['id'] ?>)" title="Pengembalian Simpanan">
-                      <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
+                      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
                     </button>
                   <?php endif; ?>
                 </div>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="spRekFilterEmptyRow" style="display: none;">
+            <td colspan="9" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada rekening yang cocok dengan filter / pencarian.</td>
+          </tr>
         <?php endif; ?>
       </tbody>
     </table>
@@ -711,70 +784,83 @@ include 'header.php';
 
 <!-- Riwayat Setoran Simpanan Pendidikan Masuk -->
 <div class="card no-print">
-  <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
+  <div class="card-header" style="flex-wrap: wrap; gap: 12px; padding: 12px 16px;">
     <div>
       <h3 style="margin: 0; font-weight: 800;">Riwayat Setoran Simpanan Pendidikan</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-        Catatan transaksi pembayaran bulanan simpanan pendidikan anggota masuk ke kas
+      <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
+        Menampilkan <strong id="spSetorVisibleCount"><?= count($listSetoran) ?></strong><span id="spSetorTotalSuffix"></span> transaksi pembayaran bulanan simpanan pendidikan
       </p>
     </div>
     <div class="card-header-actions">
-      <input type="text" class="form-control" style="width: 240px; padding: 7px 12px; font-size: 0.85rem;" placeholder="Cari bukti / nama..." data-table-search="tableSetoranPendidikan">
+      <input type="text" id="spSetorQuickSearch" class="form-control" style="width: 220px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari bukti / nama / keterangan...">
     </div>
   </div>
 
-  <div class="table-responsive">
-    <table class="table" id="tableSetoranPendidikan">
+  <div class="table-freeze-container" id="spSetorFreezeContainer">
+    <table class="table table-cv" id="tableSetoranPendidikan" style="font-size: 0.76rem;">
       <thead>
         <tr>
-          <th>Tanggal Bayar</th>
-          <th>No. Rekening</th>
-          <th>Nama Anggota</th>
-          <th>Setoran Ke</th>
-          <th style="text-align: right;">Nominal Setoran (Rp)</th>
-          <th>Keterangan</th>
+          <th class="th-excel-filter" data-excel-col="tgl_bayar" data-excel-label="Tanggal Bayar" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>Tanggal Bayar</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>No. Rekening</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota">
+            <div class="th-excel-wrap"><span>Nama Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="setoran_ke" data-excel-label="Setoran Ke" style="white-space: nowrap;">
+            <div class="th-excel-wrap"><span>Setoran Ke</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="nominal" data-excel-label="Nominal Setoran" style="text-align: right; white-space: nowrap;">
+            <div class="th-excel-wrap right"><span>Nominal Setoran</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="keterangan" data-excel-label="Keterangan">
+            <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
           <th>Petugas</th>
-          <th>Catatan</th>
-          <th style="text-align: right; width: 60px;">Aksi</th>
+          <th style="text-align: center; width: 72px;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSetoran)): ?>
-          <tr><td colspan="9" style="text-align:center; padding: 32px; color: var(--text-subtle);">Belum ada riwayat setoran simpanan pendidikan.</td></tr>
+          <tr><td colspan="8" style="text-align:center; padding: 32px; color: var(--text-subtle);">Belum ada riwayat setoran simpanan pendidikan.</td></tr>
         <?php else: ?>
-          <?php foreach ($listSetoran as $setor): ?>
-            <tr>
-              <td><?= tgl_dmy($setor['tanggal_bayar']) ?></td>
-              <td><strong><?= htmlspecialchars($setor['no_rekening']) ?></strong></td>
+          <?php foreach ($listSetoran as $setor):
+            $tglSetorDmy = tgl_dmy($setor['tanggal_bayar']);
+            $ketParts = array_filter([
+                (strcasecmp(trim($setor['keterangan'] ?? ''), 'Langsung') !== 0 ? trim($setor['keterangan'] ?? '') : ''),
+                trim($setor['catatan'] ?? '')
+            ], fn($v) => $v !== '');
+            $ketFull = implode(' - ', array_unique($ketParts));
+            $ketDisp = $ketFull !== '' ? $ketFull : '-';
+          ?>
+            <tr data-excel-row
+                data-tgl_bayar="<?= htmlspecialchars($tglSetorDmy) ?>"
+                data-tgl_bayar-ymd="<?= htmlspecialchars($setor['tanggal_bayar']) ?>"
+                data-no_rekening="<?= htmlspecialchars($setor['no_rekening']) ?>"
+                data-nama="<?= htmlspecialchars($setor['nama_anggota']) ?>"
+                data-setoran_ke="<?= (int)$setor['setoran_ke'] ?>"
+                data-nominal="<?= (float)$setor['nominal'] ?>"
+                data-keterangan="<?= htmlspecialchars($ketDisp) ?>">
+              <td style="white-space: nowrap;"><?= $tglSetorDmy ?></td>
+              <td style="white-space: nowrap;"><strong><?= htmlspecialchars($setor['no_rekening']) ?></strong></td>
               <td><?= htmlspecialchars($setor['nama_anggota']) ?></td>
-              <td>
+              <td style="white-space: nowrap;">
                 <span class="badge badge-info">
-                  Bulan ke-<?= $setor['setoran_ke'] ?> / <?= $setor['tenor_bulan'] ?>
+                  <?= (float)$setor['nominal'] < 0 ? 'Pengembalian' : ('Bulan ke-' . $setor['setoran_ke'] . ' / ' . $setor['tenor_bulan']) ?>
                 </span>
               </td>
-              <td class="table-amount" style="font-weight: 800; color: #047857; text-align: right;">
+              <td class="table-amount" style="font-weight: 800; color: <?= (float)$setor['nominal'] < 0 ? '#dc2626' : '#047857' ?>; text-align: right; white-space: nowrap;">
                 <?= nominal($setor['nominal']) ?>
               </td>
               <td>
-                <?php 
-                  $ket = trim($setor['keterangan'] ?? '');
-                  if ($ket === 'Langsung'): ?>
-                    <span class="badge badge-success" style="font-size:0.75rem; font-weight:700;">Langsung</span>
-                <?php elseif ($ket === 'TF'): ?>
-                    <span class="badge badge-info" style="font-size:0.75rem; font-weight:700;">TF</span>
-                <?php elseif ($ket === 'Gaji'): ?>
-                    <span class="badge badge-warning" style="font-size:0.75rem; font-weight:700;">Gaji</span>
-                <?php elseif ($ket === 'TPP'): ?>
-                    <span class="badge badge-purple" style="font-size:0.75rem; font-weight:700; background:#f3e8ff; color:#7e22ce;">TPP</span>
-                <?php else: ?>
-                    <span style="font-size:0.85rem; color:var(--text-muted);"><?= htmlspecialchars($ket ?: '-') ?></span>
-                <?php endif; ?>
+                <span style="font-size:0.76rem; color:var(--text-muted);"><?= htmlspecialchars($ketDisp) ?></span>
               </td>
               <td><small><?= htmlspecialchars($setor['petugas'] ?? 'Admin') ?></small></td>
-              <td><small><?= htmlspecialchars($setor['catatan'] ?: '-') ?></small></td>
-              <td style="text-align: right; white-space: nowrap;">
-                <div style="display: inline-flex; gap: 6px; align-items: center;">
-                  <button type="button" class="btn btn-outline btn-sm" style="color: var(--primary); border-color: #a7f3d0; padding: 4px 8px;"
+              <td style="text-align: center; white-space: nowrap;">
+                <div style="display: inline-flex; gap: 4px; align-items: center;">
+                  <button type="button" class="btn btn-outline btn-sm btn-act-edit"
                           onclick='openEditSetoranSp(<?= json_encode([
                             "id" => $setor["id"],
                             "simpanan_pendidikan_id" => $setor["simpanan_pendidikan_id"],
@@ -783,22 +869,20 @@ include 'header.php';
                             "no_anggota" => $setor["no_anggota"],
                             "setoran_ke" => (int)$setor["setoran_ke"],
                             "nominal_formatted" => number_format((float)$setor["nominal"], 0, ",", "."),
-                            "tanggal_bayar" => tgl_dmy($setor["tanggal_bayar"]),
+                            "tanggal_bayar" => $tglSetorDmy,
                             "tanggal_bayar_ymd" => $setor["tanggal_bayar"],
-                            "keterangan" => $setor["keterangan"] ?? "Langsung",
-                            "catatan" => $setor["catatan"] ?? ""
+                            "keterangan" => $ketFull
                           ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'
-                          title="Edit Setoran / Rekening">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                  </button>
-                  <button type="button" class="btn btn-danger btn-icon" 
-                          onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran">
-                    <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                  </button>
+                          title="Edit Setoran / Rekening"><svg class="ico"><use href="#i-edit"/></svg></button>
+                  <button type="button" class="btn btn-danger btn-icon" style="width: 26px; height: 26px; min-width: 26px;"
+                          onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button>
                 </div>
               </td>
             </tr>
           <?php endforeach; ?>
+          <tr id="spSetorFilterEmptyRow" style="display: none;">
+            <td colspan="8" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada setoran yang cocok dengan filter / pencarian.</td>
+          </tr>
         <?php endif; ?>
       </tbody>
     </table>
@@ -821,6 +905,7 @@ include 'header.php';
     </div>
 
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="daftar_peserta">
 
       <div class="modal-body">
@@ -913,8 +998,8 @@ include 'header.php';
           </div>
 
           <div class="form-col form-group">
-            <label class="form-label">Tujuan / Keterangan (Opsional)</label>
-            <input type="text" name="keterangan" class="form-control" placeholder="Contoh: Persiapan biaya masuk SMP anak">
+            <label class="form-label">Keterangan</label>
+            <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
           </div>
         </div>
 
@@ -932,7 +1017,7 @@ include 'header.php';
 </div>
 
 <!-- ========================================================================= -->
-<!-- MODAL: INPUT SETORAN SIMPANAN PENDIDIKAN                                   -->
+<!-- MODAL: INPUT SETORAN SIMPANAN PENDIDIKAN (Identik Laporan Kas SP)          -->
 <!-- ========================================================================= -->
 <div class="modal-overlay" id="modalInputSetoran">
   <div class="modal-card" style="max-width: 580px;">
@@ -947,27 +1032,63 @@ include 'header.php';
     </div>
 
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="bayar_setoran">
 
       <div class="modal-body">
-        <div class="form-group">
+        <div class="form-group" style="position: relative;">
           <label class="form-label">Pilih Rekening Simpanan Pendidikan *</label>
-          <select name="simpanan_pendidikan_id" id="selectRekeningSp" class="form-select" onchange="onSelectRekeningSp(this)" required>
-            <option value="">-- Pilih Rekening Anggota --</option>
-            <?php foreach ($listSp as $sp): ?>
-              <?php if ($sp['status'] === 'aktif'): ?>
-                <option value="<?= $sp['id'] ?>" 
-                        data-target="<?= $sp['target_dana'] ?>"
-                        data-tenor="<?= $sp['tenor_bulan'] ?>"
-                        data-setoran="<?= $sp['setoran_bulanan'] ?>"
-                        data-setoranke="<?= $sp['total_setoran_kali'] + 1 ?>"
-                        data-nama="<?= htmlspecialchars($sp['nama_anggota']) ?>"
-                        data-rekening="<?= htmlspecialchars($sp['no_rekening']) ?>">
-                  <?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?> (Setoran ke-<?= $sp['total_setoran_kali'] + 1 ?> dari <?= $sp['tenor_bulan'] ?>)
-                </option>
-              <?php endif; ?>
-            <?php endforeach; ?>
-          </select>
+          <input type="hidden" name="simpanan_pendidikan_id" id="selectRekeningSp" required>
+          <div id="spSetorTrigger" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+            <span id="spSetorTriggerText" style="color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-- Pilih Rekening Anggota --</span>
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--text-muted); flex-shrink: 0; margin-left: 8px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div id="spSetorMenu" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: #fff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); box-shadow: 0 10px 25px -5px rgba(0,0,0,0.12); z-index: 1050; overflow: hidden;">
+            <div style="padding: 10px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+              <div style="position: relative; display: flex; align-items: center;">
+                <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="position: absolute; left: 10px; color: var(--text-muted); pointer-events: none;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                <input type="text" id="spSetorSearch" class="form-control form-control-sm" placeholder="Ketik no. rekening atau nama anggota..." style="padding-left: 32px; font-size: 0.84rem;" autocomplete="off">
+              </div>
+            </div>
+            <div id="spSetorList" style="max-height: 230px; overflow-y: auto;">
+              <div class="sp-setor-opt" data-id="" data-text="" style="padding: 10px 14px; cursor: pointer; color: var(--text-muted); font-size: 0.85rem; border-bottom: 1px solid #f1f5f9;">-- Batalkan Pilihan --</div>
+              <?php foreach ($listSp as $sp):
+                if (!in_array($sp['status'], ['aktif', 'lunas'], true)) continue;
+                $sKey = strtolower($sp['no_rekening'] . ' ' . $sp['nama_anggota'] . ' ' . $sp['no_anggota']);
+                $isKomplit = ($sp['status'] === 'lunas') || ((int)$sp['total_setoran_kali'] >= (int)$sp['tenor_bulan']);
+              ?>
+                <div class="sp-setor-opt"
+                     data-id="<?= $sp['id'] ?>"
+                     data-rekening="<?= htmlspecialchars($sp['no_rekening']) ?>"
+                     data-nama="<?= htmlspecialchars($sp['nama_anggota']) ?>"
+                     data-target="<?= $sp['target_dana'] ?>"
+                     data-tenor="<?= $sp['tenor_bulan'] ?>"
+                     data-setoran="<?= $sp['setoran_bulanan'] ?>"
+                     data-kali="<?= (int)$sp['total_setoran_kali'] ?>"
+                     data-setoranke="<?= $sp['total_setoran_kali'] + 1 ?>"
+                     data-komplit="<?= $isKomplit ? '1' : '0' ?>"
+                     data-text="<?= htmlspecialchars($sKey) ?>"
+                     style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f1f5f9;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-weight: 700; color: var(--secondary); font-size: 0.88rem;"><?= htmlspecialchars($sp['no_rekening']) ?> - <?= htmlspecialchars($sp['nama_anggota']) ?></span>
+                    <?php if ($isKomplit): ?>
+                      <span class="badge badge-warning" style="font-size: 0.74rem; font-weight: 700;">Lunas (<?= $sp['total_setoran_kali'] ?>/<?= $sp['tenor_bulan'] ?>)</span>
+                    <?php else: ?>
+                      <span class="badge badge-info" style="font-size: 0.74rem; font-weight: 700;">ke-<?= $sp['total_setoran_kali'] + 1 ?>/<?= $sp['tenor_bulan'] ?></span>
+                    <?php endif; ?>
+                  </div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+                    <?php if ($isKomplit): ?>
+                      Target Simpanan: <strong style="color: #b45309;"><?= rupiah($sp['target_dana']) ?></strong> (Siap Diambil)
+                    <?php else: ?>
+                      Setoran: <strong style="color: var(--primary);"><?= rupiah($sp['setoran_bulanan']) ?>/bln</strong>
+                    <?php endif; ?>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+              <div id="spSetorEmpty" class="is-empty-notice" style="display: none; padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Tidak ada rekening aktif yang cocok.</div>
+            </div>
+          </div>
         </div>
 
         <div id="boxInfoRekening" style="display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.85rem;">
@@ -981,13 +1102,12 @@ include 'header.php';
         </div>
 
         <div class="form-row">
-          <!-- Nominal dengan Rp & titik ribuan -->
           <div class="form-col form-group">
-            <label class="form-label">Nominal Setoran (Rp) *</label>
-            <input type="text" name="nominal" id="inputSetoranNominal" class="form-control" placeholder="Contoh: Rp 248.700" oninput="formatRupiahInput(this)" required style="font-weight: 700; color: #047857;">
+            <label class="form-label">Nominal Setoran / Penarikan (Rp) *</label>
+            <input type="text" name="nominal" id="inputSetoranNominal" class="form-control" placeholder="Contoh: Rp 248.700 atau -Rp 1.200.000" oninput="formatRupiahSignedSp(this)" required style="font-weight: 700; color: #047857;">
+            <small class="form-text text-muted">Gunakan tanda minus (<code>-</code>) jika simpanan diambil/dikembalikan.</small>
           </div>
 
-          <!-- Tanggal Bayar format dd/mm/yyyy -->
           <div class="form-col form-group">
             <label class="form-label">Tanggal Bayar *</label>
             <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
@@ -1000,24 +1120,10 @@ include 'header.php';
           </div>
         </div>
 
-        <div class="form-row">
-          <!-- Keterangan Dropdown: Langsung, TF, Gaji, TPP -->
-          <div class="form-col form-group">
-            <label class="form-label">Keterangan Metode *</label>
-            <select name="keterangan" class="form-select" required>
-              <option value="Langsung">Langsung (Kasir Tunai)</option>
-              <option value="TF">TF (Transfer Bank)</option>
-              <option value="Gaji">Gaji (Potong Gaji)</option>
-              <option value="TPP">TPP (Potong TPP)</option>
-            </select>
-          </div>
-
-          <div class="form-col form-group">
-            <label class="form-label">Catatan Tambahan (Opsional)</label>
-            <input type="text" name="catatan" class="form-control" placeholder="Contoh: Bukti slip transfer BJB">
-          </div>
+        <div class="form-group">
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
         </div>
-
       </div>
 
       <div class="modal-footer">
@@ -1054,7 +1160,7 @@ include 'header.php';
       <button type="button" class="btn btn-secondary" onclick="closeModal('modalDetailSp')">Tutup</button>
       <button type="button" class="btn btn-primary" onclick="window.print()">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        Cetak Kartu Simpanan
+        Cetak
       </button>
     </div>
   </div>
@@ -1074,6 +1180,7 @@ include 'header.php';
     </div>
 
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="pengembalian_simpanan">
       <input type="hidden" name="id" id="pengembalianSpId">
 
@@ -1104,18 +1211,10 @@ include 'header.php';
           </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-col form-group">
-            <label class="form-label">Metode Pengembalian *</label>
-            <select name="keterangan" class="form-select" required>
-              <option value="Tunai">Tunai (Kasir)</option>
-              <option value="TF">TF (Transfer Bank)</option>
-            </select>
-          </div>
-          <div class="form-col form-group">
-            <label class="form-label">Catatan (Opsional)</label>
-            <input type="text" name="catatan" class="form-control" placeholder="Contoh: Pengembalian simpanan lunas">
-          </div>
+        <div class="form-group">
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" class="form-control" placeholder="Masukkan keterangan...">
+          <input type="hidden" name="catatan" value="">
         </div>
       </div>
 
@@ -1140,6 +1239,7 @@ include 'header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditRekeningSp')">&times;</button>
     </div>
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_peserta">
       <input type="hidden" name="sp_id" id="edit_sp_id">
       <input type="hidden" name="anggota_id" id="edit_sp_anggota_id" required>
@@ -1213,8 +1313,8 @@ include 'header.php';
         </div>
 
         <div class="form-group">
-          <label class="form-label">Tujuan / Keterangan (Opsional)</label>
-          <input type="text" name="keterangan" id="edit_sp_keterangan" class="form-control">
+          <label class="form-label">Keterangan</label>
+          <input type="text" name="keterangan" id="edit_sp_keterangan" class="form-control" placeholder="Masukkan keterangan...">
         </div>
       </div>
       <div class="modal-footer">
@@ -1235,6 +1335,7 @@ include 'header.php';
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditSetoranSp')">&times;</button>
     </div>
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="edit_setoran">
       <input type="hidden" name="setoran_id" id="edit_setor_sp_id">
       <input type="hidden" name="simpanan_pendidikan_id" id="edit_setor_sp_rek_id" required>
@@ -1286,19 +1387,10 @@ include 'header.php';
             </div>
           </div>
           <div class="form-col form-group">
-            <label class="form-label">Keterangan Metode *</label>
-            <select name="keterangan" id="edit_setor_sp_ket" class="form-select" required>
-              <option value="Langsung">Langsung (Kasir Tunai)</option>
-              <option value="TF">TF (Transfer Bank)</option>
-              <option value="Gaji">Gaji (Potong Gaji)</option>
-              <option value="TPP">TPP (Potong TPP)</option>
-            </select>
+            <label class="form-label">Keterangan</label>
+            <input type="text" name="keterangan" id="edit_setor_sp_ket" class="form-control" placeholder="Masukkan keterangan...">
+            <input type="hidden" name="catatan" id="edit_setor_sp_catatan" value="">
           </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label">Catatan Tambahan (Opsional)</label>
-          <input type="text" name="catatan" id="edit_setor_sp_catatan" class="form-control">
         </div>
       </div>
       <div class="modal-footer">
@@ -1320,6 +1412,7 @@ include 'header.php';
     </div>
 
     <form action="simpanan_pendidikan.php" method="POST">
+      <?= csrf_field() ?>
       <input type="hidden" name="action" value="hapus_setoran">
       <input type="hidden" name="setoran_id" id="hapusSetoranId">
 
@@ -1416,7 +1509,7 @@ include 'header.php';
             <?php foreach ($matriks as $target => $barisTenor): ?>
               <tr style="border: 1px solid #0f172a;">
                 <td style="border: 1px solid #0f172a; padding: 7px 12px; font-weight: 800; font-size: 0.9rem; text-align: right; background: #fff;">
-                  <?= number_format($target, 0, ',', ',') ?>
+                  <?= number_format($target, 0, ',', '.') ?>
                 </td>
                 <?php foreach ($kolomTenor as $col): 
                   $tenorBulan = $col['bulan'];
@@ -1427,7 +1520,7 @@ include 'header.php';
                       data-tenor="<?= $tenorBulan ?>" 
                       onclick="modalPilihCell(<?= $target ?>, <?= $tenorBulan ?>)"
                       style="border: 1px solid #0f172a; padding: 7px 12px; font-size: 0.88rem; text-align: right; font-weight: 600; cursor: pointer;">
-                    <?= number_format($nominal, 0, ',', ',') ?>
+                    <?= number_format($nominal, 0, ',', '.') ?>
                   </td>
                 <?php endforeach; ?>
               </tr>
@@ -1485,7 +1578,8 @@ if (typeof window.closeModal !== 'function') {
 const matriksData = <?= json_encode($matriks) ?>;
 
 function formatRpJs(num) {
-  return 'Rp ' + Number(num).toLocaleString('id-ID');
+  const n = Math.round(Number(num) || 0);
+  return (n < 0 ? '-Rp ' : 'Rp ') + Math.abs(n).toLocaleString('id-ID');
 }
 
 // Update live estimation when selecting Target & Tenor in Pendaftaran Modal
@@ -1512,39 +1606,71 @@ function updateDaftarKalkulasi() {
   }
 }
 
-// Buka modal bayar langsung untuk rekening tertentu
-function bukaModalBayarLangsung(spId) {
-  const select = document.getElementById('selectRekeningSp');
-  if (select) {
-    select.value = typeof spId === 'object' ? spId.id : spId;
-    onSelectRekeningSp(select);
-  }
-  openModal('modalInputSetoran');
-}
-
-// Callback when selecting rekening in Input Setoran modal
-function onSelectRekeningSp(el) {
-  const opt = el.options[el.selectedIndex];
-  const boxInfo = document.getElementById('boxInfoRekening');
-  const inputNominal = document.getElementById('inputSetoranNominal');
-
-  if (!opt || !opt.value) {
-    boxInfo.style.display = 'none';
-    inputNominal.value = '';
+function formatRupiahSignedSp(el) {
+  const raw = String(el.value || '');
+  const isNeg = raw.trim().startsWith('-');
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) {
+    el.value = isNeg ? '-' : '';
+    el.style.color = isNeg ? '#dc2626' : '#047857';
     return;
   }
+  const num = parseInt(digits, 10) || 0;
+  el.value = (isNeg ? '-Rp ' : 'Rp ') + num.toLocaleString('id-ID');
+  el.style.color = isNeg ? '#dc2626' : '#047857';
+}
 
-  const target = opt.getAttribute('data-target');
-  const tenor = opt.getAttribute('data-tenor');
-  const setoran = opt.getAttribute('data-setoran');
-  const setoranke = opt.getAttribute('data-setoranke');
+function pickSpSetorOption(opt) {
+  const hid = document.getElementById('selectRekeningSp');
+  const txt = document.getElementById('spSetorTriggerText');
+  const boxInfo = document.getElementById('boxInfoRekening');
+  const inputNominal = document.getElementById('inputSetoranNominal');
+  const id = opt ? opt.getAttribute('data-id') : '';
 
-  document.getElementById('infoSpTarget').innerText = formatRpJs(target);
-  document.getElementById('infoSpTenor').innerText = tenor + ' Bulan';
-  document.getElementById('infoSpBulanKe').innerText = 'Bulan ke-' + setoranke + ' dari ' + tenor;
-  boxInfo.style.display = 'block';
+  if (id) {
+    hid.value = id;
+    txt.innerHTML = '<strong>' + opt.getAttribute('data-rekening') + '</strong> - ' + opt.getAttribute('data-nama');
+    txt.style.color = 'var(--secondary)';
+    const target = parseFloat(opt.getAttribute('data-target')) || 0;
+    const tenor = opt.getAttribute('data-tenor');
+    const setoran = parseFloat(opt.getAttribute('data-setoran')) || 0;
+    const setoranke = opt.getAttribute('data-setoranke');
+    const isKomplit = opt.getAttribute('data-komplit') === '1';
 
-  inputNominal.value = formatRpJs(setoran);
+    document.getElementById('infoSpTarget').innerText = formatRpJs(target);
+    document.getElementById('infoSpTenor').innerText = tenor + ' Bulan';
+    const blnEl = document.getElementById('infoSpBulanKe');
+    if (isKomplit) {
+      blnEl.innerText = 'Lunas — Pengembalian / Pengambilan Simpanan';
+      blnEl.style.color = '#b45309';
+      inputNominal.value = '-Rp ' + Math.round(target).toLocaleString('id-ID');
+      inputNominal.style.color = '#dc2626';
+    } else {
+      blnEl.innerText = 'Bulan ke-' + setoranke + ' dari ' + tenor;
+      blnEl.style.color = '#047857';
+      inputNominal.value = formatRpJs(setoran);
+      inputNominal.style.color = '#047857';
+    }
+    boxInfo.style.display = 'block';
+  } else {
+    hid.value = '';
+    txt.textContent = '-- Pilih Rekening Anggota --';
+    txt.style.color = 'var(--text-muted)';
+    boxInfo.style.display = 'none';
+    inputNominal.value = '';
+  }
+}
+
+// Buka modal bayar langsung untuk rekening tertentu
+function bukaModalBayarLangsung(spId) {
+  const targetId = String(typeof spId === 'object' ? spId.id : spId);
+  const opt = document.querySelector('#spSetorList .sp-setor-opt[data-id="' + targetId + '"]');
+  if (opt) {
+    document.querySelectorAll('#spSetorList .sp-setor-opt').forEach(o => o.classList.remove('is-selected'));
+    opt.classList.add('is-selected');
+    pickSpSetorOption(opt);
+  }
+  openModal('modalInputSetoran');
 }
 
 const spDetailsMap = <?= json_encode($spDetailsMap, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
@@ -1884,6 +2010,57 @@ document.addEventListener('DOMContentLoaded', function() {
       document.getElementById('editSetorRekTriggerText').innerHTML = '<strong>' + opt.getAttribute('data-rekening') + '</strong> - ' + opt.getAttribute('data-nama');
     }
   });
+
+  bindSpEditDropdown({
+    triggerId: 'spSetorTrigger',
+    menuId: 'spSetorMenu',
+    searchId: 'spSetorSearch',
+    listId: 'spSetorList',
+    emptyId: 'spSetorEmpty',
+    itemSelector: '.sp-setor-opt',
+    onPick: function(opt) {
+      pickSpSetorOption(opt);
+    }
+  });
+
+  if (typeof initExcelTableFilter === 'function') {
+    initExcelTableFilter({
+      tableId: 'tableSimpananPendidikan',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'spRekFilterEmptyRow',
+      quickSearchId: 'spRekQuickSearch',
+      visibleCountId: 'spRekVisibleCount',
+      totalSuffixId: 'spRekTotalSuffix',
+      freezeContainerId: 'spRekFreezeContainer',
+      columns: {
+        tgl_mulai: { label: 'Tgl Mulai', type: 'date' },
+        no_rekening: { label: 'No. Rekening', type: 'text' },
+        nama: { label: 'Nama Anggota', type: 'text' },
+        target: { label: 'Target Dana', type: 'number' },
+        setoran: { label: 'Setoran / Bln', type: 'number' },
+        jatuh_tempo: { label: 'Jatuh Tempo', type: 'date' },
+        status: { label: 'Status', type: 'text' }
+      }
+    });
+
+    initExcelTableFilter({
+      tableId: 'tableSetoranPendidikan',
+      rowSelector: 'tr[data-excel-row]',
+      emptyRowId: 'spSetorFilterEmptyRow',
+      quickSearchId: 'spSetorQuickSearch',
+      visibleCountId: 'spSetorVisibleCount',
+      totalSuffixId: 'spSetorTotalSuffix',
+      freezeContainerId: 'spSetorFreezeContainer',
+      columns: {
+        tgl_bayar: { label: 'Tanggal Bayar', type: 'date' },
+        no_rekening: { label: 'No. Rekening', type: 'text' },
+        nama: { label: 'Nama Anggota', type: 'text' },
+        setoran_ke: { label: 'Setoran Ke', type: 'number' },
+        nominal: { label: 'Nominal Setoran', type: 'number' },
+        keterangan: { label: 'Keterangan', type: 'text' }
+      }
+    });
+  }
 });
 
 function openEditRekeningSp(d) {
@@ -1909,16 +2086,10 @@ function openEditSetoranSp(d) {
   document.getElementById('edit_setor_sp_tgl').value = d.tanggal_bayar;
   document.getElementById('edit_setor_sp_native').value = d.tanggal_bayar_ymd;
 
-  const selKet = document.getElementById('edit_setor_sp_ket');
-  let matched = false;
-  for (let i = 0; i < selKet.options.length; i++) {
-    if (selKet.options[i].value === d.keterangan) { selKet.selectedIndex = i; matched = true; break; }
-  }
-  if (!matched && d.keterangan) {
-    selKet.add(new Option(d.keterangan, d.keterangan));
-    selKet.value = d.keterangan;
-  }
-  document.getElementById('edit_setor_sp_catatan').value = d.catatan || '';
+  const inpKet = document.getElementById('edit_setor_sp_ket');
+  if (inpKet) inpKet.value = d.keterangan || '';
+  const inpCat = document.getElementById('edit_setor_sp_catatan');
+  if (inpCat) inpCat.value = '';
   openModal('modalEditSetoranSp');
 }
 </script>
