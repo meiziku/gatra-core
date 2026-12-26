@@ -16,8 +16,8 @@ if (!isset($tipeKas) || !in_array($tipeKas, ['kas_umum', 'kas_bank', 'kas_toko']
     $pageTitle = 'Kas Umum';
     $pageSubtitle = 'Buku kas umum operasional koperasi';
     $activePage = 'kas_umum';
-    $prefixBuktiM = 'BKM-KU';
-    $prefixBuktiK = 'BKK-KU';
+    $prefixBuktiM = 'UM';
+    $prefixBuktiK = 'UK';
     $badgeKas = 'badge-success';
 }
 
@@ -49,11 +49,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($noBukti === '') {
             $prefix = ($jenisTransaksi === 'masuk') ? $prefixBuktiM : $prefixBuktiK;
-            $ym = date('Ym', strtotime($tanggal));
-            $stmtCntBukti = $db->prepare("SELECT COUNT(*) FROM buku_kas WHERE tipe_kas = ?");
-            $stmtCntBukti->execute([$tipeKas]);
+            $yy = date('y', strtotime($tanggal));
+            $mm = date('m', strtotime($tanggal));
+            $pat = "{$prefix}{$yy}-{$mm}-";
+            $stmtCntBukti = $db->prepare("SELECT COUNT(*) FROM buku_kas WHERE tipe_kas = ? AND no_bukti LIKE ?");
+            $stmtCntBukti->execute([$tipeKas, $pat . '%']);
             $c = (int)$stmtCntBukti->fetchColumn() + 1;
-            $noBukti = "{$prefix}-{$ym}-" . str_pad($c, 3, '0', STR_PAD_LEFT);
+            $noBukti = $pat . str_pad($c, 3, '0', STR_PAD_LEFT);
         }
 
         $kasMasuk = ($jenisTransaksi === 'masuk') ? $nominal : 0;
@@ -125,7 +127,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $oldNoBukti = $oldRow['no_bukti'] ?? '';
-            $isMutasi = (strpos($oldNoBukti, 'MUT-') === 0 || strpos($noBukti, 'MUT-') === 0 || strpos($kategori, '[Mutasi]') !== false);
+            $isMutasi = (strpos($oldNoBukti, 'MT-') === 0 || strpos($oldNoBukti, 'MUT-') === 0 || strpos($noBukti, 'MT-') === 0 || strpos($noBukti, 'MUT-') === 0 || strpos($kategori, '[Mutasi]') !== false);
 
             // 1. Update baris transaksi yang sedang diedit
             $stmt = $db->prepare("UPDATE buku_kas SET 
@@ -223,11 +225,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $namaTerkait = $allUnits[$kasTerkait];
-        $ym = date('Ym', strtotime($tanggal));
+        $mmyy = date('my', strtotime($tanggal));
 
         if ($noBukti === '') {
-            $countMut = $db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'")->fetchColumn() + 1;
-            $noBukti = "MUT-{$ym}-" . str_pad($countMut, 3, '0', STR_PAD_LEFT);
+            $stCntMut = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_bukti LIKE ?");
+            $stCntMut->execute(["MT-{$mmyy}-%"]);
+            $countMut = (int)$stCntMut->fetchColumn() + 1;
+            $noBukti = "MT-{$mmyy}-" . str_pad($countMut, 2, '0', STR_PAD_LEFT);
         }
 
         $petugas = $currentUser['nama_lengkap'] ?? 'Admin';
@@ -295,7 +299,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $noBkt = $bkDelRow['no_bukti'] ?? '';
 
-            if ($noBkt && strpos($noBkt, 'MUT-') === 0) {
+            if ($noBkt && (strpos($noBkt, 'MT-') === 0 || strpos($noBkt, 'MUT-') === 0)) {
                 // Hapus kedua sisi transaksi mutasi agar selalu seimbang
                 $db->prepare("DELETE FROM buku_kas WHERE no_bukti = ?")->execute([$noBkt]);
                 set_flash('success', "Transaksi mutasi ({$noBkt}) dan pasangannya di kas terkait berhasil dihapus.");
@@ -445,18 +449,25 @@ $saldoFisikSaatIni = $saldoAwalNeraca + (float)$stmtAll->fetchColumn();
 // Ambil Kategori Terstruktur dari Neraca & Laba Rugi
 $kategoriGrouped = get_kategori_kas_grouped();
 
-// No Bukti Rekomendasi Baru
-$ym = date('Ym');
+// No Bukti Rekomendasi Baru: {PREFIX}{YY}-{MM}-{NNN}
+$yyNow = date('y');
+$mmNow = date('m');
+$patM = "{$prefixBuktiM}{$yyNow}-{$mmNow}-";
+$patK = "{$prefixBuktiK}{$yyNow}-{$mmNow}-";
 $stmtCountYM = $db->prepare("SELECT COUNT(*) FROM buku_kas WHERE tipe_kas = ? AND no_bukti LIKE ?");
-$stmtCountYM->execute([$tipeKas, "%-{$ym}-%"]);
-$nextNum = $stmtCountYM->fetchColumn() + 1;
-$rekomNoBuktiMasuk = "{$prefixBuktiM}-{$ym}-" . str_pad($nextNum, 3, '0', STR_PAD_LEFT);
-$rekomNoBuktiKeluar = "{$prefixBuktiK}-{$ym}-" . str_pad($nextNum, 3, '0', STR_PAD_LEFT);
+$stmtCountYM->execute([$tipeKas, $patM . '%']);
+$nextNumM = (int)$stmtCountYM->fetchColumn() + 1;
+$stmtCountYM->execute([$tipeKas, $patK . '%']);
+$nextNumK = (int)$stmtCountYM->fetchColumn() + 1;
+$rekomNoBuktiMasuk = $patM . str_pad($nextNumM, 3, '0', STR_PAD_LEFT);
+$rekomNoBuktiKeluar = $patK . str_pad($nextNumK, 3, '0', STR_PAD_LEFT);
 
-// No Bukti Rekomendasi Mutasi
-$stmtCountMut = $db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'");
+// No Bukti Rekomendasi Mutasi: MT-{MMYY}-{NN}
+$mmyyNow = date('my');
+$stmtCountMut = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_bukti LIKE ?");
+$stmtCountMut->execute(["MT-{$mmyyNow}-%"]);
 $nextNumMut = (int)$stmtCountMut->fetchColumn() + 1;
-$rekomNoBuktiMut = "MUT-{$ym}-" . str_pad($nextNumMut, 3, '0', STR_PAD_LEFT);
+$rekomNoBuktiMut = "MT-{$mmyyNow}-" . str_pad($nextNumMut, 2, '0', STR_PAD_LEFT);
 
 // =========================================================================
 // 5. EXPORT EXCEL (.XLSX)
@@ -652,7 +663,7 @@ include __DIR__ . '/header.php';
           <?php foreach ($filteredData as $row): 
             $masuk = (float)$row['kas_masuk'];
             $keluar = (float)$row['kas_keluar'];
-            $isMutasiRow = (strpos($row['no_bukti'] ?? '', 'MUT-') === 0 || stripos($row['kategori'] ?? '', '[Mutasi]') !== false || stripos($row['kategori'] ?? '', 'Mutasi') !== false);
+            $isMutasiRow = (strpos($row['no_bukti'] ?? '', 'MT-') === 0 || strpos($row['no_bukti'] ?? '', 'MUT-') === 0 || stripos($row['kategori'] ?? '', '[Mutasi]') !== false || stripos($row['kategori'] ?? '', 'Mutasi') !== false);
             $katFilterVal = $isMutasiRow ? 'Mutasi' : $row['kategori'];
           ?>
             <tr class="buku-kas-data-row"

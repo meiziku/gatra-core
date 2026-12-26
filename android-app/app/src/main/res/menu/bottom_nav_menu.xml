@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_beranda"
+        android:icon="@drawable/ic_nav_home"
+        android:title="@string/nav_beranda" />
+    <item
+        android:id="@+id/nav_simpanan"
+        android:icon="@drawable/ic_nav_wallet"
+        android:title="@string/nav_simpanan" />
+    <item
+        android:id="@+id/nav_pendidikan"
+        android:icon="@drawable/ic_nav_school"
+        android:title="@string/nav_pendidikan" />
+    <item
+        android:id="@+id/nav_pinjaman"
+        android:icon="@drawable/ic_nav_loan"
+        android:title="@string/nav_pinjaman" />
+    <item
+        android:id="@+id/nav_profil"
+        android:icon="@drawable/ic_nav_profile"
+        android:title="@string/nav_profil" />
+</menu>

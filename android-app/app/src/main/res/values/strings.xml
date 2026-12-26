@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gatra Teknika</string>
+    <string name="portal_subtitle">Portal Anggota Koperasi</string>
+    <string name="nav_beranda">Beranda</string>
+    <string name="nav_simpanan">Simpanan</string>
+    <string name="nav_pendidikan">Pendidikan</string>
+    <string name="nav_pinjaman">Pinjaman</string>
+    <string name="nav_profil">Profil</string>
+</resources>

@@ -2,7 +2,7 @@
 /**
  * Rincian Sisa Simpanan & Buku Tabungan Anggota - Koperasi Gatra Teknika
  */
-$pageTitle = 'Sisa & Mutasi Simpanan';
+$pageTitle = 'Simpanan';
 $pageSubtitle = 'Rincian saldo simpanan pokok, wajib, manasuka dan buku mutasi Anda';
 $activePage = 'simpanan';
 
@@ -122,22 +122,22 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
     </div>
   </div>
 
-  <div class="table-responsive">
-    <table class="table">
+  <div class="member-table-wrap">
+    <table class="table member-compact-table">
       <thead>
         <tr>
-          <th>Tanggal</th>
+          <th style="text-align:center;">Tanggal</th>
           <th>Jenis Simpanan</th>
-          <th>Transaksi</th>
-          <th>Debet (Tarik)</th>
-          <th>Kredit (Setor)</th>
-          <th>Saldo Berjalan</th>
+          <th style="text-align:center;">Transaksi</th>
+          <th style="text-align:right;">Debet</th>
+          <th style="text-align:right;">Kredit</th>
+          <th style="text-align:right;">Saldo Berjalan</th>
           <th>Keterangan</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($riwayatSimpanan)): ?>
-          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada riwayat transaksi simpanan pada kategori ini.</td></tr>
+          <tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-subtle);">Belum ada riwayat transaksi simpanan pada kategori ini.</td></tr>
         <?php else: ?>
           <?php 
           $runningSaldo = 0;
@@ -150,9 +150,9 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
             }
           ?>
             <tr>
-              <td><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></td>
+              <td style="text-align:center;"><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></td>
               <td><span class="badge badge-info">Simpanan <?= htmlspecialchars(label_jenis_simpanan($rs['jenis_simpanan'])) ?></span></td>
-              <td>
+              <td style="text-align:center;">
                 <span class="badge <?= $isSetor ? 'badge-success' : 'badge-danger' ?>">
                   <?= ucfirst($rs['tipe_transaksi']) ?>
                 </span>
@@ -160,7 +160,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
               <td class="table-amount text-red"><?= !$isSetor ? nominal($rs['nominal']) : '0' ?></td>
               <td class="table-amount text-green"><?= $isSetor ? nominal($rs['nominal']) : '0' ?></td>
               <td class="table-amount" style="font-weight:800;"><?= nominal($runningSaldo) ?></td>
-              <td><small style="color:var(--text-muted);"><?= htmlspecialchars($rs['keterangan'] ?? '-') ?></small></td>
+              <td class="col-ket"><small style="color:var(--text-muted);"><?= htmlspecialchars($rs['keterangan'] ?: '-') ?></small></td>
             </tr>
           <?php endforeach; ?>
         <?php endif; ?>

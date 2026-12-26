@@ -161,11 +161,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             if ($sp) {
                 $urutanInput = get_next_urutan_input($db);
                 if ($nominal < 0) {
+                    $stSumSp = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_v, COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_v FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                    $stSumSp->execute([$spId]);
+                    $sumSpRow = $stSumSp->fetch(PDO::FETCH_ASSOC);
+                    $terkumpulSp = (float)($sumSpRow['pos_v'] ?? 0);
+                    $keluarTotal = (float)($sumSpRow['neg_v'] ?? 0) + abs($nominal);
+                    $adaJasaLebih = ($keluarTotal > $terkumpulSp + 0.5);
+                    $statusBaru = $adaJasaLebih ? 'selesai' : 'batal';
+
                     $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
                     $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) VALUES (?, 0, ?, ?, ?, ?, ?, ?)");
                     $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal, $urutanInput]);
-                    $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
-                    set_flash('success', "Pengembalian / penarikan Simpanan Pendidikan sebesar <strong>" . rupiah(abs($nominal)) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat (Status: Selesai).");
+                    $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$statusBaru, $spId]);
+                    if ($adaJasaLebih) {
+                        $porsiJasa = $keluarTotal - $terkumpulSp;
+                        set_flash('success', "Pengembalian Simpanan Pendidikan sebesar <strong>" . rupiah(abs($nominal)) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat (Pokok B.1.3: " . rupiah($terkumpulSp) . ", Jasa B.1.4: " . rupiah($porsiJasa) . " • Status: Selesai).");
+                    } else {
+                        set_flash('success', "Pengembalian Simpanan Pendidikan sebesar <strong>" . rupiah(abs($nominal)) . "</strong> untuk rekening {$sp['no_rekening']} berhasil dicatat (Pokok B.1.3 tanpa jasa • Status: Batal).");
+                    }
                 } else {
                     $stmtCek = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
                     $stmtCek->execute([$spId]);
@@ -202,14 +215,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $setoranBulanan = get_setoran_simpanan_pendidikan($targetDana, $tenorBulan);
         if ($anggotaId > 0 && $targetDana > 0 && $tenorBulan > 0 && $setoranBulanan > 0) {
             $tglJatuhTempo = date('Y-m-d', strtotime("+{$tenorBulan} month", strtotime($tglMulaiSp)));
-            $year = date('Y', strtotime($tglMulaiSp));
-            $prefix = "SP-PEND-{$year}-";
-            $stmtCount = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan WHERE no_rekening LIKE ?");
-            $stmtCount->execute([$prefix . '%']);
-            $nextNum = (int)$stmtCount->fetchColumn() + 1;
+            $yySp = date('y', strtotime($tglMulaiSp));
+            $prefix = "PEND-{$yySp}-";
+            $maxSp = 0;
+            $stmtSpSeq = $db->prepare("SELECT no_rekening FROM simpanan_pendidikan WHERE no_rekening LIKE ?");
+            $stmtSpSeq->execute([$prefix . '%']);
+            foreach ($stmtSpSeq->fetchAll(PDO::FETCH_COLUMN) as $nr) {
+                if (preg_match('/^PEND-\d{2}-(\d+)$/', $nr, $msp)) {
+                    $nVal = (int)$msp[1];
+                    if ($nVal > $maxSp) $maxSp = $nVal;
+                }
+            }
+            $nextNum = $maxSp + 1;
             $stmtExists = $db->prepare("SELECT 1 FROM simpanan_pendidikan WHERE no_rekening = ?");
             while (true) {
-                $noRekening = $prefix . str_pad($nextNum, 3, '0', STR_PAD_LEFT);
+                $noRekening = $prefix . str_pad($nextNum, 2, '0', STR_PAD_LEFT);
                 $stmtExists->execute([$noRekening]);
                 if (!$stmtExists->fetchColumn()) break;
                 $nextNum++;
@@ -243,10 +263,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $total_angsuran_bulanan = $angsuran_pokok + $angsuran_bunga;
             $total_harus_dibayar = $total_angsuran_bulanan * $lama_bulan;
 
-            $nextPinj = (int)$db->query("SELECT COUNT(*) FROM pinjaman")->fetchColumn() + 1;
+            $yyPinj = date('y', strtotime($tanggal_pengajuan));
+            $prefixPinj = "PINJ-{$yyPinj}-";
+            $maxPinj = 0;
+            $stmtSeqP = $db->prepare("SELECT no_pinjaman FROM pinjaman WHERE no_pinjaman LIKE ?");
+            $stmtSeqP->execute([$prefixPinj . '%']);
+            foreach ($stmtSeqP->fetchAll(PDO::FETCH_COLUMN) as $np) {
+                if (preg_match('/^PINJ-\d{2}-(\d+)$/', $np, $mp)) {
+                    $nVal = (int)$mp[1];
+                    if ($nVal > $maxPinj) $maxPinj = $nVal;
+                }
+            }
+            $nextPinj = $maxPinj + 1;
             $stmtPinjExists = $db->prepare("SELECT 1 FROM pinjaman WHERE no_pinjaman = ?");
             while (true) {
-                $no_pinjaman = 'PINJ-' . date('Y', strtotime($tanggal_pengajuan)) . '-' . str_pad($nextPinj, 3, '0', STR_PAD_LEFT);
+                $no_pinjaman = $prefixPinj . str_pad($nextPinj, 3, '0', STR_PAD_LEFT);
                 $stmtPinjExists->execute([$no_pinjaman]);
                 if (!$stmtPinjExists->fetchColumn()) break;
                 $nextPinj++;
@@ -335,7 +366,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $bkR = $stT->fetch(PDO::FETCH_ASSOC);
                 if ($bkR) reject_if_period_locked($bkR['tanggal'], $redirectTarget);
                 $nb = $bkR['no_bukti'] ?? '';
-                if ($nb && strpos($nb, 'MUT-') === 0) {
+                if ($nb && (strpos($nb, 'MT-') === 0 || strpos($nb, 'MUT-') === 0)) {
                     $db->prepare("DELETE FROM buku_kas WHERE no_bukti = ?")->execute([$nb]);
                 } else {
                     $db->prepare("DELETE FROM buku_kas WHERE id = ?")->execute([$refId]);
@@ -374,11 +405,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
 
         $namaTerkait = $validTerkait[$kasTerkait];
-        $ym = date('Ym', strtotime($tanggal));
+        $mmyy = date('my', strtotime($tanggal));
 
         if ($noBukti === '') {
-            $countMut = (int)$db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'")->fetchColumn() + 1;
-            $noBukti = "MUT-{$ym}-" . str_pad($countMut, 3, '0', STR_PAD_LEFT);
+            $stCntMut = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_bukti LIKE ?");
+            $stCntMut->execute(["MT-{$mmyy}-%"]);
+            $countMut = (int)$stCntMut->fetchColumn() + 1;
+            $noBukti = "MT-{$mmyy}-" . str_pad($countMut, 2, '0', STR_PAD_LEFT);
         }
 
         try {
@@ -420,9 +453,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
 }
 
-$ymMut = date('Ym');
-$nextNumMutSp = (int)$db->query("SELECT COUNT(*) FROM buku_kas WHERE no_bukti LIKE 'MUT-%'")->fetchColumn() + 1;
-$rekomNoBuktiMutSp = "MUT-{$ymMut}-" . str_pad($nextNumMutSp, 3, '0', STR_PAD_LEFT);
+$mmyyMut = date('my');
+$stMutSp = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_bukti LIKE ?");
+$stMutSp->execute(["MT-{$mmyyMut}-%"]);
+$nextNumMutSp = (int)$stMutSp->fetchColumn() + 1;
+$rekomNoBuktiMutSp = "MT-{$mmyyMut}-" . str_pad($nextNumMutSp, 2, '0', STR_PAD_LEFT);
 $daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 $daftarSpAktif = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota,
@@ -701,12 +736,13 @@ uasort($groupPotongan, function($a, $b) {
     return strcmp($a['created_at'] ?? '', $b['created_at'] ?? '');
 });
 
-// Tambahkan setiap kelompok potongan sebagai satu baris ringkasan di Laporan Kas SP
-$potSeq = 1;
+// Tambahkan setiap kelompok potongan sebagai satu baris ringkasan di Laporan Kas SP: PT-{YY}-{NN}
+$potSeqByYear = [];
 foreach ($groupPotongan as $grp) {
     $tglAwal = $grp['tanggal'];
-    $noBuktiPot = 'POT-' . date('Ymd', strtotime($tglAwal)) . '-' . str_pad($potSeq, 2, '0', STR_PAD_LEFT);
-    $potSeq++;
+    $yyPot = date('y', strtotime($tglAwal));
+    $potSeqByYear[$yyPot] = ($potSeqByYear[$yyPot] ?? 0) + 1;
+    $noBuktiPot = "PT-{$yyPot}-" . str_pad($potSeqByYear[$yyPot], 2, '0', STR_PAD_LEFT);
 
     $processedRows[] = [
         'tanggal'         => $tglAwal,

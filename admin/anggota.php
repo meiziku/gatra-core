@@ -23,9 +23,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $password_hash = password_hash($password_raw, PASSWORD_DEFAULT);
 
     if (!empty($nama)) {
-        // Generate No. Anggota baru
-        $count = $db->query("SELECT COUNT(*) FROM anggota")->fetchColumn() + 1;
-        $no_anggota = 'KOP-' . date('Y') . '-' . str_pad($count, 3, '0', STR_PAD_LEFT);
+        // Generate No. Anggota baru: GT{NNN} melanjutkan nomor GT terbesar (tidak mengisi nomor kosong yang keluar)
+        $maxGt = 0;
+        foreach ($db->query("SELECT no_anggota FROM anggota WHERE no_anggota LIKE 'GT%'")->fetchAll(PDO::FETCH_COLUMN) as $na) {
+            if (preg_match('/^GT(\d+)$/i', trim((string)$na), $mGt)) {
+                $numGt = (int)$mGt[1];
+                if ($numGt > $maxGt) $maxGt = $numGt;
+            }
+        }
+        $nextGt = $maxGt + 1;
+        $no_anggota = 'GT' . str_pad($nextGt, 3, '0', STR_PAD_LEFT);
 
         // 1. Buat User Login
         $stmtUser = $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, 'anggota', ?)");

@@ -36,10 +36,90 @@ $angsuranBulanan = 0;
 $progressPersen = 0;
 
 if ($pinjamanAktif) {
-    $sisaPinjaman = $pinjamanAktif['total_harus_dibayar'] - $pinjamanAktif['total_dibayar'];
+    $sisaPinjaman = (float)$pinjamanAktif['jumlah_pinjaman'] - (float)$pinjamanAktif['pokok_dibayar'];
     $angsuranBulanan = $pinjamanAktif['total_angsuran_bulanan'];
-    if ($pinjamanAktif['total_harus_dibayar'] > 0) {
-        $progressPersen = round(($pinjamanAktif['total_dibayar'] / $pinjamanAktif['total_harus_dibayar']) * 100);
+    if ($pinjamanAktif['jumlah_pinjaman'] > 0) {
+        $progressPersen = min(100, max(0, round(($pinjamanAktif['pokok_dibayar'] / $pinjamanAktif['jumlah_pinjaman']) * 100)));
+    }
+}
+
+// 2B. Hitung SHU (Pokok, Wajib, Pinjaman, Total) & Jasa Manasuka (100% identik dengan Rekap SHU Admin)
+$tahunBuku = get_tahun_buku_aktif();
+$startY = sprintf('%04d-01-01', $tahunBuku);
+$endY   = sprintf('%04d-12-31', $tahunBuku);
+
+$ringkasanShu = hitung_ringkasan_tutup_buku($db, $tahunBuku);
+$dasarShuBagi = max(0.0, (float)($ringkasanShu['shu_tahun_berjalan'] ?? 0));
+
+$defaultShuCfg = [
+    ['id' => 1, 'persen' => 25.00],
+    ['id' => 2, 'persen' => 25.00],
+];
+$rawShuCfg = get_setting('pembagian_shu');
+$shuCfgList = $rawShuCfg ? json_decode($rawShuCfg, true) : $defaultShuCfg;
+if (!is_array($shuCfgList) || empty($shuCfgList)) $shuCfgList = $defaultShuCfg;
+
+$alokasiJasaModalRp = 0.0;
+$alokasiJasaUsahaRp = 0.0;
+foreach ($shuCfgList as $pos) {
+    $persen = (float)($pos['persen'] ?? 0);
+    if (($pos['id'] ?? 0) == 1) $alokasiJasaModalRp = ($persen / 100) * $dasarShuBagi;
+    if (($pos['id'] ?? 0) == 2) $alokasiJasaUsahaRp = ($persen / 100) * $dasarShuBagi;
+}
+
+// Total Pokok & Wajib seluruh anggota s/d $endY dan milik anggota ini
+$stTotPW = $db->prepare("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan IN ('pokok','wajib') AND tanggal <= ?");
+$stTotPW->execute([$endY]);
+$totPokokWajibAll = (float)$stTotPW->fetchColumn();
+
+$stMySimpEnd = $db->prepare("SELECT jenis_simpanan, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_v FROM simpanan WHERE anggota_id = ? AND tanggal <= ? GROUP BY jenis_simpanan");
+$stMySimpEnd->execute([$anggotaId, $endY]);
+$mySpEnd = 0.0; $mySwEnd = 0.0;
+foreach ($stMySimpEnd->fetchAll(PDO::FETCH_ASSOC) as $ms) {
+    if ($ms['jenis_simpanan'] === 'pokok') $mySpEnd += (float)$ms['net_v'];
+    elseif ($ms['jenis_simpanan'] === 'wajib') $mySwEnd += (float)$ms['net_v'];
+}
+
+// Total Bunga Pinjaman seluruh anggota & milik anggota ini pada Tahun Buku aktif
+$stTotBunga = $db->prepare("SELECT COALESCE(SUM(angsuran_bunga), 0) FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ?");
+$stTotBunga->execute([$startY, $endY]);
+$totBungaPinjamanAll = (float)$stTotBunga->fetchColumn();
+
+$stMyBunga = $db->prepare("SELECT COALESCE(SUM(ag.angsuran_bunga), 0) FROM angsuran ag JOIN pinjaman p ON ag.pinjaman_id = p.id WHERE p.anggota_id = ? AND ag.tanggal_bayar BETWEEN ? AND ?");
+$stMyBunga->execute([$anggotaId, $startY, $endY]);
+$myBungaPinj = (float)$stMyBunga->fetchColumn();
+
+$shuPokok    = ($totPokokWajibAll > 0) ? ($mySpEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
+$shuWajib    = ($totPokokWajibAll > 0) ? ($mySwEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
+$shuPinjaman = ($totBungaPinjamanAll > 0) ? ($myBungaPinj * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0.0;
+$shuTotal    = $shuPokok + $shuWajib + $shuPinjaman;
+
+// Jasa Manasuka (3%/tahun dihitung harian sesuai lama saldo mengendap, identik Rekap SHU)
+$stManAwal = $db->prepare("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal < ?");
+$stManAwal->execute([$anggotaId, $startY]);
+$curBalMan = (float)$stManAwal->fetchColumn();
+
+$stManMut = $db->prepare("SELECT tanggal, tipe_transaksi, nominal FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal BETWEEN ? AND ? ORDER BY tanggal ASC, id ASC");
+$stManMut->execute([$anggotaId, $startY, $endY]);
+$dailyRate = 0.03 / 365.0;
+$tsCur = new DateTime($startY);
+$tsEnd = new DateTime($endY);
+$jasaManasuka = 0.0;
+foreach ($stManMut->fetchAll(PDO::FETCH_ASSOC) as $mm) {
+    $tsMut = new DateTime($mm['tanggal']);
+    if ($tsMut > $tsCur) {
+        $diffDays = $tsCur->diff($tsMut)->days;
+        if ($curBalMan > 0 && $diffDays > 0) {
+            $jasaManasuka += $curBalMan * $dailyRate * $diffDays;
+        }
+        $tsCur = clone $tsMut;
+    }
+    $curBalMan += ($mm['tipe_transaksi'] === 'setor') ? (float)$mm['nominal'] : -(float)$mm['nominal'];
+}
+if ($tsEnd >= $tsCur) {
+    $diffDays = $tsCur->diff($tsEnd)->days + 1;
+    if ($curBalMan > 0 && $diffDays > 0) {
+        $jasaManasuka += $curBalMan * $dailyRate * $diffDays;
     }
 }
 
@@ -129,7 +209,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
           <?php endif; ?>
         </div>
         <a href="pinjaman.php" class="btn btn-secondary btn-sm">
-          <?= $pinjamanAktif ? 'Jadwal Tagihan &rarr;' : 'Ajukan Pinjaman &rarr;' ?>
+          <?= $pinjamanAktif ? 'Jadwal Tagihan &rarr;' : 'Riwayat Pinjaman &rarr;' ?>
         </a>
       </div>
     </div>
@@ -169,6 +249,93 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
     </div>
     <div class="stat-icon amber">
       <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+    </div>
+  </div>
+</div>
+
+<!-- Rincian Estimasi SHU & Jasa Manasuka (Sinkron Rekap SHU) -->
+<style>
+.member-shu-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.member-shu-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.member-shu-box.primary {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+.member-shu-box.amber {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.member-shu-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.member-shu-val {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: #0f172a;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+.member-shu-sub {
+  font-size: 0.7rem;
+  color: #64748b;
+  margin-top: 2px;
+}
+@media (max-width: 1100px) {
+  .member-shu-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .member-shu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+<div class="card" style="margin-bottom: 20px;">
+  <div class="card-header" style="padding: 12px 18px;">
+    <div>
+      <h3 style="margin: 0; font-size: 0.96rem; font-weight: 800;">Estimasi Hak SHU &amp; Jasa Manasuka (Tahun Buku <?= $tahunBuku ?>)</h3>
+      <p style="margin: 2px 0 0; font-size: 0.76rem; color: var(--text-muted);">
+        Dihitung otomatis dari Rekap SHU koperasi tahun berjalan &bull; SHU Total = SHU Pokok + SHU Wajib + SHU Pinjaman
+      </p>
+    </div>
+  </div>
+  <div class="card-body" style="padding: 14px 18px;">
+    <div class="member-shu-grid">
+      <div class="member-shu-box primary">
+        <div class="member-shu-lbl" style="color: #047857;">SHU Total</div>
+        <div class="member-shu-val" style="color: #047857;"><?= rupiah($shuTotal) ?></div>
+        <div class="member-shu-sub">Pokok + Wajib + Pinjaman</div>
+      </div>
+      <div class="member-shu-box">
+        <div class="member-shu-lbl">SHU Pokok</div>
+        <div class="member-shu-val"><?= rupiah($shuPokok) ?></div>
+        <div class="member-shu-sub">Dari Simpanan Pokok</div>
+      </div>
+      <div class="member-shu-box">
+        <div class="member-shu-lbl">SHU Wajib</div>
+        <div class="member-shu-val" style="color: #1d4ed8;"><?= rupiah($shuWajib) ?></div>
+        <div class="member-shu-sub">Dari Simpanan Wajib</div>
+      </div>
+      <div class="member-shu-box">
+        <div class="member-shu-lbl">SHU Pinjaman</div>
+        <div class="member-shu-val" style="color: #7c3aed;"><?= rupiah($shuPinjaman) ?></div>
+        <div class="member-shu-sub">Dari Bunga Pinjaman <?= $tahunBuku ?></div>
+      </div>
+      <div class="member-shu-box amber">
+        <div class="member-shu-lbl" style="color: #b45309;">Jasa Manasuka</div>
+        <div class="member-shu-val" style="color: #b45309;"><?= rupiah($jasaManasuka) ?></div>
+        <div class="member-shu-sub">Bunga 3% / tahun (harian)</div>
+      </div>
     </div>
   </div>
 </div>
@@ -226,8 +393,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
         <div style="text-align:center; padding:32px 16px; color:var(--text-muted);">
           <div style="font-size:2.5rem; margin-bottom:8px;">✅</div>
           <div style="font-weight:700; color:var(--secondary); margin-bottom:4px;">Tidak Ada Pinjaman Berjalan</div>
-          <p style="font-size:0.85rem; margin-bottom:16px;">Anda tidak memiliki tanggungan pinjaman saat ini.</p>
-          <a href="pengajuan.php" class="btn btn-outline-primary btn-sm">Simulasi Pinjaman Baru</a>
+          <p style="font-size:0.85rem; margin-bottom:0;">Anda tidak memiliki tanggungan pinjaman saat ini.</p>
         </div>
       <?php endif; ?>
     </div>

@@ -22,19 +22,19 @@ $kolomTenor = [
 // Cari rekening simpanan pendidikan milik anggota ini
 $stmtSp = $db->prepare("
     SELECT sp.*, 
-           COUNT(sps.id) as total_setor_kali,
-           COALESCE(SUM(sps.nominal), 0) as total_nominal_terkumpul
+           COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) as total_setor_kali,
+           COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN sps.nominal ELSE 0 END), 0) as total_nominal_terkumpul
     FROM simpanan_pendidikan sp
     LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
     WHERE sp.anggota_id = ?
     GROUP BY sp.id
-    ORDER BY sp.id DESC
+    ORDER BY CASE WHEN sp.status = 'aktif' THEN 0 WHEN sp.status = 'lunas' THEN 1 ELSE 2 END ASC, sp.id DESC
 ");
 $stmtSp->execute([$anggotaId]);
 $rekeningSpList = $stmtSp->fetchAll(PDO::FETCH_ASSOC);
 
-// Ambil riwayat setoran jika anggota memiliki rekening
-$riwayatSetoran = [];
+// Ambil riwayat setoran & kelompokkan per rekening untuk collapse di tiap kartu rekening
+$setoranBySp = [];
 if (!empty($rekeningSpList)) {
     $spIds = array_column($rekeningSpList, 'id');
     $placeholders = implode(',', array_fill(0, count($spIds), '?'));
@@ -43,10 +43,12 @@ if (!empty($rekeningSpList)) {
         FROM simpanan_pendidikan_setoran sps
         JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
         WHERE sps.simpanan_pendidikan_id IN ($placeholders)
-        ORDER BY sps.tanggal_bayar DESC, sps.id DESC
+        ORDER BY sps.tanggal_bayar ASC, sps.id ASC
     ");
     $stmtSetoran->execute($spIds);
-    $riwayatSetoran = $stmtSetoran->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($stmtSetoran->fetchAll(PDO::FETCH_ASSOC) as $sr) {
+        $setoranBySp[(int)$sr['simpanan_pendidikan_id']][] = $sr;
+    }
 }
 ?>
 
@@ -119,75 +121,92 @@ if (!empty($rekeningSpList)) {
       </div>
 
       <!-- Progres Bar -->
-      <div style="padding: 18px 24px; background: #ffffff;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.88rem;">
+      <div style="padding: 16px 22px; background: #ffffff;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.86rem;">
           <span style="font-weight: 700; color: var(--secondary);">Progres Simpanan:</span>
           <span style="font-weight: 800; color: #047857;"><?= $persen ?>% (Bulan ke-<?= $sp['total_setor_kali'] ?> dari <?= $sp['tenor_bulan'] ?> Bulan)</span>
         </div>
-        <div style="background: #e2e8f0; height: 10px; border-radius: 6px; overflow: hidden; margin-bottom: 10px;">
+        <div style="background: #e2e8f0; height: 9px; border-radius: 6px; overflow: hidden; margin-bottom: 8px;">
           <div style="background: <?= $persen >= 100 ? '#10b981' : '#3b82f6' ?>; width: <?= $persen ?>%; height: 100%; transition: width 0.3s ease;"></div>
         </div>
-        <div style="display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--text-muted);">
+        <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; color: var(--text-muted);">
           <span>Tersisa <strong><?= $sisaBulan ?> bulan setoran</strong> lagi</span>
           <span>Setoran melalui: Tunai, Transfer Bank, Potong Gaji, atau Potong TPP</span>
         </div>
       </div>
+
+      <!-- Collapse Riwayat Pembayaran Setoran Pendidikan Per Rekening -->
+      <?php
+        $riwayatRek = $setoranBySp[(int)$sp['id']] ?? [];
+        $collapseId = 'spCollapse_' . (int)$sp['id'];
+      ?>
+      <button type="button" class="member-collapse-toggle no-print" aria-expanded="false" onclick="toggleMemberCollapse('<?= $collapseId ?>', this)">
+        <span style="display: inline-flex; align-items: center; gap: 8px;">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: #059669;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          Riwayat Pembayaran Setoran Pendidikan Anda
+          <span class="badge badge-info" style="font-size: 0.72rem;"><?= count($riwayatRek) ?> Transaksi</span>
+        </span>
+        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 700; color: #059669;">
+          <span class="collapse-lbl-text">Lihat Detail</span>
+          <svg class="member-collapse-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/></svg>
+        </span>
+      </button>
+      <div id="<?= $collapseId ?>" class="member-collapse-body">
+        <div class="member-table-wrap">
+          <table class="table member-compact-table">
+            <thead>
+              <tr>
+                <th style="text-align: center;">Tanggal Bayar</th>
+                <th style="text-align: center;">Bulan Ke</th>
+                <th style="text-align: right;">Nominal</th>
+                <th>Keterangan</th>
+                <th>Petugas</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php if (empty($riwayatRek)): ?>
+                <tr><td colspan="5" style="text-align: center; padding: 18px; color: var(--text-subtle);">Belum ada catatan setoran masuk untuk rekening ini.</td></tr>
+              <?php else: ?>
+                <?php foreach ($riwayatRek as $r):
+                  $ketRaw = trim($r['keterangan'] ?? '');
+                  $catRaw = trim($r['catatan'] ?? '');
+                  $ketParts = [];
+                  if ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) $ketParts[] = $ketRaw;
+                  if ($catRaw !== '') $ketParts[] = $catRaw;
+                  $ketGabung = !empty($ketParts) ? implode(' - ', $ketParts) : '-';
+                  $isNeg = (float)$r['nominal'] < 0;
+                ?>
+                  <tr>
+                    <td style="text-align: center;"><?= tgl_dmy($r['tanggal_bayar']) ?></td>
+                    <td style="text-align: center;">
+                      <?php if ($isNeg): ?>
+                        <span class="badge badge-danger">Pencairan</span>
+                      <?php else: ?>
+                        <span class="badge badge-info">Ke-<?= (int)$r['setoran_ke'] ?></span>
+                      <?php endif; ?>
+                    </td>
+                    <td class="table-amount" style="font-weight: 800; color: <?= $isNeg ? '#dc2626' : '#047857' ?>;"><?= nominal($r['nominal']) ?></td>
+                    <td class="col-ket">
+                      <?php if ($ketRaw === 'TF' && $catRaw === ''): ?>
+                        <span class="badge badge-info">TF</span>
+                      <?php elseif ($ketRaw === 'Gaji' && $catRaw === ''): ?>
+                        <span class="badge badge-warning">Gaji</span>
+                      <?php elseif ($ketRaw === 'TPP' && $catRaw === ''): ?>
+                        <span class="badge badge-purple" style="background:#f3e8ff; color:#7e22ce;">TPP</span>
+                      <?php else: ?>
+                        <span><?= htmlspecialchars($ketGabung) ?></span>
+                      <?php endif; ?>
+                    </td>
+                    <td><small style="color: var(--text-muted);"><?= htmlspecialchars($r['petugas'] ?? 'Admin') ?></small></td>
+                  </tr>
+                <?php endforeach; ?>
+              <?php endif; ?>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   <?php endforeach; ?>
-
-  <!-- Riwayat Pembayaran Setoran Masuk -->
-  <div class="card" style="margin-bottom: 24px;">
-    <div class="card-header">
-      <h3 style="margin: 0; font-weight: 800;">Riwayat Pembayaran Setoran Pendidikan Anda</h3>
-    </div>
-    <div class="table-responsive">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Tanggal Bayar</th>
-            <th>No. Rekening</th>
-            <th>Bulan Ke</th>
-            <th style="text-align: right;">Nominal</th>
-            <th>Keterangan</th>
-            <th>Petugas</th>
-          </tr>
-        </thead>
-        <tbody>
-          <?php if (empty($riwayatSetoran)): ?>
-            <tr><td colspan="6" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada catatan setoran masuk.</td></tr>
-          <?php else: ?>
-            <?php foreach ($riwayatSetoran as $r):
-              $ketRaw = trim($r['keterangan'] ?? '');
-              $catRaw = trim($r['catatan'] ?? '');
-              $ketParts = [];
-              if ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) $ketParts[] = $ketRaw;
-              if ($catRaw !== '') $ketParts[] = $catRaw;
-              $ketGabung = !empty($ketParts) ? implode(' - ', $ketParts) : '-';
-            ?>
-              <tr>
-                <td><?= tgl_dmy($r['tanggal_bayar']) ?></td>
-                <td><strong><?= htmlspecialchars($r['no_rekening']) ?></strong></td>
-                <td><span class="badge badge-info">Bulan ke-<?= $r['setoran_ke'] ?></span></td>
-                <td class="table-amount" style="font-weight: 800; color: <?= (float)$r['nominal'] < 0 ? '#dc2626' : '#047857' ?>;"><?= nominal($r['nominal']) ?></td>
-                <td>
-                  <?php if ($ketRaw === 'TF' && $catRaw === ''): ?>
-                      <span class="badge badge-info">TF</span>
-                  <?php elseif ($ketRaw === 'Gaji' && $catRaw === ''): ?>
-                      <span class="badge badge-warning">Gaji</span>
-                  <?php elseif ($ketRaw === 'TPP' && $catRaw === ''): ?>
-                      <span class="badge badge-purple" style="background:#f3e8ff; color:#7e22ce;">TPP</span>
-                  <?php else: ?>
-                      <span><?= htmlspecialchars($ketGabung) ?></span>
-                  <?php endif; ?>
-                </td>
-                <td><small><?= htmlspecialchars($r['petugas'] ?? 'Kasir') ?></small></td>
-              </tr>
-            <?php endforeach; ?>
-          <?php endif; ?>
-        </tbody>
-      </table>
-    </div>
-  </div>
 <?php endif; ?>
 
 <!-- Kalkulator Simulasi Interaktif & Tabel Matriks Resmi -->
@@ -327,6 +346,18 @@ if (!empty($rekeningSpList)) {
 </style>
 
 <script>
+function toggleMemberCollapse(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const open = !el.classList.contains('is-open');
+  el.classList.toggle('is-open', open);
+  if (btn) {
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const lbl = btn.querySelector('.collapse-lbl-text');
+    if (lbl) lbl.textContent = open ? 'Tutup Detail' : 'Lihat Detail';
+  }
+}
+
 const matriksData = <?= json_encode($matriks) ?>;
 
 function formatRpJs(num) {

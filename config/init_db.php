@@ -334,6 +334,7 @@ function ensure_pengaturan_table($pdo) {
                         ['kode' => 'B.1.1', 'nama' => 'Beban yang akan dibayar', 'saldo' => 0],
                         ['kode' => 'B.1.2', 'nama' => 'Manasuka', 'saldo' => 0],
                         ['kode' => 'B.1.3', 'nama' => 'Simpanan Pendidikan', 'saldo' => 0],
+                        ['kode' => 'B.1.4', 'nama' => 'Jasa Simpanan Pendidikan', 'saldo' => 0],
                     ]
                 ],
                 'B2' => [

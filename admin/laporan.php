@@ -453,6 +453,7 @@ $defaultNeraca = [
             ['kode' => 'B.1.1', 'nama' => 'Beban yang akan dibayar', 'saldo' => 0, 'is_kontra' => false],
             ['kode' => 'B.1.2', 'nama' => 'Manasuka', 'saldo' => 0, 'is_kontra' => false],
             ['kode' => 'B.1.3', 'nama' => 'Simpanan Pendidikan', 'saldo' => 0, 'is_kontra' => false],
+            ['kode' => 'B.1.4', 'nama' => 'Jasa Simpanan Pendidikan', 'saldo' => 0, 'is_kontra' => false],
         ]
     ],
     'B2' => [
@@ -499,9 +500,25 @@ foreach ($stmtNerSimp->fetchAll(PDO::FETCH_ASSOC) as $ns) {
     elseif (in_array($ns['jenis_simpanan'], ['sukarela', 'manasuka'], true)) $nerSimpMap['manasuka'] += $v;
 }
 
-$stmtNerSp = $db->prepare("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= ?");
-$stmtNerSp->execute([$tglSelesai]);
-$nerTotalSp = (float)$stmtNerSp->fetchColumn();
+$stmtNerSpDetail = $db->prepare("
+    SELECT simpanan_pendidikan_id,
+           COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_val,
+           COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_val
+    FROM simpanan_pendidikan_setoran
+    WHERE tanggal_bayar <= ?
+    GROUP BY simpanan_pendidikan_id
+");
+$stmtNerSpDetail->execute([$tglSelesai]);
+$nerTotalSp = 0.0;        // Arus kas bersih (pos - neg) untuk A.1.1 Kas SP
+$nerTotalSpPokok = 0.0;   // Sisa pokok Simpanan Pendidikan (B.1.3)
+$nerTotalSpJasaOut = 0.0; // Porsi jasa yang dibayarkan saat pencairan > pokok terkumpul (mengurangi B.1.4)
+foreach ($stmtNerSpDetail->fetchAll(PDO::FETCH_ASSOC) as $spd) {
+    $posSp = (float)$spd['pos_val'];
+    $negSp = (float)$spd['neg_val'];
+    $nerTotalSp += ($posSp - $negSp);
+    $nerTotalSpPokok += max(0.0, $posSp - $negSp);
+    $nerTotalSpJasaOut += max(0.0, $negSp - $posSp);
+}
 
 $stmtNerPinj = $db->prepare("SELECT COALESCE(SUM(jumlah_pinjaman), 0) AS tot_cair, COALESCE(SUM(asuransi), 0) AS tot_asur FROM pinjaman WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')");
 $stmtNerPinj->execute([$tglSelesai]);
@@ -569,8 +586,11 @@ foreach ($neracaConfig as $grpKey => $grp) {
         } elseif ($grpKey === 'B1') {
             if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
                 $saldoReal = $saldoAwal + $nerSimpMap['manasuka'];
-            } elseif (strpos($namaLower, 'pendidikan') !== false) {
-                $saldoReal = $saldoAwal + $nerTotalSp;
+            } elseif ($kode === 'B.1.4' || strpos($namaLower, 'jasa simpanan pendidikan') !== false) {
+                $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn() - $nerTotalSpJasaOut;
+            } elseif ($kode === 'B.1.3' || strpos($namaLower, 'pendidikan') !== false) {
+                $saldoReal = $saldoAwal + $nerTotalSpPokok;
             } else {
                 $stmtBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
                 $saldoReal = $saldoAwal + (float)$stmtBkKatNet->fetchColumn();

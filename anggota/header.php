@@ -43,7 +43,8 @@ if (!$memberProfile) {
   }
   </script>
 </head>
-<body>
+<?php $isAndroidApp = (stripos($_SERVER['HTTP_USER_AGENT'] ?? '', 'GatraTeknikaApp') !== false); ?>
+<body<?= $isAndroidApp ? ' class="android-app"' : '' ?>>
 
 <div class="app-container">
   <!-- Sidebar Anggota -->
@@ -68,7 +69,7 @@ if (!$memberProfile) {
 
       <a href="simpanan.php" class="nav-link <?= ($activePage === 'simpanan') ? 'active' : '' ?>">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-        <span>Sisa Simpanan</span>
+        <span>Simpanan</span>
       </a>
 
       <a href="simpanan_pendidikan.php" class="nav-link <?= ($activePage === 'simpanan_pendidikan') ? 'active' : '' ?>">
@@ -78,12 +79,12 @@ if (!$memberProfile) {
 
       <a href="pinjaman.php" class="nav-link <?= ($activePage === 'pinjaman') ? 'active' : '' ?>">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
-        <span>Sisa Pinjaman</span>
+        <span>Pinjaman</span>
       </a>
 
-      <a href="pengajuan.php" class="nav-link <?= ($activePage === 'simulasi') ? 'active' : '' ?>">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
-        <span>Simulasi Pinjaman</span>
+      <a href="profil.php" class="nav-link <?= ($activePage === 'profil') ? 'active' : '' ?>">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+        <span>Profil</span>
       </a>
     </nav>
 

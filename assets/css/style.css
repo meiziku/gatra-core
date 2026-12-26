@@ -2044,3 +2044,207 @@ body.sidebar-autohide .content-body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   PORTAL ANGGOTA: TABEL RINGKAS BERGARIS & COLLAPSE RIWAYAT
+   ========================================================================== */
+.member-table-wrap {
+  overflow-x: auto;
+  padding: 12px 16px;
+}
+.member-compact-table {
+  width: auto !important;
+  max-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+.member-compact-table th,
+.member-compact-table td {
+  border: 1px solid #cbd5e1 !important;
+  padding: 5px 10px !important;
+  vertical-align: middle;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.member-compact-table th {
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 2px solid #94a3b8 !important;
+}
+.member-compact-table td.col-ket {
+  white-space: normal;
+  min-width: 120px;
+  max-width: 280px;
+}
+.member-compact-table .badge {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+}
+.member-compact-table tbody tr:hover {
+  background-color: #f8fafc;
+}
+.member-collapse-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 20px;
+  background: #f8fafc;
+  border: none;
+  border-top: 1px solid #e2e8f0;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--secondary);
+  transition: background-color 0.15s ease;
+}
+.member-collapse-toggle:hover {
+  background: #f1f5f9;
+}
+.member-collapse-chevron {
+  width: 16px;
+  height: 16px;
+  color: #64748b;
+  transition: transform 0.2s ease;
+  flex-shrink: 0;
+}
+.member-collapse-toggle[aria-expanded="true"] .member-collapse-chevron {
+  transform: rotate(180deg);
+}
+.member-collapse-body {
+  display: none;
+  border-top: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.member-collapse-body.is-open {
+  display: block;
+}
+@media print {
+  .member-collapse-body {
+    display: block !important;
+  }
+  .member-collapse-chevron {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   ANDROID APP WEBVIEW & MOBILE PORTAL ANGGOTA OPTIMIZATION
+   ========================================================================== */
+body.android-app .sidebar,
+body.android-app .sidebar-overlay,
+body.android-app .top-navbar {
+  display: none !important;
+}
+body.android-app .main-wrapper {
+  margin-left: 0 !important;
+  width: 100% !important;
+  min-height: 100vh !important;
+}
+body.android-app .content-body {
+  padding: 12px 12px 24px 12px !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+}
+body.android-app .card {
+  border-radius: 12px !important;
+  margin-bottom: 12px !important;
+}
+body.android-app .card-header {
+  padding: 12px 14px !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+}
+body.android-app .card-header h3 {
+  font-size: 0.94rem !important;
+}
+body.android-app .card-body {
+  padding: 12px 14px !important;
+}
+body.android-app .member-hero-grid,
+body.android-app .member-split-2 {
+  grid-template-columns: 1fr !important;
+  gap: 12px !important;
+  margin-bottom: 12px !important;
+}
+body.android-app .member-card-gold {
+  padding: 18px !important;
+  border-radius: 14px !important;
+}
+body.android-app .stats-row-3,
+body.android-app .stats-row-4 {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+  margin-bottom: 12px !important;
+}
+body.android-app .stats-row-3 > .stat-card:last-child {
+  grid-column: 1 / -1;
+}
+body.android-app .stats-row-3 .stat-card,
+body.android-app .stats-row-4 .stat-card {
+  padding: 10px 12px !important;
+}
+body.android-app .stats-row-3 .stat-title,
+body.android-app .stats-row-4 .stat-title {
+  font-size: 0.7rem !important;
+}
+body.android-app .stats-row-3 .stat-value,
+body.android-app .stats-row-4 .stat-value {
+  font-size: 0.98rem !important;
+}
+body.android-app .stats-row-3 .stat-hint,
+body.android-app .stats-row-4 .stat-hint {
+  display: block !important;
+  font-size: 0.66rem !important;
+}
+body.android-app .member-shu-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+body.android-app .member-shu-box.primary {
+  grid-column: 1 / -1 !important;
+}
+body.android-app .member-shu-box {
+  padding: 10px 12px !important;
+}
+body.android-app .member-shu-val {
+  font-size: 0.98rem !important;
+}
+body.android-app .member-table-wrap,
+body.android-app .table-responsive {
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch !important;
+  padding: 8px 10px !important;
+  max-width: 100% !important;
+}
+body.android-app .member-compact-table {
+  font-size: 0.74rem !important;
+}
+body.android-app .member-compact-table th,
+body.android-app .member-compact-table td {
+  padding: 5px 7px !important;
+}
+body.android-app .member-collapse-toggle {
+  padding: 10px 12px !important;
+  font-size: 0.78rem !important;
+  flex-wrap: wrap !important;
+}
+body.android-app .form-control,
+body.android-app input,
+body.android-app select,
+body.android-app textarea {
+  font-size: 16px !important;
+}
+body.android-app .btn {
+  min-height: 38px;
+}

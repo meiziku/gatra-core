@@ -749,9 +749,25 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
         elseif (in_array($ns['jenis_simpanan'], ['sukarela', 'manasuka'], true)) $simpMap['manasuka'] += $v;
     }
 
-    $stSp = $db->prepare("SELECT COALESCE(SUM(nominal), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar <= ?");
-    $stSp->execute([$tglSelesai]);
-    $totSp = (float)$stSp->fetchColumn();
+    $stSpDetail = $db->prepare("
+        SELECT simpanan_pendidikan_id,
+               COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_val,
+               COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_val
+        FROM simpanan_pendidikan_setoran
+        WHERE tanggal_bayar <= ?
+        GROUP BY simpanan_pendidikan_id
+    ");
+    $stSpDetail->execute([$tglSelesai]);
+    $totSp = 0.0;
+    $totSpPokok = 0.0;
+    $totSpJasaOut = 0.0;
+    foreach ($stSpDetail->fetchAll(PDO::FETCH_ASSOC) as $spd) {
+        $posSp = (float)$spd['pos_val'];
+        $negSp = (float)$spd['neg_val'];
+        $totSp += ($posSp - $negSp);
+        $totSpPokok += max(0.0, $posSp - $negSp);
+        $totSpJasaOut += max(0.0, $negSp - $posSp);
+    }
 
     $stPinj = $db->prepare("SELECT COALESCE(SUM(jumlah_pinjaman), 0) AS tot_cair, COALESCE(SUM(asuransi), 0) AS tot_asur FROM pinjaman WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')");
     $stPinj->execute([$tglSelesai]);
@@ -782,6 +798,7 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
     $totalPasiva = 0.0;
     $saldoB41 = 0.0;
     $saldoB42 = 0.0;
+    $groupTotals = ['A1' => 0.0, 'A2' => 0.0, 'B1' => 0.0, 'B2' => 0.0, 'B3' => 0.0, 'B4' => 0.0];
 
     foreach ($neracaConfig as $grpKey => $grp) {
         foreach ($grp['items'] ?? [] as $item) {
@@ -820,8 +837,11 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
             } elseif ($grpKey === 'B1') {
                 if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
                     $saldoReal = $saldoAwal + $simpMap['manasuka'];
-                } elseif (strpos($namaLower, 'pendidikan') !== false) {
-                    $saldoReal = $saldoAwal + $totSp;
+                } elseif ($kode === 'B.1.4' || strpos($namaLower, 'jasa simpanan pendidikan') !== false) {
+                    $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
+                    $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn() - $totSpJasaOut;
+                } elseif ($kode === 'B.1.3' || strpos($namaLower, 'pendidikan') !== false) {
+                    $saldoReal = $saldoAwal + $totSpPokok;
                 } else {
                     $stBkKatNet->execute([$likeKode, $likeNama, $tglSelesai]);
                     $saldoReal = $saldoAwal + (float)$stBkKatNet->fetchColumn();
@@ -855,10 +875,14 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
 
             if ($grpKey === 'A1') {
                 $totalAktiva += $saldoReal;
+                $groupTotals['A1'] += $saldoReal;
             } elseif ($grpKey === 'A2') {
-                $totalAktiva += $isKontra ? -abs($saldoReal) : $saldoReal;
+                $valA2 = $isKontra ? -abs($saldoReal) : $saldoReal;
+                $totalAktiva += $valA2;
+                $groupTotals['A2'] += $valA2;
             } else {
                 $totalPasiva += $saldoReal;
+                if (isset($groupTotals[$grpKey])) $groupTotals[$grpKey] += $saldoReal;
             }
         }
     }
@@ -887,6 +911,7 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
         'saldo_b42'        => $saldoB42,
         'total_aktiva'     => $totalAktiva,
         'total_pasiva'     => $totalPasiva,
+        'group_totals'     => $groupTotals,
         'selisih'          => $selisih,
         'is_balance'       => ($selisih < 1.0),
         'unsynced_loans'   => $unsyncedLoans

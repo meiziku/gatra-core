@@ -59,13 +59,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Hitung tanggal jatuh tempo
         $tglJatuhTempo = date('Y-m-d', strtotime("+$tenorBulan month", strtotime($tglMulai)));
 
-        // Generate No. Rekening Unik: SP-PEND-YYYY-XXXX
-        $year = date('Y', strtotime($tglMulai));
-        $prefix = "SP-PEND-{$year}-";
-        $stmtCount = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan WHERE no_rekening LIKE ?");
-        $stmtCount->execute([$prefix . '%']);
-        $nextNum = $stmtCount->fetchColumn() + 1;
-        $noRekening = $prefix . str_pad($nextNum, 3, '0', STR_PAD_LEFT);
+        // Generate No. Rekening Unik: PEND-{YY}-{NN} (reset per tahun 2 digit)
+        $yy = date('y', strtotime($tglMulai));
+        $prefix = "PEND-{$yy}-";
+        $maxSp = 0;
+        $stmtSpSeq = $db->prepare("SELECT no_rekening FROM simpanan_pendidikan WHERE no_rekening LIKE ?");
+        $stmtSpSeq->execute([$prefix . '%']);
+        foreach ($stmtSpSeq->fetchAll(PDO::FETCH_COLUMN) as $nr) {
+            if (preg_match('/^PEND-\d{2}-(\d+)$/', $nr, $msp)) {
+                $nVal = (int)$msp[1];
+                if ($nVal > $maxSp) $maxSp = $nVal;
+            }
+        }
+        $nextNum = $maxSp + 1;
+        $stmtSpEx = $db->prepare("SELECT 1 FROM simpanan_pendidikan WHERE no_rekening = ?");
+        while (true) {
+            $noRekening = $prefix . str_pad($nextNum, 2, '0', STR_PAD_LEFT);
+            $stmtSpEx->execute([$noRekening]);
+            if (!$stmtSpEx->fetchColumn()) break;
+            $nextNum++;
+        }
 
         try {
             $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan 
@@ -121,13 +134,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $urutanInput = get_next_urutan_input($db);
             if ($nominal < 0) {
+                $stSumSp = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_v, COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_v FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                $stSumSp->execute([$spId]);
+                $sumSpRow = $stSumSp->fetch(PDO::FETCH_ASSOC);
+                $terkumpulSp = (float)($sumSpRow['pos_v'] ?? 0);
+                $keluarTotal = (float)($sumSpRow['neg_v'] ?? 0) + abs($nominal);
+                $adaJasaLebih = ($keluarTotal > $terkumpulSp + 0.5);
+                $statusBaru = $adaJasaLebih ? 'selesai' : 'batal';
+
                 $catatanFinal = $catatan !== '' ? $catatan : ($keterangan !== '' ? $keterangan : 'Pengembalian Simpanan Pendidikan');
                 $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
                     (simpanan_pendidikan_id, setoran_ke, nominal, tanggal_bayar, keterangan, petugas, catatan, urutan_input) 
                     VALUES (?, 0, ?, ?, ?, ?, ?, ?)");
                 $stmtIns->execute([$spId, $nominal, $tglBayar, $keterangan, $petugas, $catatanFinal, $urutanInput]);
-                $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
-                set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah(abs($nominal)) . " berhasil dicatat (Status: Selesai).");
+                $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$statusBaru, $spId]);
+                if ($adaJasaLebih) {
+                    $porsiJasa = $keluarTotal - $terkumpulSp;
+                    set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah(abs($nominal)) . " berhasil dicatat (Pokok B.1.3: " . rupiah($terkumpulSp) . ", Jasa B.1.4: " . rupiah($porsiJasa) . " • Status: Selesai).");
+                } else {
+                    set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah(abs($nominal)) . " berhasil dicatat (Pokok B.1.3 tanpa jasa • Status: Batal).");
+                }
             } else {
                 $stmtCekSetor = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
                 $stmtCekSetor->execute([$spId]);
@@ -187,6 +213,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         try {
+            $stSumSp = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_v, COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_v FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+            $stSumSp->execute([$spId]);
+            $sumSpRow = $stSumSp->fetch(PDO::FETCH_ASSOC);
+            $terkumpulSp = (float)($sumSpRow['pos_v'] ?? 0);
+            $keluarTotal = (float)($sumSpRow['neg_v'] ?? 0) + $nominal;
+            $adaJasaLebih = ($keluarTotal > $terkumpulSp + 0.5);
+            $statusBaru = $adaJasaLebih ? 'selesai' : 'batal';
+
             $catatanFinal = $catatan !== '' ? $catatan : 'Pengembalian Simpanan Pendidikan';
             $urutanInput = get_next_urutan_input($db);
             $stmtIns = $db->prepare("INSERT INTO simpanan_pendidikan_setoran 
@@ -202,8 +236,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $urutanInput
             ]);
 
-            $db->prepare("UPDATE simpanan_pendidikan SET status = 'selesai' WHERE id = ?")->execute([$spId]);
-            set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah($nominal) . " berhasil dicatat ke Laporan Kas SP & Neraca (Status: Selesai).");
+            $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$statusBaru, $spId]);
+            if ($adaJasaLebih) {
+                $porsiJasa = $keluarTotal - $terkumpulSp;
+                set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah($nominal) . " berhasil dicatat ke Kas SP & Neraca (Pokok B.1.3: " . rupiah($terkumpulSp) . ", Jasa B.1.4: " . rupiah($porsiJasa) . " • Status: Selesai).");
+            } else {
+                set_flash('success', "Pengembalian Simpanan Pendidikan rekening {$sp['no_rekening']} sebesar " . rupiah($nominal) . " berhasil dicatat ke Kas SP & Neraca (Pokok B.1.3 tanpa jasa • Status: Batal).");
+            }
         } catch (Exception $e) {
             set_flash('error', 'Gagal mencatat pengembalian simpanan: ' . $e->getMessage());
         }
@@ -229,14 +268,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtSp = $db->prepare("SELECT tenor_bulan, status FROM simpanan_pendidikan WHERE id = ?");
                 $stmtSp->execute([$oldSpId]);
                 $spRow = $stmtSp->fetch(PDO::FETCH_ASSOC);
-                if ($spRow && $spRow['status'] !== 'batal') {
-                    $stmtNeg = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal < 0");
-                    $stmtNeg->execute([$oldSpId]);
-                    $hasReturn = (int)$stmtNeg->fetchColumn() > 0;
-                    $stmtCnt = $db->prepare("SELECT COUNT(*) FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ? AND nominal > 0");
-                    $stmtCnt->execute([$oldSpId]);
-                    $cnt = (int)$stmtCnt->fetchColumn();
-                    $newSt = $hasReturn ? 'selesai' : (($cnt >= (int)$spRow['tenor_bulan']) ? 'lunas' : 'aktif');
+                if ($spRow) {
+                    $stmtAgg = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN 1 ELSE 0 END),0) AS cnt_pos, COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END),0) AS sum_pos, COALESCE(SUM(CASE WHEN nominal < 0 THEN ABS(nominal) ELSE 0 END),0) AS sum_neg FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id = ?");
+                    $stmtAgg->execute([$oldSpId]);
+                    $aggSp = $stmtAgg->fetch(PDO::FETCH_ASSOC);
+                    $hasReturn = ((float)$aggSp['sum_neg']) > 0;
+                    $cnt = (int)$aggSp['cnt_pos'];
+                    $newSt = $hasReturn ? (((float)$aggSp['sum_neg'] > (float)$aggSp['sum_pos'] + 0.5) ? 'selesai' : 'batal') : (($cnt >= (int)$spRow['tenor_bulan']) ? 'lunas' : 'aktif');
                     $db->prepare("UPDATE simpanan_pendidikan SET status = ? WHERE id = ?")->execute([$newSt, $oldSpId]);
                 }
             }
@@ -355,11 +393,18 @@ if ($filterStatus !== 'semua') {
     $whereParams[] = $filterStatus;
 }
 
+// Ambil Tahun Buku Aktif untuk perhitungan informasi Jasa Simpanan Pendidikan tahun berjalan
+$tahunBukuAktif = get_tahun_buku_aktif();
+$tglMulaiTb = sprintf('%04d-01-01', $tahunBukuAktif);
+$tglSelesaiTb = sprintf('%04d-12-31', $tahunBukuAktif);
+
 // Ambil daftar rekening simpanan pendidikan beserta agregat setorannya
 $sqlSp = "SELECT sp.*, a.nama as nama_anggota, a.no_anggota, a.no_telp,
                  COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) as total_setoran_kali,
                  COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN sps.nominal ELSE 0 END), 0) as total_setoran_nominal,
-                 COALESCE(SUM(CASE WHEN sps.nominal < 0 THEN ABS(sps.nominal) ELSE 0 END), 0) as total_pengembalian_nominal
+                 COALESCE(SUM(CASE WHEN sps.nominal < 0 THEN ABS(sps.nominal) ELSE 0 END), 0) as total_pengembalian_nominal,
+                 COALESCE(SUM(CASE WHEN sps.nominal > 0 AND sps.tanggal_bayar < ? THEN 1 ELSE 0 END), 0) as setoran_kali_sebelum_tb,
+                 COALESCE(SUM(CASE WHEN sps.nominal > 0 AND sps.tanggal_bayar BETWEEN ? AND ? THEN 1 ELSE 0 END), 0) as setoran_kali_tb
           FROM simpanan_pendidikan sp
           JOIN anggota a ON sp.anggota_id = a.id
           LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
@@ -367,13 +412,34 @@ $sqlSp = "SELECT sp.*, a.nama as nama_anggota, a.no_anggota, a.no_telp,
           GROUP BY sp.id
           ORDER BY $orderBySql";
 $stmtSpList = $db->prepare($sqlSp);
-$stmtSpList->execute($whereParams);
+$stmtSpList->execute(array_merge([$tglMulaiTb, $tglMulaiTb, $tglSelesaiTb], $whereParams));
 $listSp = $stmtSpList->fetchAll(PDO::FETCH_ASSOC);
+
+// Hitung Jasa Simpanan Pendidikan Tahun Buku Aktif (proporsional per jumlah setoran di tahun buku berjalan)
+// Otomatis kembali 0 saat Tahun Buku berganti setelah Tutup Buku
+$totalJasaTahunBuku = 0.0;
+foreach ($listSp as &$spRow) {
+    $tenor = (int)$spRow['tenor_bulan'];
+    $totalJasaKontrak = max(0.0, (float)$spRow['target_dana'] - ((float)$spRow['setoran_bulanan'] * $tenor));
+    if ($spRow['status'] === 'batal' || $tenor <= 0 || $totalJasaKontrak <= 0) {
+        $kaliHitungTb = 0;
+        $jasaTb = 0.0;
+    } else {
+        $sisaTenorTb = max(0, $tenor - (int)$spRow['setoran_kali_sebelum_tb']);
+        $kaliHitungTb = min((int)$spRow['setoran_kali_tb'], $sisaTenorTb);
+        $jasaTb = ($kaliHitungTb > 0) ? round(($kaliHitungTb / $tenor) * $totalJasaKontrak) : 0.0;
+    }
+    $spRow['total_jasa_kontrak'] = $totalJasaKontrak;
+    $spRow['setoran_kali_hitung_tb'] = $kaliHitungTb;
+    $spRow['jasa_tahun_ini'] = $jasaTb;
+    $totalJasaTahunBuku += $jasaTb;
+}
+unset($spRow);
 
 // Export Excel (.xlsx) untuk Daftar Rekening Simpanan Pendidikan
 if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'])) {
     $rowsExcel = [
-        ['No. Rekening', 'Tgl Mulai', 'No. Anggota', 'Nama Anggota', 'Target Dana (Rp)', 'Tenor (Bulan)', 'Setoran/Bln (Rp)', 'Setoran Masuk (Kali)', 'Total Masuk (Rp)', 'Jatuh Tempo', 'Status']
+        ['No. Rekening', 'Tgl Mulai', 'No. Anggota', 'Nama Anggota', 'Target Dana (Rp)', 'Tenor (Bulan)', 'Setoran/Bln (Rp)', 'Setoran Masuk (Kali)', 'Total Masuk (Rp)', 'Jasa ' . $tahunBukuAktif . ' (Rp)', 'Jatuh Tempo', 'Status']
     ];
     foreach ($listSp as $row) {
         $rowsExcel[] = [
@@ -386,11 +452,12 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'])) {
             (float)$row['setoran_bulanan'],
             (int)$row['total_setoran_kali'],
             (float)$row['total_setoran_nominal'],
+            (float)$row['jasa_tahun_ini'],
             tgl_dmy($row['tanggal_jatuh_tempo']),
             ucfirst($row['status'])
         ];
     }
-    $colWidths = [18, 14, 15, 28, 18, 14, 18, 18, 18, 14, 14];
+    $colWidths = [18, 14, 15, 28, 18, 14, 18, 18, 18, 16, 14, 14];
     $xlsxBin = xlsx_generate_binary($rowsExcel, $colWidths);
     while (ob_get_level() > 0) {
         ob_end_clean();
@@ -636,35 +703,38 @@ include 'header.php';
     <table class="table" id="tableSimpananPendidikan">
       <thead>
         <tr>
-          <th class="th-excel-filter" data-excel-col="tgl_mulai" data-excel-label="Tgl Mulai" style="width: 78px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="tgl_mulai" data-excel-label="Tgl Mulai" style="width: 72px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Tgl<br>Mulai</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="width: 112px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="width: 84px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>No.<br>Rekening</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 18%; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 17%; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Nama<br>Anggota</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="target" data-excel-label="Target Dana" style="width: 11%; text-align: right; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="target" data-excel-label="Target Dana" style="width: 10%; text-align: right; line-height: 1.2;">
             <div class="th-excel-wrap right"><span>Target<br>Dana</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="setoran" data-excel-label="Setoran/Bln" style="width: 10%; text-align: right; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="setoran" data-excel-label="Setoran/Bln" style="width: 9%; text-align: right; line-height: 1.2;">
             <div class="th-excel-wrap right"><span>Setoran<br>/ Bln</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th style="width: 15%; line-height: 1.2;">Progres<br>Tabungan</th>
-          <th class="th-excel-filter" data-excel-col="jatuh_tempo" data-excel-label="Jatuh Tempo" style="width: 78px; line-height: 1.2;">
+          <th style="width: 14%; line-height: 1.2;">Progres<br>Tabungan</th>
+          <th class="th-excel-filter" data-excel-col="jasa_tb" data-excel-label="Jasa <?= $tahunBukuAktif ?>" style="width: 9%; text-align: right; line-height: 1.2;">
+            <div class="th-excel-wrap right"><span>Jasa<br><?= $tahunBukuAktif ?></span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
+          </th>
+          <th class="th-excel-filter" data-excel-col="jatuh_tempo" data-excel-label="Jatuh Tempo" style="width: 72px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Jatuh<br>Tempo</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 78px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 68px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="no-print" style="text-align: center; width: 84px; line-height: 1.2;">Aksi</th>
+          <th class="no-print" style="text-align: center; width: 78px; line-height: 1.2;">Aksi</th>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSp)): ?>
           <tr>
-            <td colspan="9" style="text-align:center; padding: 36px; color: var(--text-subtle);">
+            <td colspan="10" style="text-align:center; padding: 36px; color: var(--text-subtle);">
               Belum ada data rekening simpanan pendidikan.<br>
               <button type="button" class="btn btn-primary no-print" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
                 + Daftarkan Anggota Sekarang
@@ -700,6 +770,7 @@ include 'header.php';
                 data-nama="<?= htmlspecialchars($item['nama_anggota']) ?>"
                 data-target="<?= (float)$item['target_dana'] ?>"
                 data-setoran="<?= (float)$item['setoran_bulanan'] ?>"
+                data-jasa_tb="<?= (float)$item['jasa_tahun_ini'] ?>"
                 data-jatuh_tempo="<?= htmlspecialchars($tglJtDmy) ?>"
                 data-jatuh_tempo-ymd="<?= htmlspecialchars($tglJatuhTempoCalc) ?>"
                 data-status="<?= htmlspecialchars($statusLabel) ?>"
@@ -727,6 +798,10 @@ include 'header.php';
                 <div style="background: #e2e8f0; height: 6px; border-radius: 4px; overflow: hidden;">
                   <div style="background: <?= $progressPersen >= 100 ? '#10b981' : '#3b82f6' ?>; width: <?= $progressPersen ?>%; height: 100%;"></div>
                 </div>
+              </td>
+              <td class="table-amount" style="font-weight: 700; color: #b45309; white-space: nowrap;"
+                  title="<?= (int)$item['setoran_kali_hitung_tb'] ?>/<?= (int)$item['tenor_bulan'] ?> bln (tahun <?= $tahunBukuAktif ?>) × <?= rupiah($item['total_jasa_kontrak']) ?>">
+                <?= nominal($item['jasa_tahun_ini']) ?>
               </td>
               <td style="white-space: nowrap;">
                 <?= $tglJtDmy ?>
@@ -774,10 +849,23 @@ include 'header.php';
             </tr>
           <?php endforeach; ?>
           <tr id="spRekFilterEmptyRow" style="display: none;">
-            <td colspan="9" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada rekening yang cocok dengan filter / pencarian.</td>
+            <td colspan="10" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada rekening yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
+      <?php if (!empty($listSp)): ?>
+      <tfoot>
+        <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid #cbd5e1;">
+          <td colspan="6" style="text-align: right; color: var(--secondary); padding: 8px 6px !important;">
+            TOTAL JASA SIMPANAN PENDIDIKAN TAHUN BUKU <?= $tahunBukuAktif ?>
+          </td>
+          <td class="table-amount" style="color: #b45309; white-space: nowrap; padding: 8px 6px !important;">
+            <?= nominal($totalJasaTahunBuku) ?>
+          </td>
+          <td colspan="3"></td>
+        </tr>
+      </tfoot>
+      <?php endif; ?>
     </table>
   </div>
 </div>
@@ -2038,6 +2126,7 @@ document.addEventListener('DOMContentLoaded', function() {
         nama: { label: 'Nama Anggota', type: 'text' },
         target: { label: 'Target Dana', type: 'number' },
         setoran: { label: 'Setoran / Bln', type: 'number' },
+        jasa_tb: { label: 'Jasa <?= $tahunBukuAktif ?>', type: 'number' },
         jatuh_tempo: { label: 'Jatuh Tempo', type: 'date' },
         status: { label: 'Status', type: 'text' }
       }

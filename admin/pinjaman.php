@@ -42,12 +42,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $total_angsuran_bulanan = $angsuran_pokok + $angsuran_bunga;
     $total_harus_dibayar = $total_angsuran_bulanan * $lama_bulan;
 
-    // Generate No. Pinjaman unik sesuai tahun transaksi
-    $thnPinj = date('Y', strtotime($tanggal_pengajuan));
-    $count = (int)$db->query("SELECT COUNT(*) FROM pinjaman")->fetchColumn() + 1;
+    // Generate No. Pinjaman unik: PINJ-{YY}-{NNN} (reset per tahun 2 digit)
+    $yyPinj = date('y', strtotime($tanggal_pengajuan));
+    $prefixPinj = "PINJ-{$yyPinj}-";
+    $maxSeq = 0;
+    $stmtSeqP = $db->prepare("SELECT no_pinjaman FROM pinjaman WHERE no_pinjaman LIKE ?");
+    $stmtSeqP->execute([$prefixPinj . '%']);
+    foreach ($stmtSeqP->fetchAll(PDO::FETCH_COLUMN) as $np) {
+        if (preg_match('/^PINJ-\d{2}-(\d+)$/', $np, $mp)) {
+            $nVal = (int)$mp[1];
+            if ($nVal > $maxSeq) $maxSeq = $nVal;
+        }
+    }
+    $count = $maxSeq + 1;
     $stmtPinjEx = $db->prepare("SELECT 1 FROM pinjaman WHERE no_pinjaman = ?");
     while (true) {
-        $no_pinjaman = 'PINJ-' . $thnPinj . '-' . str_pad($count, 3, '0', STR_PAD_LEFT);
+        $no_pinjaman = $prefixPinj . str_pad($count, 3, '0', STR_PAD_LEFT);
         $stmtPinjEx->execute([$no_pinjaman]);
         if (!$stmtPinjEx->fetchColumn()) break;
         $count++;
@@ -887,7 +897,7 @@ require_once __DIR__ . '/header.php';
 
         <div class="form-row">
           <div class="form-col form-group">
-            <label class="form-label">Tanggal Pengajuan *</label>
+            <label class="form-label">Tanggal Pencairan *</label>
             <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
               <input type="text" id="edit_tanggal_pengajuan" name="tanggal_pengajuan" class="form-control date-dmy-input" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
               <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted); display: flex; align-items: center;" title="Buka Kalender">
@@ -1159,9 +1169,9 @@ function openEditPinjaman(d) {
   document.getElementById('edit_bunga').value = d.bunga_persen;
   document.getElementById('edit_asuransi').value = (d.asuransi > 0) ? 'Rp ' + d.asuransi_formatted : '';
 
-  document.getElementById('edit_tanggal_pengajuan').value = d.tanggal_pengajuan;
-  if (d.tanggal_pengajuan_ymd) {
-    document.getElementById('edit_tanggal_pengajuan_native').value = d.tanggal_pengajuan_ymd;
+  document.getElementById('edit_tanggal_pengajuan').value = d.tanggal_pencairan || d.tanggal_pengajuan;
+  if (d.tanggal_pencairan_ymd || d.tanggal_pengajuan_ymd) {
+    document.getElementById('edit_tanggal_pengajuan_native').value = d.tanggal_pencairan_ymd || d.tanggal_pengajuan_ymd;
   }
 
   document.getElementById('edit_status').value = d.status || 'berjalan';
