@@ -6,6 +6,11 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'simpanan.php');
+}
+
 $currentUser = current_user();
 
 // 1. Handle Input Transaksi Simpanan Baru
@@ -221,10 +226,12 @@ require_once __DIR__ . '/header.php';
         </select>
         <button type="submit" class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
       </form>
+      <?php if ($canEditSp): ?>
       <button type="button" class="btn btn-primary btn-sm" style="padding: 7px 14px; font-size: 0.82rem;" onclick="openModal('modalTambahSimpanan')">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Simpanan
       </button>
+      <?php endif; ?>
     </div>
   </div>
 
@@ -250,12 +257,14 @@ require_once __DIR__ . '/header.php';
           <th class="th-excel-filter" data-excel-col="keterangan" data-excel-label="Keterangan">
             <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
+          <?php if ($canEditSp): ?>
           <th style="width: 68px; text-align: center;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSimpanan)): ?>
-          <tr><td colspan="7" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi simpanan.</td></tr>
+          <tr><td colspan="<?= $canEditSp ? 7 : 6 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi simpanan.</td></tr>
         <?php else: ?>
           <?php foreach ($listSimpanan as $s):
             $jenisDisplay = ($s['jenis_simpanan'] === 'sukarela' || $s['jenis_simpanan'] === 'manasuka')
@@ -286,16 +295,18 @@ require_once __DIR__ . '/header.php';
                 <?php elseif ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0): ?><span class="c-mut"><?= htmlspecialchars($ketRaw) ?></span>
                 <?php else: ?><span style="color:var(--text-subtle)">-</span><?php endif; ?>
               </td>
+              <?php if ($canEditSp): ?>
               <td class="tc nw">
                 <div class="act-grp-xs">
                   <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-edit"/></svg></button>
                   <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="simpananFilterEmptyRow" style="display: none;">
-            <td colspan="7" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada transaksi yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditSp ? 7 : 6 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada transaksi yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
@@ -686,7 +697,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
-  <?php if (isset($_GET['action']) && $_GET['action'] === 'tambah'): ?>
+  <?php if ($canEditSp && isset($_GET['action']) && $_GET['action'] === 'tambah'): ?>
     openModal('modalTambahSimpanan');
   <?php endif; ?>
 });

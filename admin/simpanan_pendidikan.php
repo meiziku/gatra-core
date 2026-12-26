@@ -5,6 +5,11 @@ require_once '../config/xlsx_helper.php';
 
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'simpanan_pendidikan.php');
+}
+
 $pageTitle = 'Simpanan Pendidikan';
 $pageSubtitle = 'Pengelolaan kepesertaan dan setoran simpanan berjangka pendidikan anggota';
 $activePage = 'simpanan_pendidikan';
@@ -688,6 +693,7 @@ include 'header.php';
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
         Matriks
       </button>
+      <?php if ($canEditSp): ?>
       <button type="button" class="btn btn-secondary" onclick="openModal('modalInputSetoran')" style="border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Setoran
@@ -696,6 +702,7 @@ include 'header.php';
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Pend. Baru
       </button>
+      <?php endif; ?>
     </div>
   </div>
 
@@ -728,17 +735,22 @@ include 'header.php';
           <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 68px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
+          <?php if ($canEditSp): ?>
           <th class="no-print" style="text-align: center; width: 78px; line-height: 1.2;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSp)): ?>
           <tr>
-            <td colspan="10" style="text-align:center; padding: 36px; color: var(--text-subtle);">
-              Belum ada data rekening simpanan pendidikan.<br>
+            <td colspan="<?= $canEditSp ? 10 : 9 ?>" style="text-align:center; padding: 36px; color: var(--text-subtle);">
+              Belum ada data rekening simpanan pendidikan.
+              <?php if ($canEditSp): ?>
+              <br>
               <button type="button" class="btn btn-primary no-print" onclick="openModal('modalDaftarPeserta')" style="margin-top: 10px;">
                 + Daftarkan Anggota Sekarang
               </button>
+              <?php endif; ?>
             </td>
           </tr>
         <?php else: ?>
@@ -811,6 +823,7 @@ include 'header.php';
                   <?= htmlspecialchars($statusLabel) ?>
                 </span>
               </td>
+              <?php if ($canEditSp): ?>
               <td class="no-print" style="text-align: center; white-space: nowrap;">
                 <div style="display: inline-flex; gap: 3px; align-items: center;">
                   <?php if ($item['status'] === 'aktif'): ?>
@@ -846,10 +859,11 @@ include 'header.php';
                   <?php endif; ?>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="spRekFilterEmptyRow" style="display: none;">
-            <td colspan="10" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada rekening yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditSp ? 10 : 9 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada rekening yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
@@ -862,7 +876,7 @@ include 'header.php';
           <td class="table-amount" style="color: #b45309; white-space: nowrap; padding: 8px 6px !important;">
             <?= nominal($totalJasaTahunBuku) ?>
           </td>
-          <td colspan="3"></td>
+          <td colspan="<?= $canEditSp ? 3 : 2 ?>"></td>
         </tr>
       </tfoot>
       <?php endif; ?>
@@ -907,12 +921,14 @@ include 'header.php';
             <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
           <th>Petugas</th>
+          <?php if ($canEditSp): ?>
           <th style="text-align: center; width: 72px;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listSetoran)): ?>
-          <tr><td colspan="8" style="text-align:center; padding: 32px; color: var(--text-subtle);">Belum ada riwayat setoran simpanan pendidikan.</td></tr>
+          <tr><td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding: 32px; color: var(--text-subtle);">Belum ada riwayat setoran simpanan pendidikan.</td></tr>
         <?php else: ?>
           <?php foreach ($listSetoran as $setor):
             $tglSetorDmy = tgl_dmy($setor['tanggal_bayar']);
@@ -946,6 +962,7 @@ include 'header.php';
                 <span style="font-size:0.76rem; color:var(--text-muted);"><?= htmlspecialchars($ketDisp) ?></span>
               </td>
               <td><small><?= htmlspecialchars($setor['petugas'] ?? 'Admin') ?></small></td>
+              <?php if ($canEditSp): ?>
               <td style="text-align: center; white-space: nowrap;">
                 <div style="display: inline-flex; gap: 4px; align-items: center;">
                   <button type="button" class="btn btn-outline btn-sm btn-act-edit"
@@ -966,10 +983,11 @@ include 'header.php';
                           onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="spSetorFilterEmptyRow" style="display: none;">
-            <td colspan="8" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada setoran yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada setoran yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>

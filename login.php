@@ -8,7 +8,7 @@ require_once __DIR__ . '/config/helper.php';
 // Jika sudah login, langsung alihkan
 if (is_logged_in()) {
     $user = current_user();
-    if ($user['role'] === 'admin') {
+    if (is_admin_role($user['role'])) {
         header('Location: ' . base_url('admin/index.php'));
     } else {
         header('Location: ' . base_url('anggota/index.php'));

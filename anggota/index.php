@@ -329,12 +329,12 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
       <div class="member-shu-box">
         <div class="member-shu-lbl">SHU Pinjaman</div>
         <div class="member-shu-val" style="color: #7c3aed;"><?= rupiah($shuPinjaman) ?></div>
-        <div class="member-shu-sub">Dari Bunga Pinjaman <?= $tahunBuku ?></div>
+        <div class="member-shu-sub">Dari Jasa Pinjaman <?= $tahunBuku ?></div>
       </div>
       <div class="member-shu-box amber">
         <div class="member-shu-lbl" style="color: #b45309;">Jasa Manasuka</div>
         <div class="member-shu-val" style="color: #b45309;"><?= rupiah($jasaManasuka) ?></div>
-        <div class="member-shu-sub">Bunga 3% / tahun (harian)</div>
+        <div class="member-shu-sub">Jasa 3% / tahun (harian)</div>
       </div>
     </div>
   </div>

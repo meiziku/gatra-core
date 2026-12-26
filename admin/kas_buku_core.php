@@ -8,6 +8,11 @@ require_once __DIR__ . '/../config/helper.php';
 
 require_admin();
 
+$canEditKas = can_edit('buku_kas');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('buku_kas', basename($_SERVER['PHP_SELF'] ?? 'kas_umum.php'));
+}
+
 $currentUser = current_user();
 
 // Validasi tipe kas
@@ -539,6 +544,7 @@ include __DIR__ . '/header.php';
       </div>
       <div class="pot-header-actions">
         <input type="text" id="kasBukuQuickSearch" class="form-control" style="width: 180px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari bukti, ket, kategori...">
+        <?php if ($canEditKas): ?>
         <button type="button" class="btn btn-secondary" onclick="bukaModalMutasiKas()" style="border: 1px solid #0284c7; background: #f0f9ff; color: #0284c7; font-weight: 700;">
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
           Mutasi
@@ -547,6 +553,7 @@ include __DIR__ . '/header.php';
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
           Input Transaksi
         </button>
+        <?php endif; ?>
         <a href="<?= $pageSelf ?>?filter_bulan=<?= urlencode(implode(',', $filterBulanArr)) ?>&filter_tahun=<?= urlencode($filterTahun === 'semua' ? 'semua' : (string)$filterTahun) ?>&export=xlsx"
            class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Unduh Excel (.xlsx)">
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -633,7 +640,9 @@ include __DIR__ . '/header.php';
           <th style="text-align: right; width: 1%; white-space: nowrap;">Masuk</th>
           <th style="text-align: right; width: 1%; white-space: nowrap;">Keluar</th>
           <th style="text-align: right; width: 1%; white-space: nowrap;">Saldo</th>
+          <?php if ($canEditKas): ?>
           <th style="text-align: center; width: 1%; white-space: nowrap;" class="no-print">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
@@ -650,12 +659,14 @@ include __DIR__ . '/header.php';
           <td class="table-amount text-blue" style="font-weight: 800; font-size: 0.95rem; white-space: nowrap;">
             <?= nominal($saldoAwalPeriode) ?>
           </td>
+          <?php if ($canEditKas): ?>
           <td class="no-print" style="text-align: center; color: var(--text-muted);">-</td>
+          <?php endif; ?>
         </tr>
 
         <?php if (empty($filteredData)): ?>
           <tr>
-            <td colspan="8" style="text-align: center; padding: 36px; color: var(--text-subtle);">
+            <td colspan="<?= $canEditKas ? 8 : 7 ?>" style="text-align: center; padding: 36px; color: var(--text-subtle);">
               Belum ada catatan transaksi <?= htmlspecialchars($pageTitle) ?> pada periode ini.
             </td>
           </tr>
@@ -702,6 +713,7 @@ include __DIR__ . '/header.php';
                 <?= nominal($row['saldo']) ?>
               </td>
 
+              <?php if ($canEditKas): ?>
               <!-- Aksi -->
               <td class="no-print tc nw">
                 <div class="act-grp">
@@ -711,10 +723,11 @@ include __DIR__ . '/header.php';
                           onclick="hapusTransaksiBukuKas(<?= (int)$row['id'] ?>, '<?= htmlspecialchars(addslashes($row['no_bukti'])) ?>')"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="kasBukuFilterEmptyRow" style="display: none;">
-            <td colspan="8" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+            <td colspan="<?= $canEditKas ? 8 : 7 ?>" style="text-align: center; padding: 28px; color: var(--text-subtle);">
               Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
             </td>
           </tr>
@@ -736,7 +749,9 @@ include __DIR__ . '/header.php';
           <td class="table-amount text-blue" style="font-size: 1.05rem;">
             <?= nominal($saldoAkhirPeriode) ?>
           </td>
+          <?php if ($canEditKas): ?>
           <td class="no-print"></td>
+          <?php endif; ?>
         </tr>
       </tfoot>
     </table>

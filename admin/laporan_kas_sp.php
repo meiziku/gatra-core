@@ -4,6 +4,11 @@ require_once '../config/helper.php';
 
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'laporan_kas_sp.php');
+}
+
 $pageTitle = 'Laporan Kas SP';
 $pageSubtitle = 'Buku kas konsolidasi arus kas masuk dan kas keluar dari seluruh transaksi keuangan SP';
 $activePage = 'laporan_kas_sp';
@@ -903,6 +908,7 @@ include 'header.php';
       </div>
       <div class="pot-header-actions">
         <input type="text" id="kasSpQuickSearch" class="form-control" style="width: 180px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari nama, no bukti, ket...">
+        <?php if ($canEditSp): ?>
         <button type="button" class="btn btn-secondary" onclick="bukaModalMutasiKasSp()" style="border: 1px solid #0284c7; background: #f0f9ff; color: #0284c7; font-weight: 700;">
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
           Mutasi
@@ -927,6 +933,7 @@ include 'header.php';
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
           Angsuran
         </button>
+        <?php endif; ?>
         <a href="laporan_kas_sp.php?filter_bulan=<?= urlencode(implode(',', $filterBulanArr)) ?>&filter_tahun=<?= urlencode($filterTahun === 'semua' ? 'semua' : (string)$filterTahun) ?>&export=xlsx"
            class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;" title="Unduh Excel (.xlsx)">
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -1021,7 +1028,9 @@ include 'header.php';
           <th style="text-align: right; width: 1%; white-space: nowrap;">Masuk</th>
           <th style="text-align: right; width: 1%; white-space: nowrap;">Keluar</th>
           <th style="text-align: right; width: 1%; white-space: nowrap;">Saldo</th>
+          <?php if ($canEditSp): ?>
           <th class="no-print" style="text-align: center; width: 62px; white-space: nowrap;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
@@ -1037,12 +1046,14 @@ include 'header.php';
           <td class="table-amount text-blue" style="font-weight: 800; font-size: 0.95rem;">
             <?= nominal($saldoAwalPeriode) ?>
           </td>
+          <?php if ($canEditSp): ?>
           <td class="no-print"></td>
+          <?php endif; ?>
         </tr>
 
         <?php if (empty($filteredData)): ?>
           <tr>
-            <td colspan="9" style="text-align: center; padding: 36px; color: var(--text-subtle);">
+            <td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align: center; padding: 36px; color: var(--text-subtle);">
               Tidak ada catatan transaksi keuangan SP yang cocok dengan filter pada periode ini.
             </td>
           </tr>
@@ -1124,6 +1135,7 @@ include 'header.php';
               <td class="table-amount fw-7 nw <?= $masuk > 0 ? 'text-green' : '' ?>"><?= $masuk > 0 ? nominal($masuk) : '' ?></td>
               <td class="table-amount fw-7 nw <?= $keluar > 0 ? 'text-red' : '' ?>"><?= $keluar > 0 ? nominal($keluar) : '' ?></td>
               <td class="table-amount fw-8 c-sec nw"><?= nominal($row['saldo_kumulatif']) ?></td>
+              <?php if ($canEditSp): ?>
               <td class="no-print tc nw">
                 <?php if ($row['modul'] !== 'potongan' && !empty($row['ref_id'])):
                   $editUrl = match($row['modul']) {
@@ -1141,10 +1153,11 @@ include 'header.php';
                   </div>
                 <?php endif; ?>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="kasSpFilterEmptyRow" style="display: none;">
-            <td colspan="9" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+            <td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align: center; padding: 28px; color: var(--text-subtle);">
               Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
             </td>
           </tr>
@@ -1166,7 +1179,9 @@ include 'header.php';
           <td class="table-amount text-blue" style="font-size: 1.05rem;">
             <?= nominal($saldoAkhirPeriode) ?>
           </td>
+          <?php if ($canEditSp): ?>
           <td class="no-print"></td>
+          <?php endif; ?>
         </tr>
       </tfoot>
     </table>

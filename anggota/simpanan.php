@@ -9,8 +9,11 @@ $activePage = 'simpanan';
 require_once __DIR__ . '/header.php';
 
 $anggotaId = $memberProfile['id'];
+$tahunBuku = get_tahun_buku_aktif();
+$startY = $tahunBuku . '-01-01';
+$endY   = $tahunBuku . '-12-31';
 
-// 1. Hitung Saldo per Jenis
+// 1. Hitung Saldo per Jenis (Total posisi saat ini)
 $simpananPokok = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='pokok'")->fetchColumn() ?: 0;
 $simpananWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan='wajib'")->fetchColumn() ?: 0;
 $simpananSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE anggota_id = $anggotaId AND jenis_simpanan IN ('sukarela', 'manasuka')")->fetchColumn() ?: 0;
@@ -19,20 +22,32 @@ $totalSimpanan = $simpananPokok + $simpananWajib + $simpananSukarela;
 // Filter Jenis jika ada
 $filterJenis = $_GET['jenis'] ?? '';
 $sqlFilter = "";
-$params = [$anggotaId];
+$baseParams = [$anggotaId];
 if ($filterJenis === 'sukarela' || $filterJenis === 'manasuka') {
     $sqlFilter = " AND jenis_simpanan IN ('sukarela', 'manasuka')";
 } elseif (!empty($filterJenis)) {
     $sqlFilter = " AND jenis_simpanan = ?";
-    $params[] = $filterJenis;
+    $baseParams[] = $filterJenis;
 }
 
+// Saldo Awal (akumulasi sebelum 1 Januari tahun buku aktif)
+$paramsSaldoAwal = array_merge($baseParams, [$startY]);
+$stmtSaldoAwal = $db->prepare("
+    SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0)
+    FROM simpanan
+    WHERE anggota_id = ? $sqlFilter AND tanggal < ?
+");
+$stmtSaldoAwal->execute($paramsSaldoAwal);
+$saldoAwal = (float)$stmtSaldoAwal->fetchColumn();
+
+// Mutasi hanya pada Tahun Buku aktif (mis. 2026)
+$paramsMutasi = array_merge($baseParams, [$startY, $endY]);
 $stmtMutasi = $db->prepare("
     SELECT * FROM simpanan 
-    WHERE anggota_id = ? $sqlFilter
+    WHERE anggota_id = ? $sqlFilter AND tanggal BETWEEN ? AND ?
     ORDER BY tanggal ASC, id ASC
 ");
-$stmtMutasi->execute($params);
+$stmtMutasi->execute($paramsMutasi);
 $riwayatSimpanan = $stmtMutasi->fetchAll();
 ?>
 
@@ -105,7 +120,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
 <div class="card">
   <div class="card-header no-print">
     <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-      <h3>Buku Mutasi Transaksi Simpanan</h3>
+      <h3>Buku Mutasi Transaksi Simpanan (<?= $tahunBuku ?>)</h3>
       <div style="display: flex; gap: 6px;">
         <a href="simpanan.php" class="btn <?= empty($filterJenis) ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Semua</a>
         <a href="simpanan.php?jenis=pokok" class="btn <?= $filterJenis === 'pokok' ? 'btn-primary' : 'btn-secondary' ?> btn-sm">Pokok</a>
@@ -122,49 +137,63 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
     </div>
   </div>
 
-  <div class="member-table-wrap">
-    <table class="table member-compact-table">
+  <div class="member-table-wrap member-simpanan-table-wrap">
+    <table class="table member-compact-table member-fit-table member-simpanan-table">
       <thead>
         <tr>
           <th style="text-align:center;">Tanggal</th>
-          <th>Jenis Simpanan</th>
-          <th style="text-align:center;">Transaksi</th>
+          <th style="text-align:center;">Simpanan</th>
           <th style="text-align:right;">Debet</th>
           <th style="text-align:right;">Kredit</th>
-          <th style="text-align:right;">Saldo Berjalan</th>
+          <th style="text-align:right;">Saldo</th>
           <th>Keterangan</th>
         </tr>
       </thead>
       <tbody>
+        <?php
+        $runningSaldo = $saldoAwal;
+        $totalDebet = 0.0;
+        $totalKredit = 0.0;
+        ?>
+        <tr style="background: #f8fafc;">
+          <td colspan="4" style="font-weight: 800; color: #334155;">Saldo Awal Tahun Buku <?= $tahunBuku ?></td>
+          <td class="table-amount" style="font-weight: 800; color: #0f172a;"><?= nominal($saldoAwal) ?></td>
+          <td class="col-ket"><small style="color:var(--text-muted);">Saldo s/d 31/12/<?= $tahunBuku - 1 ?></small></td>
+        </tr>
         <?php if (empty($riwayatSimpanan)): ?>
-          <tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-subtle);">Belum ada riwayat transaksi simpanan pada kategori ini.</td></tr>
+          <tr><td colspan="6" style="text-align:center; padding:18px; color:var(--text-subtle);">Belum ada transaksi simpanan pada tahun buku <?= $tahunBuku ?> untuk kategori ini.</td></tr>
         <?php else: ?>
-          <?php 
-          $runningSaldo = 0;
-          foreach ($riwayatSimpanan as $rs): 
+          <?php foreach ($riwayatSimpanan as $rs): 
             $isSetor = ($rs['tipe_transaksi'] === 'setor');
+            $nom = (float)$rs['nominal'];
             if ($isSetor) {
-              $runningSaldo += $rs['nominal'];
+              $runningSaldo += $nom;
+              $totalKredit += $nom;
             } else {
-              $runningSaldo -= $rs['nominal'];
+              $runningSaldo -= $nom;
+              $totalDebet += $nom;
             }
           ?>
             <tr>
               <td style="text-align:center;"><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></td>
-              <td><span class="badge badge-info">Simpanan <?= htmlspecialchars(label_jenis_simpanan($rs['jenis_simpanan'])) ?></span></td>
-              <td style="text-align:center;">
-                <span class="badge <?= $isSetor ? 'badge-success' : 'badge-danger' ?>">
-                  <?= ucfirst($rs['tipe_transaksi']) ?>
-                </span>
-              </td>
-              <td class="table-amount text-red"><?= !$isSetor ? nominal($rs['nominal']) : '0' ?></td>
-              <td class="table-amount text-green"><?= $isSetor ? nominal($rs['nominal']) : '0' ?></td>
+              <td style="text-align:center;"><span class="badge <?= $isSetor ? 'badge-info' : 'badge-danger' ?>"><?= htmlspecialchars(label_jenis_simpanan($rs['jenis_simpanan'])) ?></span></td>
+              <td class="table-amount text-red"><?= !$isSetor ? nominal($nom) : '0' ?></td>
+              <td class="table-amount text-green"><?= $isSetor ? nominal($nom) : '0' ?></td>
               <td class="table-amount" style="font-weight:800;"><?= nominal($runningSaldo) ?></td>
               <td class="col-ket"><small style="color:var(--text-muted);"><?= htmlspecialchars($rs['keterangan'] ?: '-') ?></small></td>
             </tr>
           <?php endforeach; ?>
         <?php endif; ?>
       </tbody>
+      <tfoot>
+        <tr style="background: #ecfdf5; border-top: 2px solid #94a3b8;">
+          <td colspan="2" style="font-weight: 800; text-align: right; color: #065f46;">TOTAL <?= $tahunBuku ?></td>
+          <td class="table-amount text-red" style="font-weight: 800;"><?= nominal($totalDebet) ?></td>
+          <td class="table-amount text-green" style="font-weight: 800;"><?= nominal($totalKredit) ?></td>
+          <td class="table-amount" style="font-weight: 900; color: #047857;"><?= nominal($runningSaldo) ?></td>
+          <td></td>
+        </tr>
+      </tfoot>
     </table>
   </div>
 </div>

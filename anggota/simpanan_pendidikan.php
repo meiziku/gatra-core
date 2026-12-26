@@ -19,7 +19,7 @@ $kolomTenor = [
     ['tahun' => 1, 'bulan' => 12]
 ];
 
-// Cari rekening simpanan pendidikan milik anggota ini
+// Cari rekening simpanan pendidikan milik anggota ini (terbaru di kiri, turun seperti huruf Z)
 $stmtSp = $db->prepare("
     SELECT sp.*, 
            COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) as total_setor_kali,
@@ -28,7 +28,7 @@ $stmtSp = $db->prepare("
     LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
     WHERE sp.anggota_id = ?
     GROUP BY sp.id
-    ORDER BY CASE WHEN sp.status = 'aktif' THEN 0 WHEN sp.status = 'lunas' THEN 1 ELSE 2 END ASC, sp.id DESC
+    ORDER BY sp.tanggal_mulai DESC, sp.id DESC
 ");
 $stmtSp->execute([$anggotaId]);
 $rekeningSpList = $stmtSp->fetchAll(PDO::FETCH_ASSOC);
@@ -75,106 +75,106 @@ if (!empty($rekeningSpList)) {
     </div>
   </div>
 <?php else: ?>
+  <div class="member-cards-grid-2">
   <?php foreach ($rekeningSpList as $sp): 
     $persen = $sp['tenor_bulan'] > 0 ? min(100, round(($sp['total_setor_kali'] / $sp['tenor_bulan']) * 100)) : 0;
-    $sisaBulan = max(0, $sp['tenor_bulan'] - $sp['total_setor_kali']);
     $totalRencana = $sp['setoran_bulanan'] * $sp['tenor_bulan'];
-    $keuntungan = $sp['target_dana'] - $totalRencana;
+    $keuntungan = max(0, $sp['target_dana'] - $totalRencana);
+
+    // Hitung jatuh tempo otomatis bila kolom DB kosong/null
+    $tglJatuhTempo = trim((string)($sp['tanggal_jatuh_tempo'] ?? ''));
+    if ($tglJatuhTempo === '' && !empty($sp['tanggal_mulai']) && (int)$sp['tenor_bulan'] > 0) {
+        try {
+            $dtJt = new DateTime($sp['tanggal_mulai']);
+            $dtJt->modify('+' . (int)$sp['tenor_bulan'] . ' months');
+            $tglJatuhTempo = $dtJt->format('Y-m-d');
+        } catch (Exception $e) {
+            $tglJatuhTempo = '';
+        }
+    }
+    $isComplete = ($persen >= 100);
+    $riwayatRek = $setoranBySp[(int)$sp['id']] ?? [];
+    $collapseId = 'spCollapse_' . (int)$sp['id'];
+    $statusLabel = strtoupper((string)($sp['status'] ?? 'AKTIF'));
   ?>
-    <div class="card" style="margin-bottom: 24px; border: 1px solid #a7f3d0; overflow: hidden;">
-      <div style="background: linear-gradient(135deg, #059669 0%, #047857 100%); color: #fff; padding: 22px 24px;">
-        <div style="display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 14px;">
-          <div>
-            <span style="display: inline-block; background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">
-              Rekening Simpanan Pendidikan
-            </span>
-            <h2 style="margin: 0; font-size: 1.5rem; font-weight: 800;"><?= htmlspecialchars($sp['no_rekening']) ?></h2>
-            <p style="margin: 4px 0 0 0; opacity: 0.9; font-size: 0.85rem;">Mulai: <?= tgl_dmy($sp['tanggal_mulai']) ?> &bull; Jatuh Tempo: <?= tgl_dmy($sp['tanggal_jatuh_tempo']) ?></p>
+    <div class="card member-product-card" style="border: 1px solid #a7f3d0;">
+      <div class="member-product-card-hdr" style="background: linear-gradient(135deg, #059669 0%, #047857 100%);">
+        <div class="member-product-top-row">
+          <div style="min-width: 0;">
+            <span class="member-product-pill">Rekening Simpanan Pendidikan</span>
+            <h2 class="member-product-code"><?= htmlspecialchars($sp['no_rekening']) ?></h2>
+            <p class="member-product-sub">
+              Mulai: <?= tgl_dmy($sp['tanggal_mulai']) ?> &bull; Jatuh Tempo: <?= $tglJatuhTempo !== '' ? tgl_dmy($tglJatuhTempo) : '-' ?>
+            </p>
           </div>
-          <div style="text-align: right;">
-            <div style="font-size: 0.8rem; opacity: 0.85; text-transform: uppercase; letter-spacing: 0.5px;">Target Dana Diterima</div>
-            <div style="font-size: 1.7rem; font-weight: 900; color: #a7f3d0;"><?= rupiah($sp['target_dana']) ?></div>
-            <span class="badge" style="background: #ffffff; color: #047857; font-weight: 700; font-size: 0.75rem; text-transform: uppercase;">
-              Status: <?= htmlspecialchars($sp['status']) ?>
+          <div class="member-product-right">
+            <div class="member-product-right-lbl">Target Dana Diterima</div>
+            <div class="member-product-right-val"><?= rupiah($sp['target_dana']) ?></div>
+            <span class="member-product-status-pill" style="color: #047857;">
+              Status: <?= htmlspecialchars($statusLabel) ?>
             </span>
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px; margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.2); font-size: 0.88rem;">
+        <div class="member-product-metrics-3">
           <div>
-            <div style="opacity: 0.8; font-size: 0.75rem;">Setoran Wajib Bulanan:</div>
-            <strong style="font-size: 1.05rem;"><?= rupiah($sp['setoran_bulanan']) ?> / bln</strong>
+            <div class="member-product-metric-lbl">Setoran Bulanan:</div>
+            <div class="member-product-metric-val"><?= rupiah($sp['setoran_bulanan']) ?> / bln</div>
           </div>
           <div>
-            <div style="opacity: 0.8; font-size: 0.75rem;">Jangka Waktu (Tenor):</div>
-            <strong><?= $sp['tenor_bulan'] ?> Bulan (<?= round($sp['tenor_bulan'] / 12) ?> Thn)</strong>
+            <div class="member-product-metric-lbl">Total Sudah Disetor:</div>
+            <div class="member-product-metric-val"><?= rupiah($sp['total_nominal_terkumpul']) ?></div>
           </div>
           <div>
-            <div style="opacity: 0.8; font-size: 0.75rem;">Total Sudah Disetor:</div>
-            <strong style="font-size: 1.05rem; color: #a7f3d0;"><?= rupiah($sp['total_nominal_terkumpul']) ?></strong>
-          </div>
-          <div>
-            <div style="opacity: 0.8; font-size: 0.75rem;">Keuntungan dari Koperasi:</div>
-            <strong style="color: #fef08a;">+<?= rupiah($keuntungan) ?></strong>
+            <div class="member-product-metric-lbl">Keuntungan dari Koperasi:</div>
+            <div class="member-product-metric-val"><?= rupiah($keuntungan) ?></div>
           </div>
         </div>
       </div>
 
       <!-- Progres Bar -->
-      <div style="padding: 16px 22px; background: #ffffff;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.86rem;">
-          <span style="font-weight: 700; color: var(--secondary);">Progres Simpanan:</span>
-          <span style="font-weight: 800; color: #047857;"><?= $persen ?>% (Bulan ke-<?= $sp['total_setor_kali'] ?> dari <?= $sp['tenor_bulan'] ?> Bulan)</span>
+      <div class="member-product-progress">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.82rem;">
+          <span style="font-weight: 700; color: var(--secondary);">Progres:</span>
+          <span style="font-weight: 800; color: #0f172a;"><?= $persen ?>% (<?= (int)$sp['total_setor_kali'] ?>/<?= (int)$sp['tenor_bulan'] ?>)</span>
         </div>
-        <div style="background: #e2e8f0; height: 9px; border-radius: 6px; overflow: hidden; margin-bottom: 8px;">
-          <div style="background: <?= $persen >= 100 ? '#10b981' : '#3b82f6' ?>; width: <?= $persen ?>%; height: 100%; transition: width 0.3s ease;"></div>
-        </div>
-        <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; color: var(--text-muted);">
-          <span>Tersisa <strong><?= $sisaBulan ?> bulan setoran</strong> lagi</span>
-          <span>Setoran melalui: Tunai, Transfer Bank, Potong Gaji, atau Potong TPP</span>
+        <div style="background: #e2e8f0; height: 7px; border-radius: 6px; overflow: hidden;">
+          <div style="background: <?= $isComplete ? '#10b981' : '#3b82f6' ?>; width: <?= $persen ?>%; height: 100%; border-radius: 6px; transition: width 0.3s ease;"></div>
         </div>
       </div>
 
-      <!-- Collapse Riwayat Pembayaran Setoran Pendidikan Per Rekening -->
-      <?php
-        $riwayatRek = $setoranBySp[(int)$sp['id']] ?? [];
-        $collapseId = 'spCollapse_' . (int)$sp['id'];
-      ?>
+      <!-- Collapse Riwayat Simpanan (4 kolom fit header) -->
       <button type="button" class="member-collapse-toggle no-print" aria-expanded="false" onclick="toggleMemberCollapse('<?= $collapseId ?>', this)">
-        <span style="display: inline-flex; align-items: center; gap: 8px;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: #059669;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-          Riwayat Pembayaran Setoran Pendidikan Anda
-          <span class="badge badge-info" style="font-size: 0.72rem;"><?= count($riwayatRek) ?> Transaksi</span>
+        <span style="display: inline-flex; align-items: center; gap: 7px;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: #64748b;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          Riwayat Simpanan
         </span>
-        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 700; color: #059669;">
+        <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; color: #64748b;">
           <span class="collapse-lbl-text">Lihat Detail</span>
           <svg class="member-collapse-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/></svg>
         </span>
       </button>
       <div id="<?= $collapseId ?>" class="member-collapse-body">
         <div class="member-table-wrap">
-          <table class="table member-compact-table">
+          <table class="table member-compact-table member-fit-table">
             <thead>
               <tr>
-                <th style="text-align: center;">Tanggal Bayar</th>
+                <th style="text-align: center;">Tanggal</th>
                 <th style="text-align: center;">Bulan Ke</th>
                 <th style="text-align: right;">Nominal</th>
-                <th>Keterangan</th>
-                <th>Petugas</th>
+                <th style="text-align: right;">Akumulasi</th>
               </tr>
             </thead>
             <tbody>
               <?php if (empty($riwayatRek)): ?>
-                <tr><td colspan="5" style="text-align: center; padding: 18px; color: var(--text-subtle);">Belum ada catatan setoran masuk untuk rekening ini.</td></tr>
+                <tr><td colspan="4" style="text-align: center; padding: 16px; color: var(--text-subtle);">Belum ada catatan setoran masuk untuk rekening ini.</td></tr>
               <?php else: ?>
-                <?php foreach ($riwayatRek as $r):
-                  $ketRaw = trim($r['keterangan'] ?? '');
-                  $catRaw = trim($r['catatan'] ?? '');
-                  $ketParts = [];
-                  if ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) $ketParts[] = $ketRaw;
-                  if ($catRaw !== '') $ketParts[] = $catRaw;
-                  $ketGabung = !empty($ketParts) ? implode(' - ', $ketParts) : '-';
-                  $isNeg = (float)$r['nominal'] < 0;
+                <?php
+                  $akumulasi = 0.0;
+                  foreach ($riwayatRek as $r):
+                    $nomVal = (float)$r['nominal'];
+                    $akumulasi += $nomVal;
+                    $isNeg = $nomVal < 0;
                 ?>
                   <tr>
                     <td style="text-align: center;"><?= tgl_dmy($r['tanggal_bayar']) ?></td>
@@ -185,19 +185,8 @@ if (!empty($rekeningSpList)) {
                         <span class="badge badge-info">Ke-<?= (int)$r['setoran_ke'] ?></span>
                       <?php endif; ?>
                     </td>
-                    <td class="table-amount" style="font-weight: 800; color: <?= $isNeg ? '#dc2626' : '#047857' ?>;"><?= nominal($r['nominal']) ?></td>
-                    <td class="col-ket">
-                      <?php if ($ketRaw === 'TF' && $catRaw === ''): ?>
-                        <span class="badge badge-info">TF</span>
-                      <?php elseif ($ketRaw === 'Gaji' && $catRaw === ''): ?>
-                        <span class="badge badge-warning">Gaji</span>
-                      <?php elseif ($ketRaw === 'TPP' && $catRaw === ''): ?>
-                        <span class="badge badge-purple" style="background:#f3e8ff; color:#7e22ce;">TPP</span>
-                      <?php else: ?>
-                        <span><?= htmlspecialchars($ketGabung) ?></span>
-                      <?php endif; ?>
-                    </td>
-                    <td><small style="color: var(--text-muted);"><?= htmlspecialchars($r['petugas'] ?? 'Admin') ?></small></td>
+                    <td class="table-amount" style="font-weight: 700; color: <?= $isNeg ? '#dc2626' : '#047857' ?>;"><?= nominal($nomVal) ?></td>
+                    <td class="table-amount" style="font-weight: 800; color: #0f172a;"><?= nominal($akumulasi) ?></td>
                   </tr>
                 <?php endforeach; ?>
               <?php endif; ?>
@@ -207,6 +196,7 @@ if (!empty($rekeningSpList)) {
       </div>
     </div>
   <?php endforeach; ?>
+  </div>
 <?php endif; ?>
 
 <!-- Kalkulator Simulasi Interaktif & Tabel Matriks Resmi -->
@@ -254,7 +244,7 @@ if (!empty($rekeningSpList)) {
       </div>
 
       <div class="form-group" style="margin: 0;">
-        <label class="form-label" style="font-weight: 700; color: #1e3a8a;">Keuntungan / Bunga Diterima:</label>
+        <label class="form-label" style="font-weight: 700; color: #1e3a8a;">Keuntungan / Jasa Diterima:</label>
         <div id="simHasilKeuntungan" style="font-size: 1.1rem; font-weight: 800; color: #1d4ed8; background: #ffffff; padding: 9px 14px; border-radius: 8px; border: 1px solid #bfdbfe;">
           Rp 0
         </div>

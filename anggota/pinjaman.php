@@ -11,7 +11,7 @@ require_once __DIR__ . '/header.php';
 
 $anggotaId = $memberProfile['id'];
 
-// Ambil seluruh kontrak pinjaman milik anggota ini (Berjalan dulu, lalu Lunas)
+// Ambil seluruh kontrak pinjaman milik anggota ini (terbaru di kiri, turun seperti huruf Z)
 $stmtPinj = $db->prepare("
     SELECT p.*,
            COALESCE(SUM(a.jumlah_bayar), 0) as total_dibayar,
@@ -22,8 +22,7 @@ $stmtPinj = $db->prepare("
     LEFT JOIN angsuran a ON p.id = a.pinjaman_id
     WHERE p.anggota_id = ?
     GROUP BY p.id
-    ORDER BY CASE WHEN p.status = 'berjalan' THEN 0 ELSE 1 END ASC,
-             COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) DESC,
+    ORDER BY COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) DESC,
              p.id DESC
 ");
 $stmtPinj->execute([$anggotaId]);
@@ -111,6 +110,7 @@ if (!empty($pinjamanList)) {
     </button>
   </div>
 
+  <div class="member-cards-grid-2">
   <?php foreach ($pinjamanList as $p):
     $plafon       = (float)$p['jumlah_pinjaman'];
     $pokokDibayar = (float)$p['pokok_dibayar'];
@@ -128,102 +128,84 @@ if (!empty($pinjamanList)) {
     $statusBadgeC = $isLunas ? '#047857' : '#b45309';
     $statusTxt    = $isLunas ? 'LUNAS' : 'BERJALAN';
   ?>
-    <div class="card" style="margin-bottom: 20px; border: 1px solid <?= $borderClr ?>; overflow: hidden;">
+    <div class="card member-product-card" style="border: 1px solid <?= $borderClr ?>;">
       <!-- Header Kartu Kontrak Pinjaman -->
-      <div style="background: <?= $hdrBg ?>; color: #fff; padding: 20px 22px;">
-        <div style="display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 14px;">
-          <div>
-            <span style="display: inline-block; background: rgba(255,255,255,0.2); padding: 3px 10px; border-radius: 20px; font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px;">
-              Kontrak Pinjaman Anggota
-            </span>
-            <h2 style="margin: 0; font-size: 1.45rem; font-weight: 800;"><?= htmlspecialchars($p['no_pinjaman']) ?></h2>
-            <p style="margin: 4px 0 0 0; opacity: 0.9; font-size: 0.84rem;">
+      <div class="member-product-card-hdr" style="background: <?= $hdrBg ?>;">
+        <div class="member-product-top-row">
+          <div style="min-width: 0;">
+            <span class="member-product-pill">Kontrak Pinjaman Anggota</span>
+            <h2 class="member-product-code"><?= htmlspecialchars($p['no_pinjaman']) ?></h2>
+            <p class="member-product-sub">
               Pencairan: <?= tgl_dmy($tglCair) ?>
-              <?php if (!empty($p['keterangan']) && strcasecmp(trim($p['keterangan']), 'Langsung') !== 0): ?>
-                &bull; <?= htmlspecialchars($p['keterangan']) ?>
-              <?php endif; ?>
             </p>
           </div>
-          <div style="text-align: right;">
-            <div style="font-size: 0.78rem; opacity: 0.85; text-transform: uppercase; letter-spacing: 0.5px;">Sisa Pokok Pinjaman</div>
-            <div style="font-size: 1.65rem; font-weight: 900; color: <?= $isLunas ? '#a7f3d0' : '#fef08a' ?>;"><?= rupiah($sisaPokok) ?></div>
-            <span class="badge" style="background: #ffffff; color: <?= $statusBadgeC ?>; font-weight: 700; font-size: 0.74rem; text-transform: uppercase;">
+          <div class="member-product-right">
+            <div class="member-product-right-lbl">Sisa Pokok Pinjaman</div>
+            <div class="member-product-right-val"><?= rupiah($sisaPokok) ?></div>
+            <span class="member-product-status-pill" style="color: <?= $statusBadgeC ?>; background: <?= $isLunas ? '#ffffff' : '#fef3c7' ?>;">
               Status: <?= $statusTxt ?>
             </span>
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 14px; margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.2); font-size: 0.86rem;">
-          <div>
-            <div style="opacity: 0.8; font-size: 0.74rem;">Plafon Pinjaman:</div>
-            <strong style="font-size: 1.02rem;"><?= rupiah($plafon) ?></strong>
+        <div class="member-product-metrics-3 member-pinj-metrics-3">
+          <div class="pinj-m-plafon">
+            <div class="member-product-metric-lbl">Plafon Pinjaman:</div>
+            <div class="member-product-metric-val"><?= rupiah($plafon) ?></div>
           </div>
-          <div>
-            <div style="opacity: 0.8; font-size: 0.74rem;">Angsuran / Bulan:</div>
-            <strong style="font-size: 1.02rem;"><?= rupiah($p['total_angsuran_bulanan']) ?></strong>
-            <div style="opacity: 0.8; font-size: 0.71rem;">Pokok <?= nominal($p['angsuran_pokok']) ?> + Bunga <?= nominal($p['angsuran_bunga']) ?></div>
+          <div class="pinj-m-angsuran">
+            <div class="member-product-metric-lbl">Angsuran/Bulan:</div>
+            <div class="member-product-metric-val pinj-angsuran-oneline">Pokok <?= nominal($p['angsuran_pokok']) ?> + Jasa <?= nominal($p['angsuran_bunga']) ?></div>
           </div>
-          <div>
-            <div style="opacity: 0.8; font-size: 0.74rem;">Tenor &amp; Suku Bunga:</div>
-            <strong><?= (int)$p['lama_bulan'] ?> Bulan (<?= rtrim(rtrim(number_format((float)$p['bunga_persen'], 2, ',', '.'), '0'), ',') ?>% / bln)</strong>
-          </div>
-          <div>
-            <div style="opacity: 0.8; font-size: 0.74rem;">Pokok Sudah Terbayar:</div>
-            <strong style="font-size: 1.02rem; color: #a7f3d0;"><?= rupiah($pokokDibayar) ?></strong>
+          <div class="pinj-m-tenor">
+            <div class="member-product-metric-lbl">Tenor &amp; Jasa:</div>
+            <div class="member-product-metric-val"><?= (int)$p['lama_bulan'] ?> Bulan (<?= rtrim(rtrim(number_format((float)$p['bunga_persen'], 2, ',', '.'), '0'), ',') ?>% / bln)</div>
           </div>
         </div>
       </div>
 
       <!-- Progres Pelunasan -->
-      <div style="padding: 15px 22px; background: #ffffff;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.85rem;">
-          <span style="font-weight: 700; color: var(--secondary);">Progres Pelunasan Pokok:</span>
-          <span style="font-weight: 800; color: <?= $isLunas ? '#047857' : '#1d4ed8' ?>;"><?= $persen ?>% (<?= (int)$p['angsuran_terbayar'] ?>x Pembayaran dari Tenor <?= (int)$p['lama_bulan'] ?> Bln)</span>
+      <div class="member-product-progress">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 0.82rem;">
+          <span style="font-weight: 700; color: var(--secondary);">Progres:</span>
+          <span style="font-weight: 800; color: #0f172a;"><?= $persen ?>% (<?= (int)$p['angsuran_terbayar'] ?>/<?= (int)$p['lama_bulan'] ?>)</span>
         </div>
-        <div style="background: #e2e8f0; height: 9px; border-radius: 6px; overflow: hidden; margin-bottom: 8px;">
-          <div style="background: <?= $isLunas ? '#10b981' : '#3b82f6' ?>; width: <?= $persen ?>%; height: 100%; transition: width 0.3s ease;"></div>
-        </div>
-        <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; color: var(--text-muted);">
-          <span>Total Bunga Terbayar: <strong><?= rupiah($p['bunga_dibayar']) ?></strong></span>
-          <span>Total Masuk (Pokok + Bunga): <strong><?= rupiah($p['total_dibayar']) ?></strong></span>
+        <div style="background: #e2e8f0; height: 7px; border-radius: 6px; overflow: hidden;">
+          <div style="background: <?= $isLunas ? '#10b981' : '#3b82f6' ?>; width: <?= $persen ?>%; height: 100%; border-radius: 6px; transition: width 0.3s ease;"></div>
         </div>
       </div>
 
-      <!-- Collapse Riwayat Pembayaran Angsuran Per Kontrak -->
+      <!-- Collapse Riwayat Angsuran (tanpa kolom Keterangan, fit header) -->
       <button type="button" class="member-collapse-toggle no-print" aria-expanded="false" onclick="toggleMemberCollapse('<?= $collapseId ?>', this)">
-        <span style="display: inline-flex; align-items: center; gap: 8px;">
-          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: <?= $isLunas ? '#059669' : '#1d4ed8' ?>;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-          Riwayat Pembayaran Angsuran Anda
-          <span class="badge <?= $isLunas ? 'badge-success' : 'badge-info' ?>" style="font-size: 0.72rem;"><?= count($riwayatAngs) ?> Pembayaran</span>
+        <span style="display: inline-flex; align-items: center; gap: 7px;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: #64748b;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+          Riwayat Angsuran
         </span>
-        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 700; color: <?= $isLunas ? '#059669' : '#1d4ed8' ?>;">
+        <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; color: #64748b;">
           <span class="collapse-lbl-text">Lihat Detail</span>
           <svg class="member-collapse-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M19 9l-7 7-7-7"/></svg>
         </span>
       </button>
       <div id="<?= $collapseId ?>" class="member-collapse-body">
         <div class="member-table-wrap">
-          <table class="table member-compact-table">
+          <table class="table member-compact-table member-fit-table">
             <thead>
               <tr>
                 <th style="text-align: center;">Ke</th>
                 <th style="text-align: center;">Tanggal</th>
                 <th style="text-align: right;">Pokok</th>
-                <th style="text-align: right;">Bunga</th>
+                <th style="text-align: right;">Jasa</th>
                 <th style="text-align: right;">Sisa Pokok</th>
-                <th>Keterangan</th>
               </tr>
             </thead>
             <tbody>
               <?php if (empty($riwayatAngs)): ?>
-                <tr><td colspan="6" style="text-align: center; padding: 18px; color: var(--text-subtle);">Belum ada riwayat pembayaran angsuran untuk kontrak ini.</td></tr>
+                <tr><td colspan="5" style="text-align: center; padding: 16px; color: var(--text-subtle);">Belum ada riwayat pembayaran angsuran untuk kontrak ini.</td></tr>
               <?php else: ?>
                 <?php
                   $sisaRun = $plafon;
                   foreach ($riwayatAngs as $ag):
                     $sisaRun -= (float)$ag['angsuran_pokok'];
-                    $ketClean = trim((string)($ag['keterangan'] ?? ''));
-                    if (strcasecmp($ketClean, 'Langsung') === 0 || $ketClean === '') $ketClean = '-';
                 ?>
                   <tr>
                     <td style="text-align: center;"><span class="badge badge-info">#<?= (int)$ag['angsuran_ke'] ?></span></td>
@@ -231,7 +213,6 @@ if (!empty($pinjamanList)) {
                     <td class="table-amount" style="font-weight: 700;"><?= nominal($ag['angsuran_pokok']) ?></td>
                     <td class="table-amount"><?= nominal($ag['angsuran_bunga']) ?></td>
                     <td class="table-amount" style="font-weight: 700; color: <?= $sisaRun > 0 ? '#b45309' : '#047857' ?>;"><?= nominal($sisaRun) ?></td>
-                    <td class="col-ket"><small style="color: var(--text-muted);"><?= htmlspecialchars($ketClean) ?></small></td>
                   </tr>
                 <?php endforeach; ?>
               <?php endif; ?>
@@ -241,6 +222,7 @@ if (!empty($pinjamanList)) {
       </div>
     </div>
   <?php endforeach; ?>
+  </div>
 <?php endif; ?>
 
 <script>

@@ -4,7 +4,7 @@
  * Mendukung MySQL dan SQLite secara transparan
  */
 
-define('GATRA_SCHEMA_VERSION', '5');
+define('GATRA_SCHEMA_VERSION', '6');
 
 function initialize_database($pdo) {
     // Fast path: jika sesi sudah memverifikasi versi skema saat ini, 0 query!
@@ -38,6 +38,17 @@ function initialize_database($pdo) {
             // Pastikan kolom asuransi sudah ada di tabel pinjaman
             try {
                 $pdo->exec("ALTER TABLE pinjaman ADD COLUMN asuransi DECIMAL(15,2) DEFAULT 0");
+            } catch (Exception $e) {}
+
+            // Pastikan kolom role pada tabel users mendukung multi-level admin (super_admin, bendahara, bendahara_sp, pengurus)
+            $drv = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            if ($drv === 'mysql') {
+                try {
+                    $pdo->exec("ALTER TABLE `users` MODIFY COLUMN `role` VARCHAR(30) NOT NULL");
+                } catch (Exception $e) {}
+            }
+            try {
+                $pdo->exec("UPDATE users SET role = 'super_admin' WHERE role = 'admin'");
             } catch (Exception $e) {}
 
             // Pastikan tabel pengaturan tersedia dan terisi
@@ -157,7 +168,7 @@ function initialize_database($pdo) {
                 `id` INT AUTO_INCREMENT PRIMARY KEY,
                 `username` VARCHAR(50) UNIQUE NOT NULL,
                 `password` VARCHAR(255) NOT NULL,
-                `role` ENUM('admin', 'anggota') NOT NULL,
+                `role` VARCHAR(30) NOT NULL,
                 `nama_lengkap` VARCHAR(100) NOT NULL,
                 `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -246,7 +257,7 @@ function initialize_database($pdo) {
 function seed_initial_data($pdo) {
     // 1. Akun Admin Utama
     $passAdmin = password_hash('admin123', PASSWORD_DEFAULT);
-    $stmt = $pdo->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, 'admin', ?)");
+    $stmt = $pdo->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, 'super_admin', ?)");
     $stmt->execute(['admin', $passAdmin, 'Administrator Utama']);
 
     // Pastikan tabel pengaturan diinisialisasi

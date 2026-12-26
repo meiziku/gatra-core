@@ -263,7 +263,7 @@ $todayYmd = min(date('Y-m-d'), $endY);
 $tsRef = strtotime($todayYmd);
 $ymRef = ((int)date('Y', $tsRef)) * 12 + (int)date('n', $tsRef);
 
-// Pinjaman Macet: status berjalan, sisa pokok > 0, tidak ada bayar >= 2 bulan terakhir atau lewat jatuh tempo
+// Pinjaman Macet: anggota aktif, status berjalan, sisa pokok > 0, tidak ada bayar >= 2 bulan terakhir atau lewat jatuh tempo
 $rowsPinjAktif = $db->query("
     SELECT p.id, p.no_pinjaman, p.jumlah_pinjaman, p.lama_bulan,
            COALESCE(p.tanggal_pencairan, p.tanggal_pengajuan) AS tgl_cair,
@@ -273,7 +273,7 @@ $rowsPinjAktif = $db->query("
     FROM pinjaman p
     JOIN anggota a ON p.anggota_id = a.id
     LEFT JOIN angsuran ag ON p.id = ag.pinjaman_id AND ag.jumlah_bayar > 0
-    WHERE p.status = 'berjalan'
+    WHERE p.status = 'berjalan' AND a.status = 'aktif'
     GROUP BY p.id
     ORDER BY a.nama ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
@@ -308,7 +308,7 @@ foreach ($rowsPinjAktif as $rp) {
 }
 usort($pinjamanMacet, fn($a, $b) => ($b['diff_bln'] <=> $a['diff_bln']) ?: ($b['sisa'] <=> $a['sisa']));
 
-// Simpanan Pendidikan Macet: status aktif, belum mencapai tenor, tidak setor >= 2 bln atau tertinggal >= 2 bln dari jadwal
+// Simpanan Pendidikan Macet: anggota aktif, status aktif, belum mencapai tenor, tidak setor >= 2 bln atau tertinggal >= 2 bln dari jadwal
 $rowsSpAktif = $db->query("
     SELECT sp.id, sp.no_rekening, sp.tenor_bulan, sp.setoran_bulanan, sp.tanggal_mulai,
            a.nama AS nama_anggota, a.no_anggota,
@@ -317,7 +317,7 @@ $rowsSpAktif = $db->query("
     FROM simpanan_pendidikan sp
     JOIN anggota a ON sp.anggota_id = a.id
     LEFT JOIN simpanan_pendidikan_setoran sps ON sp.id = sps.simpanan_pendidikan_id
-    WHERE sp.status = 'aktif'
+    WHERE sp.status = 'aktif' AND a.status = 'aktif'
     GROUP BY sp.id
     ORDER BY a.nama ASC
 ")->fetchAll(PDO::FETCH_ASSOC);

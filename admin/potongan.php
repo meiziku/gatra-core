@@ -8,6 +8,11 @@ require_once __DIR__ . '/../config/helper.php';
 require_once __DIR__ . '/../config/xlsx_helper.php';
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'potongan.php');
+}
+
 $currentUser = current_user();
 
 // Ambil Tahun Buku dari Pengaturan Data Koperasi
@@ -1308,6 +1313,7 @@ require_once __DIR__ . '/header.php';
       </div>
       <div class="pot-header-actions">
         <input type="text" id="potonganQuickSearch" class="form-control" style="width: 180px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari nama, jenis, keterangan...">
+        <?php if ($canEditSp): ?>
         <a href="potongan.php?download_template=xlsx" class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff; color: var(--secondary);" title="Unduh Template Excel (.xlsx)">
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           Template
@@ -1328,6 +1334,7 @@ require_once __DIR__ . '/header.php';
           <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
           Angsuran
         </button>
+        <?php endif; ?>
       </div>
     </div>
 
@@ -1505,12 +1512,14 @@ require_once __DIR__ . '/header.php';
           </th>
           <th style="text-align: right; width: 1%; white-space: nowrap;">Nominal</th>
           <th style="width: 16%;">Keterangan</th>
+          <?php if ($canEditSp): ?>
           <th style="width: 1%; text-align: center; white-space: nowrap;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listPotongan)): ?>
-          <tr><td colspan="8" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
+          <tr><td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
         <?php else: ?>
           <?php foreach ($listPotongan as $row):
             $jenisFilterVal = match($row['modul']) {
@@ -1566,16 +1575,18 @@ require_once __DIR__ . '/header.php';
                   <div class="c-mut" style="font-size:.75rem;margin-top:3px"><?= htmlspecialchars($row['catatan']) ?></div>
                 <?php endif; ?>
               </td>
+              <?php if ($canEditSp): ?>
               <td class="tc nw">
                 <div class="act-grp">
                   <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Potongan"><svg class="ico"><use href="#i-edit"/></svg></button>
                   <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Potongan"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="potonganFilterEmptyRow" style="display: none;">
-            <td colspan="8" style="text-align: center; padding: 28px; color: var(--text-subtle);">
+            <td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align: center; padding: 28px; color: var(--text-subtle);">
               Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
             </td>
           </tr>

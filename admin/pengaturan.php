@@ -11,8 +11,125 @@ require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
 $tab = $_GET['tab'] ?? 'koperasi';
-if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'tutup_buku', 'backup'])) {
+if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'tutup_buku', 'backup', 'admin'])) {
     $tab = 'koperasi';
+}
+$canEditPengaturan = can_edit('pengaturan');
+
+// Kunci seluruh mutasi & aksi sensitif Pengaturan hanya untuk Super Admin
+if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array($_GET['action'], ['download_sqlite', 'download_backup'], true))) {
+    require_can_edit('pengaturan', 'pengaturan.php?tab=' . urlencode($tab));
+}
+
+// =========================================================================
+// 0. HANDLE POST: KELOLA ADMINISTRATOR (SUPER ADMIN ONLY)
+// =========================================================================
+$validAdminRoles = ['super_admin', 'bendahara', 'bendahara_sp', 'pengurus'];
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'add_admin') {
+    $uName = trim($_POST['username'] ?? '');
+    $uNama = trim($_POST['nama_lengkap'] ?? '');
+    $uRole = trim($_POST['role'] ?? 'pengurus');
+    $uPass = (string)($_POST['password'] ?? '');
+
+    if ($uName === '' || $uNama === '' || !in_array($uRole, $validAdminRoles, true)) {
+        set_flash('error', 'Username, Nama Lengkap, dan Level Akses wajib diisi dengan benar.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    if (strlen($uPass) < 6) {
+        set_flash('error', 'Kata sandi administrator minimal 6 karakter.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    $stDup = $db->prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1");
+    $stDup->execute([$uName]);
+    if ($stDup->fetch()) {
+        set_flash('error', 'Username "' . htmlspecialchars($uName) . '" sudah digunakan oleh akun lain.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    $hash = password_hash($uPass, PASSWORD_DEFAULT);
+    $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, ?, ?)")
+       ->execute([$uName, $hash, $uRole, $uNama]);
+    set_flash('success', 'Akun administrator <strong>' . htmlspecialchars($uNama) . '</strong> (' . admin_role_label($uRole) . ') berhasil ditambahkan.');
+    redirect('pengaturan.php?tab=admin');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_admin') {
+    $uid   = (int)($_POST['user_id'] ?? 0);
+    $uName = trim($_POST['username'] ?? '');
+    $uNama = trim($_POST['nama_lengkap'] ?? '');
+    $uRole = trim($_POST['role'] ?? 'pengurus');
+    $uPass = (string)($_POST['password'] ?? '');
+
+    $stOld = $db->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
+    $stOld->execute([$uid]);
+    $oldUser = $stOld->fetch();
+
+    if (!$oldUser || !is_admin_role($oldUser['role'])) {
+        set_flash('error', 'Akun administrator tidak ditemukan.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    if ($uName === '' || $uNama === '' || !in_array($uRole, $validAdminRoles, true)) {
+        set_flash('error', 'Username, Nama Lengkap, dan Level Akses wajib diisi dengan benar.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    $stDup = $db->prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ? LIMIT 1");
+    $stDup->execute([$uName, $uid]);
+    if ($stDup->fetch()) {
+        set_flash('error', 'Username "' . htmlspecialchars($uName) . '" sudah digunakan oleh akun lain.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    // Cegah menurunkan level Super Admin terakhir
+    if (normalize_admin_role($oldUser['role']) === 'super_admin' && $uRole !== 'super_admin') {
+        $superCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE role IN ('admin', 'super_admin')")->fetchColumn();
+        if ($superCount <= 1) {
+            set_flash('error', 'Tidak dapat mengubah level Super Admin terakhir. Minimal harus ada 1 akun Super Admin.');
+            redirect('pengaturan.php?tab=admin');
+        }
+    }
+    if ($uPass !== '') {
+        if (strlen($uPass) < 6) {
+            set_flash('error', 'Kata sandi baru minimal 6 karakter.');
+            redirect('pengaturan.php?tab=admin');
+        }
+        $hash = password_hash($uPass, PASSWORD_DEFAULT);
+        $db->prepare("UPDATE users SET username = ?, nama_lengkap = ?, role = ?, password = ? WHERE id = ?")
+           ->execute([$uName, $uNama, $uRole, $hash, $uid]);
+    } else {
+        $db->prepare("UPDATE users SET username = ?, nama_lengkap = ?, role = ? WHERE id = ?")
+           ->execute([$uName, $uNama, $uRole, $uid]);
+    }
+    if ($uid === (int)($_SESSION['user_id'] ?? 0)) {
+        $_SESSION['username'] = $uName;
+        $_SESSION['nama_lengkap'] = $uNama;
+        $_SESSION['role'] = $uRole;
+    }
+    set_flash('success', 'Data administrator <strong>' . htmlspecialchars($uNama) . '</strong> berhasil diperbarui.');
+    redirect('pengaturan.php?tab=admin');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_admin') {
+    $uid = (int)($_POST['user_id'] ?? 0);
+    if ($uid === (int)($_SESSION['user_id'] ?? 0)) {
+        set_flash('error', 'Anda tidak dapat menghapus akun Anda sendiri yang sedang login.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    $stOld = $db->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
+    $stOld->execute([$uid]);
+    $oldUser = $stOld->fetch();
+    if (!$oldUser || !is_admin_role($oldUser['role'])) {
+        set_flash('error', 'Akun administrator tidak ditemukan.');
+        redirect('pengaturan.php?tab=admin');
+    }
+    if (normalize_admin_role($oldUser['role']) === 'super_admin') {
+        $superCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE role IN ('admin', 'super_admin')")->fetchColumn();
+        if ($superCount <= 1) {
+            set_flash('error', 'Tidak dapat menghapus Super Admin terakhir.');
+            redirect('pengaturan.php?tab=admin');
+        }
+    }
+    $db->prepare("DELETE FROM users WHERE id = ?")->execute([$uid]);
+    set_flash('success', 'Akun administrator <strong>' . htmlspecialchars($oldUser['nama_lengkap']) . '</strong> berhasil dihapus.');
+    redirect('pengaturan.php?tab=admin');
 }
 
 // =========================================================================
@@ -605,10 +722,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         }
 
         // Pastikan minimal akun admin tetap ada jika users kosong
-        $adminCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        $adminCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE role IN ('admin', 'super_admin')")->fetchColumn();
         if ($adminCount === 0) {
             $defaultPass = password_hash('admin123', PASSWORD_DEFAULT);
-            $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES ('admin', ?, 'admin', 'Administrator Koperasi')")->execute([$defaultPass]);
+            $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES ('admin', ?, 'super_admin', 'Administrator Koperasi')")->execute([$defaultPass]);
         }
 
         // Aktifkan kembali foreign key
@@ -711,15 +828,47 @@ require_once __DIR__ . '/header.php';
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
         Backup & Restore
       </a>
+
+      <!-- Tab 7: Administrator -->
+      <a href="pengaturan.php?tab=admin" class="btn <?= $tab === 'admin' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
+        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
+        Administrator
+      </a>
     </div>
 
-    <div>
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <?php if (!$canEditPengaturan): ?>
+        <span class="badge badge-warning" style="font-size: 0.78rem; padding: 6px 12px;">
+          Mode Lihat Saja (<?= htmlspecialchars(admin_role_label()) ?>)
+        </span>
+      <?php endif; ?>
       <span class="badge badge-info" style="font-size: 0.8rem; padding: 6px 12px;">
         Tahun Buku Aktif: <?= htmlspecialchars($koperasi['tahun_buku'] ?? date('Y')) ?>
       </span>
     </div>
   </div>
 </div>
+
+<?php if (!$canEditPengaturan): ?>
+<style>
+  #pengaturanContentWrap button[type="submit"],
+  #pengaturanContentWrap button[onclick*="add"],
+  #pengaturanContentWrap button[onclick*="Add"],
+  #pengaturanContentWrap button[onclick*="remove"],
+  #pengaturanContentWrap button[onclick*="Remove"],
+  #pengaturanContentWrap button[onclick*="hapus"],
+  #pengaturanContentWrap button[onclick*="Hapus"],
+  #pengaturanContentWrap button[onclick*="confirm"],
+  #pengaturanContentWrap button[onclick*="Confirm"],
+  #pengaturanContentWrap button[onclick*="openModal"],
+  #pengaturanContentWrap a[href*="download_sqlite"],
+  #pengaturanContentWrap a[href*="download_backup"],
+  #pengaturanContentWrap #formRestoreBackup {
+    display: none !important;
+  }
+</style>
+<?php endif; ?>
+<div id="pengaturanContentWrap">
 
 <?php if ($tab === 'koperasi'): ?>
   <!-- =========================================================================
@@ -2432,6 +2581,312 @@ require_once __DIR__ . '/header.php';
     document.getElementById('formRestoreBackup').submit();
   }
   </script>
+
+<?php elseif ($tab === 'admin'): ?>
+  <!-- =========================================================================
+       TAB 7: KELOLA ADMINISTRATOR & LEVEL AKSES
+       ========================================================================= -->
+  <?php
+  $adminUsers = $db->query("
+      SELECT id, username, nama_lengkap, role, created_at
+      FROM users
+      WHERE role IN ('admin', 'super_admin', 'bendahara', 'bendahara_sp', 'pengurus')
+      ORDER BY
+        CASE
+          WHEN role IN ('admin', 'super_admin') THEN 1
+          WHEN role = 'bendahara' THEN 2
+          WHEN role = 'bendahara_sp' THEN 3
+          WHEN role = 'pengurus' THEN 4
+          ELSE 5
+        END ASC,
+        nama_lengkap ASC
+  ")->fetchAll(PDO::FETCH_ASSOC);
+
+  $roleBadgeStyle = [
+      'super_admin'  => 'background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe;',
+      'bendahara'    => 'background:#dbeafe; color:#1d4ed8; border:1px solid #bfdbfe;',
+      'bendahara_sp' => 'background:#d1fae5; color:#047857; border:1px solid #a7f3d0;',
+      'pengurus'     => 'background:#fef3c7; color:#b45309; border:1px solid #fde68a;',
+  ];
+  $roleAccessDesc = [
+      'super_admin'  => 'Akses penuh: dapat melihat & mengedit seluruh modul termasuk Pengaturan',
+      'bendahara'    => 'Lihat semua • Dapat edit Buku Kas & Bank serta Data Anggota • Tidak dapat edit Transaksi Keuangan SP & Pengaturan',
+      'bendahara_sp' => 'Lihat semua • Dapat edit Transaksi Keuangan SP serta Data Anggota • Tidak dapat edit Buku Kas & Bank & Pengaturan',
+      'pengurus'     => 'Hanya lihat (read-only) untuk seluruh halaman, tanpa tombol input/edit/hapus',
+  ];
+  ?>
+
+  <div class="card" style="margin-bottom: 20px;">
+    <div class="card-header">
+      <div>
+        <h3 style="margin: 0; font-weight: 800;">Daftar Akun Administrator</h3>
+        <p style="margin: 2px 0 0; font-size: 0.8rem; color: var(--text-muted);">
+          Kelola akun pengelola website berdasarkan level: Super Admin, Bendahara, Bendahara SP, dan Pengurus
+        </p>
+      </div>
+      <?php if ($canEditPengaturan): ?>
+        <button type="button" class="btn btn-primary btn-sm" onclick="openModal('modalAddAdmin')" style="font-weight: 700;">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Tambah Administrator
+        </button>
+      <?php endif; ?>
+    </div>
+    <div class="table-responsive">
+      <table class="table">
+        <thead>
+          <tr>
+            <th style="width: 48px; text-align: center;">No</th>
+            <th>Username</th>
+            <th>Nama Lengkap</th>
+            <th>Level Akses</th>
+            <th>Ringkasan Izin</th>
+            <th style="width: 115px; text-align: center;">Dibuat</th>
+            <?php if ($canEditPengaturan): ?>
+              <th style="width: 110px; text-align: center;">Aksi</th>
+            <?php endif; ?>
+          </tr>
+        </thead>
+        <tbody>
+          <?php foreach ($adminUsers as $idx => $au):
+            $normRole = normalize_admin_role($au['role']);
+            $bStyle = $roleBadgeStyle[$normRole] ?? 'background:#f1f5f9; color:#334155;';
+            $isSelf = ((int)$au['id'] === (int)($_SESSION['user_id'] ?? 0));
+          ?>
+            <tr>
+              <td style="text-align: center;"><?= $idx + 1 ?></td>
+              <td>
+                <code style="font-weight: 700; color: var(--secondary);"><?= htmlspecialchars($au['username']) ?></code>
+                <?php if ($isSelf): ?>
+                  <span class="badge badge-success" style="font-size: 0.65rem; margin-left: 4px;">Anda</span>
+                <?php endif; ?>
+              </td>
+              <td style="font-weight: 700;"><?= htmlspecialchars($au['nama_lengkap']) ?></td>
+              <td>
+                <span class="badge" style="<?= $bStyle ?> font-weight: 700;">
+                  <?= htmlspecialchars(admin_role_label($normRole)) ?>
+                </span>
+              </td>
+              <td><small style="color: var(--text-muted);"><?= htmlspecialchars($roleAccessDesc[$normRole] ?? '-') ?></small></td>
+              <td style="text-align: center;"><small style="color: var(--text-muted);"><?= !empty($au['created_at']) ? date('d/m/Y', strtotime($au['created_at'])) : '-' ?></small></td>
+              <?php if ($canEditPengaturan): ?>
+                <td style="text-align: center; white-space: nowrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" title="Edit Administrator"
+                    onclick='openEditAdminModal(<?= json_encode(["id" => (int)$au["id"], "username" => $au["username"], "nama_lengkap" => $au["nama_lengkap"], "role" => $normRole], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
+                    <svg width="14" height="14"><use href="#i-edit"/></svg>
+                  </button>
+                  <?php if (!$isSelf): ?>
+                    <button type="button" class="btn btn-danger btn-sm" title="Hapus Administrator"
+                      onclick='openDeleteAdminModal(<?= (int)$au["id"] ?>, <?= json_encode($au["nama_lengkap"], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
+                      <svg width="14" height="14"><use href="#i-del"/></svg>
+                    </button>
+                  <?php endif; ?>
+                </td>
+              <?php endif; ?>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Matriks Hak Akses Level Administrator -->
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 style="margin: 0; font-weight: 800; font-size: 0.96rem;">Matriks Hak Akses Level Administrator</h3>
+        <p style="margin: 2px 0 0; font-size: 0.78rem; color: var(--text-muted);">
+          Semua level Administrator dapat melihat seluruh halaman dan laporan; perbedaan hanya pada izin input, edit, dan hapus data
+        </p>
+      </div>
+    </div>
+    <div class="table-responsive">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Level Akses</th>
+            <th style="text-align: center;">Lihat Semua Halaman</th>
+            <th style="text-align: center;">Edit Data Anggota</th>
+            <th style="text-align: center;">Edit Transaksi Keuangan SP</th>
+            <th style="text-align: center;">Edit Buku Kas &amp; Bank</th>
+            <th style="text-align: center;">Edit Pengaturan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="badge" style="<?= $roleBadgeStyle['super_admin'] ?> font-weight:700;">Super Admin</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+          </tr>
+          <tr>
+            <td><span class="badge" style="<?= $roleBadgeStyle['bendahara'] ?> font-weight:700;">Bendahara</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+          </tr>
+          <tr>
+            <td><span class="badge" style="<?= $roleBadgeStyle['bendahara_sp'] ?> font-weight:700;">Bendahara SP</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+          </tr>
+          <tr>
+            <td><span class="badge" style="<?= $roleBadgeStyle['pengurus'] ?> font-weight:700;">Pengurus</span></td>
+            <td style="text-align: center;"><span class="badge badge-success">Ya</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+            <td style="text-align: center;"><span class="badge badge-danger">Lihat Saja</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <?php if ($canEditPengaturan): ?>
+    <!-- Modal Tambah Administrator -->
+    <div class="modal-overlay" id="modalAddAdmin">
+      <div class="modal-card" style="max-width: 460px;">
+        <div class="modal-header">
+          <h3 style="margin: 0; font-size: 1.05rem;">Tambah Administrator Baru</h3>
+          <button type="button" class="modal-close-btn" onclick="closeModal('modalAddAdmin')">&times;</button>
+        </div>
+        <form method="POST" action="pengaturan.php?tab=admin" autocomplete="off">
+          <?= csrf_field() ?>
+          <input type="hidden" name="action" value="add_admin">
+          <div class="modal-body">
+            <div class="form-group">
+              <label class="form-label">Nama Lengkap *</label>
+              <input type="text" name="nama_lengkap" class="form-control" required placeholder="Contoh: Siti Bendahara">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Username Login *</label>
+              <input type="text" name="username" class="form-control" required placeholder="Contoh: bendahara1">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Level Akses *</label>
+              <select name="role" class="form-select" required>
+                <option value="super_admin">Super Admin</option>
+                <option value="bendahara">Bendahara</option>
+                <option value="bendahara_sp">Bendahara SP</option>
+                <option value="pengurus" selected>Pengurus</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label">Kata Sandi * (min. 6 karakter)</label>
+              <input type="password" name="password" class="form-control" required minlength="6" placeholder="Masukkan kata sandi">
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddAdmin')">Batal</button>
+            <button type="submit" class="btn btn-primary">Simpan Administrator</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal Edit Administrator -->
+    <div class="modal-overlay" id="modalEditAdmin">
+      <div class="modal-card" style="max-width: 460px;">
+        <div class="modal-header">
+          <h3 style="margin: 0; font-size: 1.05rem;">Edit Administrator</h3>
+          <button type="button" class="modal-close-btn" onclick="closeModal('modalEditAdmin')">&times;</button>
+        </div>
+        <form method="POST" action="pengaturan.php?tab=admin" autocomplete="off">
+          <?= csrf_field() ?>
+          <input type="hidden" name="action" value="edit_admin">
+          <input type="hidden" name="user_id" id="editAdminId">
+          <div class="modal-body">
+            <div class="form-group">
+              <label class="form-label">Nama Lengkap *</label>
+              <input type="text" name="nama_lengkap" id="editAdminNama" class="form-control" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Username Login *</label>
+              <input type="text" name="username" id="editAdminUsername" class="form-control" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Level Akses *</label>
+              <select name="role" id="editAdminRole" class="form-select" required>
+                <option value="super_admin">Super Admin</option>
+                <option value="bendahara">Bendahara</option>
+                <option value="bendahara_sp">Bendahara SP</option>
+                <option value="pengurus">Pengurus</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label">Kata Sandi Baru (opsional)</label>
+              <input type="password" name="password" id="editAdminPassword" class="form-control" minlength="6" placeholder="Kosongkan jika tidak ingin mengganti password">
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditAdmin')">Batal</button>
+            <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal Hapus Administrator -->
+    <div class="modal-overlay" id="modalDeleteAdmin">
+      <div class="modal-card" style="max-width: 420px;">
+        <div class="modal-header">
+          <h3 style="margin: 0; font-size: 1.05rem; color: var(--danger);">Hapus Administrator</h3>
+          <button type="button" class="modal-close-btn" onclick="closeModal('modalDeleteAdmin')">&times;</button>
+        </div>
+        <form method="POST" action="pengaturan.php?tab=admin">
+          <?= csrf_field() ?>
+          <input type="hidden" name="action" value="delete_admin">
+          <input type="hidden" name="user_id" id="delAdminId">
+          <div class="modal-body">
+            <p style="margin: 0; font-size: 0.92rem; color: var(--secondary);">
+              Apakah Anda yakin ingin menghapus akun administrator <strong id="delAdminNama">-</strong>?
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modalDeleteAdmin')">Batal</button>
+            <button type="submit" class="btn btn-danger">Ya, Hapus</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script>
+    function openEditAdminModal(data) {
+      document.getElementById('editAdminId').value = data.id;
+      document.getElementById('editAdminNama').value = data.nama_lengkap;
+      document.getElementById('editAdminUsername').value = data.username;
+      document.getElementById('editAdminRole').value = data.role;
+      document.getElementById('editAdminPassword').value = '';
+      openModal('modalEditAdmin');
+    }
+    function openDeleteAdminModal(id, nama) {
+      document.getElementById('delAdminId').value = id;
+      document.getElementById('delAdminNama').textContent = nama;
+      openModal('modalDeleteAdmin');
+    }
+    </script>
+  <?php endif; ?>
+<?php endif; ?>
+</div><!-- /#pengaturanContentWrap -->
+
+<?php if (!$canEditPengaturan): ?>
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const wrap = document.getElementById('pengaturanContentWrap');
+  if (!wrap) return;
+  wrap.querySelectorAll('input, select, textarea').forEach(function(el) {
+    el.setAttribute('disabled', 'disabled');
+    el.setAttribute('readonly', 'readonly');
+  });
+});
+</script>
 <?php endif; ?>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

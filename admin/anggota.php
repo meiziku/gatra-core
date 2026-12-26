@@ -6,6 +6,11 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
+$canEditAnggota = can_edit('anggota');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('anggota', 'anggota.php');
+}
+
 $currentUser = current_user();
 
 // 1. Handle Tambah Anggota Baru
@@ -245,11 +250,13 @@ require_once __DIR__ . '/header.php';
       <!-- Live Search Filter -->
       <input type="text" id="anggotaQuickSearch" class="form-control" style="width: 220px; padding: 6px 12px; font-size: 0.82rem;" placeholder="Cari nama, NIK, No. Anggota...">
       
+      <?php if ($canEditAnggota): ?>
       <!-- Tombol Tambah Anggota -->
       <button type="button" class="btn btn-primary btn-sm" style="padding: 7px 14px; font-size: 0.82rem;" onclick="openModal('modalTambahAnggota')">
         <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"/></svg>
         Tambah Anggota Baru
       </button>
+      <?php endif; ?>
     </div>
   </div>
 
@@ -277,12 +284,14 @@ require_once __DIR__ . '/header.php';
           <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="white-space: nowrap;">
             <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
+          <?php if ($canEditAnggota): ?>
           <th style="text-align: center; white-space: nowrap;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listAnggota)): ?>
-          <tr><td colspan="10" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
+          <tr><td colspan="<?= $canEditAnggota ? 10 : 9 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
         <?php else: ?>
           <?php foreach ($listAnggota as $ag):
             $stLabel = ($ag['status'] === 'aktif') ? 'Aktif' : 'Tidak Aktif';
@@ -312,6 +321,7 @@ require_once __DIR__ . '/header.php';
                   <?php if (!empty($ag['tanggal_keluar'])): ?><span style="color:#dc2626;font-size:.68rem;font-weight:700;margin-left:3px"><?= date('d/m/y', strtotime($ag['tanggal_keluar'])) ?></span><?php endif; ?>
                 <?php endif; ?>
               </td>
+              <?php if ($canEditAnggota): ?>
               <td class="nw tc">
                 <div class="act-grp">
                   <button type="button" class="btn btn-secondary btn-icon" data-act="edit" title="Edit Profil Anggota"><svg class="ico"><use href="#i-pencil"/></svg></button>
@@ -324,10 +334,11 @@ require_once __DIR__ . '/header.php';
                   <button type="button" class="btn btn-danger btn-icon" data-act="hapus" title="Hapus Data Anggota"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="anggotaFilterEmptyRow" style="display: none;">
-            <td colspan="10" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada anggota yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditAnggota ? 10 : 9 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada anggota yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>

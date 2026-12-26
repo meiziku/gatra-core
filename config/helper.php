@@ -328,11 +328,106 @@ function require_login() {
 }
 
 /**
- * Batasi akses khusus Admin
+ * Daftar role yang memiliki akses ke Panel Admin (bisa melihat seluruh halaman admin)
+ */
+function admin_roles_list() {
+    return ['admin', 'super_admin', 'bendahara', 'bendahara_sp', 'pengurus'];
+}
+
+/**
+ * Cek apakah role termasuk golongan Admin / Pengurus (bukan anggota biasa)
+ */
+function is_admin_role($role = null) {
+    $r = $role !== null ? $role : ($_SESSION['role'] ?? '');
+    return in_array($r, admin_roles_list(), true);
+}
+
+/**
+ * Normalisasi role legacy 'admin' -> 'super_admin'
+ */
+function normalize_admin_role($role = null) {
+    $r = $role !== null ? $role : ($_SESSION['role'] ?? '');
+    if ($r === 'admin') return 'super_admin';
+    return $r;
+}
+
+/**
+ * Label tampilan untuk level role admin
+ */
+function admin_role_label($role = null) {
+    $r = normalize_admin_role($role);
+    $map = [
+        'super_admin'  => 'Super Admin',
+        'bendahara'    => 'Bendahara',
+        'bendahara_sp' => 'Bendahara SP',
+        'pengurus'     => 'Pengurus',
+        'anggota'      => 'Anggota',
+    ];
+    return $map[$r] ?? ucfirst($r);
+}
+
+/**
+ * Cek hak akses input / edit / hapus berdasarkan bagian menu:
+ * - 'anggota'      : Super Admin, Bendahara, Bendahara SP (Pengurus view-only)
+ * - 'transaksi_sp' : Super Admin, Bendahara SP (Bendahara & Pengurus view-only)
+ * - 'buku_kas'     : Super Admin, Bendahara (Bendahara SP & Pengurus view-only)
+ * - 'pengaturan'   : Super Admin saja (lainnya view-only)
+ */
+function can_edit($section) {
+    $r = normalize_admin_role();
+    if ($r === 'super_admin') return true;
+    if ($r === 'pengurus') return false;
+    switch ($section) {
+        case 'anggota':
+            return in_array($r, ['bendahara', 'bendahara_sp'], true);
+        case 'transaksi_sp':
+            return ($r === 'bendahara_sp');
+        case 'buku_kas':
+            return ($r === 'bendahara');
+        case 'pengaturan':
+            return false;
+        default:
+            return false;
+    }
+}
+
+/**
+ * Paksa hak akses edit di sisi server (tolak POST/mutasi yang tidak berwenang)
+ */
+function require_can_edit($section, $redirectUrl = null) {
+    if (!can_edit($section)) {
+        set_flash('error', 'Akses ditolak: Level akun Anda (' . admin_role_label() . ') hanya memiliki izin melihat pada bagian ini.');
+        $target = $redirectUrl ?: ($_SERVER['PHP_SELF'] ?? 'index.php');
+        redirect($target);
+    }
+}
+
+/**
+ * Batasi akses khusus Admin (semua level: Super Admin, Bendahara, Bendahara SP, Pengurus)
  */
 function require_admin() {
+    global $db;
     require_login();
-    if ($_SESSION['role'] !== 'admin') {
+    // Sinkronkan role terbaru dari database (1x per request) agar perubahan level oleh Super Admin langsung berlaku
+    static $roleSynced = false;
+    if (!$roleSynced && isset($db) && !empty($_SESSION['user_id'])) {
+        $roleSynced = true;
+        try {
+            $stR = $db->prepare("SELECT role, nama_lengkap, username FROM users WHERE id = ? LIMIT 1");
+            $stR->execute([$_SESSION['user_id']]);
+            $uFresh = $stR->fetch();
+            if (!$uFresh) {
+                session_destroy();
+                session_start();
+                set_flash('error', 'Akun Anda tidak lagi aktif. Silakan login kembali.');
+                redirect(base_url('login.php'));
+            }
+            $_SESSION['role'] = $uFresh['role'];
+            $_SESSION['nama_lengkap'] = $uFresh['nama_lengkap'];
+            $_SESSION['username'] = $uFresh['username'];
+        } catch (Exception $e) {}
+    }
+    if (!is_admin_role($_SESSION['role'] ?? '')) {
         set_flash('error', 'Akses ditolak. Halaman ini khusus untuk Administrator Koperasi.');
         redirect(base_url('anggota/index.php'));
     }

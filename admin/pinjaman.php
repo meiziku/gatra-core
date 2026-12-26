@@ -7,6 +7,11 @@ require_once __DIR__ . '/../config/helper.php';
 require_once __DIR__ . '/../config/xlsx_helper.php';
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'pinjaman.php');
+}
+
 $currentUser = current_user();
 
 // 1. Handle Input Pinjaman Baru
@@ -400,10 +405,12 @@ require_once __DIR__ . '/header.php';
         <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
         Cetak
       </button>
+      <?php if ($canEditSp): ?>
       <button type="button" class="btn btn-primary btn-sm" style="padding: 6px 12px; font-size: 0.8rem;" onclick="openModal('modalTambahPinjaman'); updateLoanEstimasi();">
         <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Input Pinjaman Baru
       </button>
+      <?php endif; ?>
     </div>
   </div>
 
@@ -431,12 +438,14 @@ require_once __DIR__ . '/header.php';
           <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 74px; text-align: center; line-height: 1.2;">
             <div class="th-excel-wrap center"><span>Status</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
+          <?php if ($canEditSp): ?>
           <th class="no-print" style="width: 108px; text-align: center; line-height: 1.2;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listPinjaman)): ?>
-          <tr><td colspan="9" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pinjaman yang terdaftar.</td></tr>
+          <tr><td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pinjaman yang terdaftar.</td></tr>
         <?php else: ?>
           <?php foreach ($listPinjaman as $p): 
             $sisaPokok = (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar'];
@@ -487,6 +496,7 @@ require_once __DIR__ . '/header.php';
                   <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Berjalan</span>
                 <?php endif; ?>
               </td>
+              <?php if ($canEditSp): ?>
               <td class="no-print" style="white-space: nowrap; text-align: center;">
                 <div style="display: inline-flex; gap: 3px; align-items: center; justify-content: center;">
                   <?php if (!$isLunas): ?>
@@ -516,10 +526,11 @@ require_once __DIR__ . '/header.php';
                   <button type="button" class="btn btn-outline btn-sm btn-act-del" onclick="event.stopPropagation(); openHapusPinjaman(<?= $p['id'] ?>, '<?= htmlspecialchars(addslashes($p['no_pinjaman'])) ?>', '<?= htmlspecialchars(addslashes($p['nama_anggota'])) ?>')" title="Hapus Pinjaman"><svg class="ico"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="pinjamanFilterEmptyRow" style="display: none;">
-            <td colspan="9" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada pinjaman yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada pinjaman yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
@@ -620,7 +631,9 @@ require_once __DIR__ . '/header.php';
                 <th style="width: 15%; text-align: right; padding: 6px 5px;">Bunga</th>
                 <th style="width: 18%; text-align: right; padding: 6px 5px;">Sisa</th>
                 <th style="width: 19%; padding: 6px 5px;">Keterangan</th>
+                <?php if ($canEditSp): ?>
                 <th style="width: 64px; text-align: center; padding: 6px 3px;">Aksi</th>
+                <?php endif; ?>
               </tr>
             </thead>
             <tbody id="det_riwayat_tbody">
@@ -1257,19 +1270,14 @@ function renderDetailPinjamanModal(d) {
   const countBadge = document.getElementById('det_riwayat_count');
   tbody.innerHTML = '';
 
+  const CAN_EDIT_SP_PINJ = <?= $canEditSp ? 'true' : 'false' ?>;
   if (d.riwayat && d.riwayat.length > 0) {
     countBadge.textContent = d.riwayat.length + ' Pembayaran';
     d.riwayat.forEach((item, idx) => {
       const tr = document.createElement('tr');
       const safeKet = String(item.keterangan || '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       const sisaColor = item.sisa_raw < 0 ? 'color: #dc2626;' : (item.sisa_raw === 0 ? 'color: #059669;' : 'color: #b45309;');
-      tr.innerHTML = `
-        <td style="text-align: center; padding: 5px 3px;"><span class="badge badge-info" style="font-weight: 700; font-size: 0.7rem; padding: 2px 5px;">#${item.ke}</span></td>
-        <td style="white-space: nowrap; padding: 5px 4px;">${item.tanggal}</td>
-        <td style="text-align: right; font-weight: 600; white-space: nowrap; padding: 5px 5px;" class="text-green">${item.pokok}</td>
-        <td style="text-align: right; font-weight: 600; white-space: nowrap; padding: 5px 5px;" class="text-blue">${item.bunga}</td>
-        <td style="text-align: right; font-weight: 700; white-space: nowrap; padding: 5px 5px; ${sisaColor}">${item.sisa}</td>
-        <td style="font-size: 0.72rem; color: var(--text-muted); padding: 5px 5px; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${safeKet}">${safeKet}</td>
+      const aksiTd = CAN_EDIT_SP_PINJ ? `
         <td style="text-align: center; padding: 4px 3px; white-space: nowrap;">
           <div style="display: inline-flex; gap: 3px;">
             <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 5px;" title="Edit Angsuran" onclick="bukaEditAngsuranDetail(${d.id}, ${idx})">
@@ -1279,13 +1287,21 @@ function renderDetailPinjamanModal(d) {
               <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
             </button>
           </div>
-        </td>
+        </td>` : '';
+      tr.innerHTML = `
+        <td style="text-align: center; padding: 5px 3px;"><span class="badge badge-info" style="font-weight: 700; font-size: 0.7rem; padding: 2px 5px;">#${item.ke}</span></td>
+        <td style="white-space: nowrap; padding: 5px 4px;">${item.tanggal}</td>
+        <td style="text-align: right; font-weight: 600; white-space: nowrap; padding: 5px 5px;" class="text-green">${item.pokok}</td>
+        <td style="text-align: right; font-weight: 600; white-space: nowrap; padding: 5px 5px;" class="text-blue">${item.bunga}</td>
+        <td style="text-align: right; font-weight: 700; white-space: nowrap; padding: 5px 5px; ${sisaColor}">${item.sisa}</td>
+        <td style="font-size: 0.72rem; color: var(--text-muted); padding: 5px 5px; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${safeKet}">${safeKet}</td>
+        ${aksiTd}
       `;
       tbody.appendChild(tr);
     });
   } else {
     countBadge.textContent = '0 Pembayaran';
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada riwayat pembayaran angsuran untuk pinjaman ini.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="' + (CAN_EDIT_SP_PINJ ? 7 : 6) + '" style="text-align: center; padding: 24px; color: var(--text-subtle);">Belum ada riwayat pembayaran angsuran untuk pinjaman ini.</td></tr>';
   }
 
   window.bukaEditAngsuranDetail = function(pinjId, idx) {
@@ -1324,17 +1340,19 @@ function renderDetailPinjamanModal(d) {
 
   // Tombol Aksi Dinamis
   const actContainer = document.getElementById('det_action_buttons');
-  if (!d.is_lunas) {
+  if (!d.is_lunas && CAN_EDIT_SP_PINJ) {
     actContainer.innerHTML = `
       <a href="angsuran.php?pinjaman_id=${d.id}" class="btn btn-primary" style="padding: 7px 16px; font-size: 0.85rem; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
         <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
         Bayar Angsuran Pinjaman Ini
       </a>
     `;
-  } else {
+  } else if (d.is_lunas) {
     actContainer.innerHTML = `
       <span class="badge badge-success" style="padding: 6px 12px; font-size: 0.82rem;">Pinjaman Sudah Lunas</span>
     `;
+  } else {
+    actContainer.innerHTML = '';
   }
 
   openModal('modalDetailPinjaman');

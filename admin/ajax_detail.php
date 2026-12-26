@@ -11,7 +11,7 @@ if (ob_get_level()) {
 }
 
 // Cek otorisasi admin (kembalikan 401 JSON jika sesi habis)
-if (!is_logged_in() || ($_SESSION['role'] ?? '') !== 'admin') {
+if (!is_logged_in() || !is_admin_role($_SESSION['role'] ?? '')) {
     http_response_code(401);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['error' => 'Sesi admin telah berakhir. Silakan login kembali.']);

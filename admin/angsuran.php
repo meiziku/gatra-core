@@ -6,6 +6,11 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
+$canEditSp = can_edit('transaksi_sp');
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    require_can_edit('transaksi_sp', 'angsuran.php');
+}
+
 $currentUser = current_user();
 
 // 1. Handle Input Pembayaran Angsuran
@@ -321,6 +326,7 @@ require_once __DIR__ . '/header.php';
     </div>
   </div>
 
+  <?php if ($canEditSp): ?>
   <!-- Form Pembayaran Angsuran di Luar Modal (Tepat di Bawah Judul Riwayat Pembayaran Angsuran Masuk) -->
   <div style="padding: 12px 16px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
     <form method="POST" action="angsuran.php" id="formBayarAngsuran">
@@ -431,6 +437,7 @@ require_once __DIR__ . '/header.php';
       </div>
     </form>
   </div>
+  <?php endif; ?>
 
   <div class="table-freeze-container" id="angsuranFreezeContainer" style="overflow-x: hidden;">
     <table class="table table-cv" id="tableAngsuran">
@@ -457,12 +464,14 @@ require_once __DIR__ . '/header.php';
           <th class="th-excel-filter" data-excel-col="keterangan" data-excel-label="Keterangan">
             <div class="th-excel-wrap"><span>Keterangan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
+          <?php if ($canEditSp): ?>
           <th style="width: 68px; text-align: center;">Aksi</th>
+          <?php endif; ?>
         </tr>
       </thead>
       <tbody>
         <?php if (empty($listAngsuran)): ?>
-          <tr><td colspan="8" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pembayaran angsuran tercatat.</td></tr>
+          <tr><td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pembayaran angsuran tercatat.</td></tr>
         <?php else: ?>
           <?php foreach ($listAngsuran as $a):
             $tglBayarDmy = date('d/m/Y', strtotime($a['tanggal_bayar']));
@@ -492,16 +501,18 @@ require_once __DIR__ . '/header.php';
                 <?php elseif ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0): ?><span class="c-sec" style="font-size:.75rem;font-weight:500"><?= htmlspecialchars($ketRaw) ?></span>
                 <?php else: ?><span style="color:var(--text-subtle)">-</span><?php endif; ?>
               </td>
+              <?php if ($canEditSp): ?>
               <td class="tc nw">
                 <div class="act-grp-xs">
                   <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Angsuran"><svg class="ico-xs"><use href="#i-edit"/></svg></button>
                   <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Angsuran"><svg class="ico-xs"><use href="#i-del"/></svg></button>
                 </div>
               </td>
+              <?php endif; ?>
             </tr>
           <?php endforeach; ?>
           <tr id="angsuranFilterEmptyRow" style="display: none;">
-            <td colspan="8" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada angsuran yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada angsuran yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
