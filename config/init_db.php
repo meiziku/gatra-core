@@ -1,10 +1,22 @@
 <?php
 /**
  * Database Auto-Initializer & Seeder
- * Mendukung MySQL dan SQLite secara transparan
+ * Mendukung PostgreSQL (Supabase), MySQL, dan SQLite secara transparan
  */
 
 define('GATRA_SCHEMA_VERSION', '6');
+
+/**
+ * Helper upsert tabel pengaturan lintas driver (PostgreSQL, MySQL, SQLite)
+ */
+function db_upsert_pengaturan($pdo, $kunci, $nilai) {
+    if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+        $stmt = $pdo->prepare("INSERT INTO pengaturan (kunci, nilai) VALUES (?, ?) ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai");
+    } else {
+        $stmt = $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES (?, ?)");
+    }
+    return $stmt->execute([$kunci, $nilai]);
+}
 
 function initialize_database($pdo) {
     // Fast path: jika sesi sudah memverifikasi versi skema saat ini, 0 query!
@@ -30,18 +42,27 @@ function initialize_database($pdo) {
             $checkStmt->closeCursor();
         }
         if ($hasUsersTable) {
+            $drv = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+
             // Pastikan kolom tanggal_keluar sudah ada di tabel anggota
             try {
-                $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_keluar DATE NULL");
+                if ($drv === 'pgsql') {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN IF NOT EXISTS tanggal_keluar DATE NULL");
+                } else {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_keluar DATE NULL");
+                }
             } catch (Exception $e) {}
 
             // Pastikan kolom asuransi sudah ada di tabel pinjaman
             try {
-                $pdo->exec("ALTER TABLE pinjaman ADD COLUMN asuransi DECIMAL(15,2) DEFAULT 0");
+                if ($drv === 'pgsql') {
+                    $pdo->exec("ALTER TABLE pinjaman ADD COLUMN IF NOT EXISTS asuransi NUMERIC(15,2) DEFAULT 0");
+                } else {
+                    $pdo->exec("ALTER TABLE pinjaman ADD COLUMN asuransi DECIMAL(15,2) DEFAULT 0");
+                }
             } catch (Exception $e) {}
 
             // Pastikan kolom role pada tabel users mendukung multi-level admin (super_admin, bendahara, bendahara_sp, pengurus)
-            $drv = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
             if ($drv === 'mysql') {
                 try {
                     $pdo->exec("ALTER TABLE `users` MODIFY COLUMN `role` VARCHAR(30) NOT NULL");
@@ -71,8 +92,7 @@ function initialize_database($pdo) {
 
             // Tandai skema sudah mutakhir
             try {
-                $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('db_schema_version', ?)")
-                    ->execute([GATRA_SCHEMA_VERSION]);
+                db_upsert_pengaturan($pdo, 'db_schema_version', GATRA_SCHEMA_VERSION);
                 $_SESSION['gatra_schema_ver'] = GATRA_SCHEMA_VERSION;
             } catch (Exception $e) {}
 
@@ -159,6 +179,79 @@ function initialize_database($pdo) {
                 urutan_input BIGINT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (pinjaman_id) REFERENCES pinjaman(id) ON DELETE CASCADE
+            );
+        ");
+    } elseif ($driver === 'pgsql') {
+        // SQL Schema untuk PostgreSQL (Supabase)
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                username VARCHAR(50) UNIQUE NOT NULL,
+                password VARCHAR(255) NOT NULL,
+                role VARCHAR(30) NOT NULL DEFAULT 'anggota',
+                nama_lengkap VARCHAR(100) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS anggota (
+                id SERIAL PRIMARY KEY,
+                user_id INT NULL REFERENCES users(id) ON DELETE SET NULL,
+                no_anggota VARCHAR(30) UNIQUE NOT NULL,
+                nama VARCHAR(100) NOT NULL,
+                nik VARCHAR(30) NULL,
+                alamat TEXT NULL,
+                no_telp VARCHAR(30) NULL,
+                pekerjaan VARCHAR(100) NULL,
+                tanggal_bergabung DATE NOT NULL,
+                tanggal_keluar DATE NULL,
+                status VARCHAR(20) DEFAULT 'aktif' CHECK (status IN ('aktif', 'nonaktif'))
+            );
+
+            CREATE TABLE IF NOT EXISTS simpanan (
+                id SERIAL PRIMARY KEY,
+                anggota_id INT NOT NULL REFERENCES anggota(id) ON DELETE CASCADE,
+                jenis_simpanan VARCHAR(30) NOT NULL CHECK (jenis_simpanan IN ('pokok', 'wajib', 'sukarela')),
+                tipe_transaksi VARCHAR(20) NOT NULL DEFAULT 'setor' CHECK (tipe_transaksi IN ('setor', 'tarik')),
+                nominal NUMERIC(15,2) NOT NULL,
+                tanggal DATE NOT NULL,
+                keterangan VARCHAR(255) NULL,
+                petugas VARCHAR(100) NULL,
+                urutan_input BIGINT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS pinjaman (
+                id SERIAL PRIMARY KEY,
+                no_pinjaman VARCHAR(40) UNIQUE NOT NULL,
+                anggota_id INT NOT NULL REFERENCES anggota(id) ON DELETE CASCADE,
+                jumlah_pinjaman NUMERIC(15,2) NOT NULL,
+                bunga_persen NUMERIC(5,2) NOT NULL DEFAULT 1.0,
+                lama_bulan INT NOT NULL,
+                angsuran_pokok NUMERIC(15,2) NOT NULL,
+                angsuran_bunga NUMERIC(15,2) NOT NULL,
+                total_angsuran_bulanan NUMERIC(15,2) NOT NULL,
+                total_harus_dibayar NUMERIC(15,2) NOT NULL,
+                tanggal_pengajuan DATE NOT NULL,
+                tanggal_pencairan DATE NULL,
+                status VARCHAR(20) DEFAULT 'berjalan' CHECK (status IN ('menunggu', 'disetujui', 'ditolak', 'berjalan', 'lunas')),
+                keterangan TEXT NULL,
+                asuransi NUMERIC(15,2) DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS angsuran (
+                id SERIAL PRIMARY KEY,
+                pinjaman_id INT NOT NULL REFERENCES pinjaman(id) ON DELETE CASCADE,
+                angsuran_ke INT NOT NULL,
+                jumlah_bayar NUMERIC(15,2) NOT NULL,
+                angsuran_pokok NUMERIC(15,2) NOT NULL,
+                angsuran_bunga NUMERIC(15,2) NOT NULL,
+                denda NUMERIC(15,2) DEFAULT 0,
+                tanggal_bayar DATE NOT NULL,
+                petugas VARCHAR(100) NULL,
+                keterangan VARCHAR(255) NULL,
+                urutan_input BIGINT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         ");
     } else {
@@ -249,8 +342,7 @@ function initialize_database($pdo) {
     ensure_tutup_buku_table($pdo);
     ensure_performance_indexes($pdo);
     try {
-        $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('db_schema_version', ?)")
-            ->execute([GATRA_SCHEMA_VERSION]);
+        db_upsert_pengaturan($pdo, 'db_schema_version', GATRA_SCHEMA_VERSION);
     } catch (Exception $e) {}
 }
 
@@ -271,7 +363,7 @@ function ensure_pengaturan_table($pdo) {
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
 
     try {
-        if ($driver === 'sqlite') {
+        if ($driver === 'sqlite' || $driver === 'pgsql') {
             $pdo->exec("CREATE TABLE IF NOT EXISTS pengaturan (kunci VARCHAR(100) PRIMARY KEY, nilai TEXT);");
         } else {
             $pdo->exec("CREATE TABLE IF NOT EXISTS `pengaturan` (`kunci` VARCHAR(100) PRIMARY KEY, `nilai` TEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
@@ -294,8 +386,7 @@ function ensure_pengaturan_table($pdo) {
                 'pengelola_toko' => 'Dewi Lestari'
             ], JSON_UNESCAPED_UNICODE);
 
-            $stmtIns = $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('data_koperasi', ?)");
-            $stmtIns->execute([$defaultData]);
+            db_upsert_pengaturan($pdo, 'data_koperasi', $defaultData);
         }
 
         // 2. Data Pembagian SHU Default
@@ -313,8 +404,7 @@ function ensure_pengaturan_table($pdo) {
                 ['id' => 8, 'nama' => 'Dana Sosial', 'persen' => 5.00, 'locked' => false],
             ], JSON_UNESCAPED_UNICODE);
 
-            $stmtIns = $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('pembagian_shu', ?)");
-            $stmtIns->execute([$defaultShu]);
+            db_upsert_pengaturan($pdo, 'pembagian_shu', $defaultShu);
         }
 
         // 3. Data Rekening & Saldo Awal Neraca Default
@@ -376,8 +466,7 @@ function ensure_pengaturan_table($pdo) {
                     ]
                 ]
             ];
-            $stmtIns = $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('neraca_saldo', ?)");
-            $stmtIns->execute([json_encode($defaultNeraca, JSON_UNESCAPED_UNICODE)]);
+            db_upsert_pengaturan($pdo, 'neraca_saldo', json_encode($defaultNeraca, JSON_UNESCAPED_UNICODE));
         }
 
         // 4. Data Rekening Pendapatan & Pengeluaran (Laba/Rugi) Default
@@ -416,8 +505,7 @@ function ensure_pengaturan_table($pdo) {
                     ['kode' => 'B.21', 'nama' => 'Beban Penyusutan Inventaris'],
                 ]
             ];
-            $stmtIns = $pdo->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES ('akun_labarugi', ?)");
-            $stmtIns->execute([json_encode($defaultLr, JSON_UNESCAPED_UNICODE)]);
+            db_upsert_pengaturan($pdo, 'akun_labarugi', json_encode($defaultLr, JSON_UNESCAPED_UNICODE));
         }
     } catch (Exception $e) {}
 }
@@ -460,6 +548,35 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                     FOREIGN KEY (simpanan_pendidikan_id) REFERENCES simpanan_pendidikan(id) ON DELETE CASCADE
                 );
             ");
+        } elseif ($driver === 'pgsql') {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS simpanan_pendidikan (
+                    id SERIAL PRIMARY KEY,
+                    no_rekening VARCHAR(40) UNIQUE NOT NULL,
+                    anggota_id INT NOT NULL REFERENCES anggota(id) ON DELETE CASCADE,
+                    target_dana NUMERIC(15,2) NOT NULL,
+                    tenor_bulan INT NOT NULL,
+                    setoran_bulanan NUMERIC(15,2) NOT NULL,
+                    tanggal_mulai DATE NOT NULL,
+                    tanggal_jatuh_tempo DATE NULL,
+                    status VARCHAR(20) DEFAULT 'aktif' CHECK (status IN ('aktif', 'lunas', 'selesai', 'batal')),
+                    keterangan TEXT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS simpanan_pendidikan_setoran (
+                    id SERIAL PRIMARY KEY,
+                    simpanan_pendidikan_id INT NOT NULL REFERENCES simpanan_pendidikan(id) ON DELETE CASCADE,
+                    setoran_ke INT NOT NULL,
+                    nominal NUMERIC(15,2) NOT NULL,
+                    tanggal_bayar DATE NOT NULL,
+                    keterangan VARCHAR(50) DEFAULT 'Langsung',
+                    petugas VARCHAR(100) NULL,
+                    catatan VARCHAR(255) NULL,
+                    urutan_input BIGINT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            ");
         } else {
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS `simpanan_pendidikan` (
@@ -492,7 +609,7 @@ function ensure_simpanan_pendidikan_tables($pdo) {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
         }
-        if ($driver !== 'sqlite') {
+        if ($driver === 'mysql') {
             try {
                 $pdo->exec("ALTER TABLE `simpanan_pendidikan` MODIFY COLUMN `status` ENUM('aktif', 'lunas', 'selesai', 'batal') DEFAULT 'aktif'");
             } catch (Exception $e) {}
@@ -530,7 +647,7 @@ function ensure_performance_indexes($pdo) {
 
     foreach ($indexes as [$name, $table, $cols]) {
         try {
-            if ($driver === 'sqlite') {
+            if ($driver === 'sqlite' || $driver === 'pgsql') {
                 $pdo->exec("CREATE INDEX IF NOT EXISTS {$name} ON {$table} ({$cols})");
             } else {
                 $pdo->exec("CREATE INDEX `{$name}` ON `{$table}` ({$cols})");
@@ -564,6 +681,24 @@ function ensure_buku_kas_table($pdo) {
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE INDEX IF NOT EXISTS idx_buku_kas_tipe_tgl ON buku_kas(tipe_kas, tanggal);
+            ");
+        } elseif ($driver === 'pgsql') {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS buku_kas (
+                    id SERIAL PRIMARY KEY,
+                    tipe_kas VARCHAR(30) NOT NULL,
+                    tanggal DATE NOT NULL,
+                    no_bukti VARCHAR(50) NOT NULL,
+                    keterangan TEXT NOT NULL,
+                    kategori VARCHAR(150) NOT NULL,
+                    jenis_transaksi VARCHAR(20) NOT NULL,
+                    kas_masuk NUMERIC(15,2) DEFAULT 0,
+                    kas_keluar NUMERIC(15,2) DEFAULT 0,
+                    petugas VARCHAR(100) NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_buku_kas_tipe_tgl ON buku_kas(tipe_kas, tanggal);
+                CREATE INDEX IF NOT EXISTS idx_buku_kas_bukti ON buku_kas(no_bukti);
             ");
         } else {
             $pdo->exec("
@@ -602,6 +737,19 @@ function ensure_tutup_buku_table($pdo) {
                     total_pasiva DECIMAL(15,2) NOT NULL DEFAULT 0,
                     is_locked INTEGER NOT NULL DEFAULT 1,
                     tanggal_tutup DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    petugas VARCHAR(100) NULL,
+                    catatan TEXT NULL
+                );
+            ");
+        } elseif ($driver === 'pgsql') {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS tutup_buku_tahunan (
+                    tahun INT PRIMARY KEY,
+                    shu_dipindahkan NUMERIC(15,2) NOT NULL DEFAULT 0,
+                    total_aktiva NUMERIC(15,2) NOT NULL DEFAULT 0,
+                    total_pasiva NUMERIC(15,2) NOT NULL DEFAULT 0,
+                    is_locked SMALLINT NOT NULL DEFAULT 1,
+                    tanggal_tutup TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     petugas VARCHAR(100) NULL,
                     catatan TEXT NULL
                 );

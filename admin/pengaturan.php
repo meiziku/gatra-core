@@ -332,7 +332,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'download_sqlite') {
     $thnAktif = get_tahun_buku_aktif();
     $fname = 'koperasi_backup_' . $thnAktif . '_' . date('Ymd_His') . '.sqlite';
     // Flush WAL agar file .sqlite memuat transaksi paling mutakhir
-    try { $db->exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch (Exception $e) {}
+    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+        try { $db->exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch (Exception $e) {}
+    }
     if (ob_get_level()) ob_end_clean();
     header('Content-Type: application/octet-stream');
     header('Content-Disposition: attachment; filename="' . $fname . '"');
@@ -363,10 +365,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
     try {
         $db->beginTransaction();
-        $stmtTb = $db->prepare("
-            REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
-            VALUES (?, ?, ?, ?, 1, ?, ?, ?)
-        ");
+        if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            $stmtTb = $db->prepare("
+                INSERT INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT (tahun) DO UPDATE SET
+                    shu_dipindahkan = EXCLUDED.shu_dipindahkan,
+                    total_aktiva = EXCLUDED.total_aktiva,
+                    total_pasiva = EXCLUDED.total_pasiva,
+                    is_locked = EXCLUDED.is_locked,
+                    tanggal_tutup = EXCLUDED.tanggal_tutup,
+                    petugas = EXCLUDED.petugas,
+                    catatan = EXCLUDED.catatan
+            ");
+        } else {
+            $stmtTb = $db->prepare("
+                REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+            ");
+        }
         $stmtTb->execute([
             $tahunTutup,
             $ringkasan['saldo_b42'],
@@ -673,19 +690,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         // Nonaktifkan pemeriksaan foreign key sementara
         if ($driver === 'sqlite') {
             $db->exec("PRAGMA foreign_keys = OFF;");
-        } else {
+        } elseif ($driver === 'mysql') {
             $db->exec("SET FOREIGN_KEY_CHECKS = 0;");
         }
 
-        // Hapus data yang ada saat ini
+        // Hapus data yang ada saat ini (urutan anak -> induk agar aman di PostgreSQL)
         foreach ($deleteOrder as $table) {
-            try {
-                $db->exec("DELETE FROM $table");
-            } catch (Exception $e) {}
+            $db->exec("DELETE FROM $table");
         }
 
         // Masukkan data dari file cadangan
         $restoredCounts = [];
+        $tablesWithSerialId = [
+            'users', 'anggota', 'simpanan', 'pinjaman', 'angsuran',
+            'simpanan_pendidikan', 'simpanan_pendidikan_setoran', 'buku_kas'
+        ];
         foreach ($insertOrder as $table) {
             if (!isset($backupData['tables'][$table]) || !is_array($backupData['tables'][$table])) {
                 continue;
@@ -698,7 +717,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             if ($count === 0) continue;
 
             $cols = array_keys($rows[0]);
-            if ($driver === 'sqlite') {
+            if ($driver === 'sqlite' || $driver === 'pgsql') {
                 $colNames = implode(', ', array_map(function($c) { return '"' . str_replace('"', '""', $c) . '"'; }, $cols));
             } else {
                 $colNames = implode(', ', array_map(function($c) { return '`' . str_replace('`', '``', $c) . '`'; }, $cols));
@@ -710,14 +729,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 $stmt->execute(array_values($row));
             }
 
-            // Sesuaikan sequence untuk SQLite
-            if ($driver === 'sqlite') {
+            // Sesuaikan sequence untuk SQLite & PostgreSQL
+            if ($driver === 'sqlite' && in_array($table, $tablesWithSerialId, true)) {
                 try {
                     $maxId = (int)$db->query("SELECT MAX(id) FROM $table")->fetchColumn();
                     if ($maxId > 0) {
                         $db->prepare("REPLACE INTO sqlite_sequence (name, seq) VALUES (?, ?)")->execute([$table, $maxId]);
                     }
                 } catch (Exception $e) {}
+            } elseif ($driver === 'pgsql' && in_array($table, $tablesWithSerialId, true)) {
+                $db->exec("SELECT setval(pg_get_serial_sequence('{$table}', 'id'), COALESCE((SELECT MAX(id) FROM {$table}), 1), true)");
             }
         }
 
@@ -731,7 +752,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         // Aktifkan kembali foreign key
         if ($driver === 'sqlite') {
             $db->exec("PRAGMA foreign_keys = ON;");
-        } else {
+        } elseif ($driver === 'mysql') {
             $db->exec("SET FOREIGN_KEY_CHECKS = 1;");
         }
 
@@ -746,7 +767,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         try {
             if ($driver === 'sqlite') {
                 $db->exec("PRAGMA foreign_keys = ON;");
-            } else {
+            } elseif ($driver === 'mysql') {
                 $db->exec("SET FOREIGN_KEY_CHECKS = 1;");
             }
         } catch (Exception $ex) {}

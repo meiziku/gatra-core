@@ -924,11 +924,11 @@ $filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw)) ? (i
 // Kumpulkan daftar Tahun yang tersedia secara cepat via SQL
 $availableYears = [$tahunBukuDefault => true, (int)date('Y') => true];
 $yrSqlRows = $db->query("
-    SELECT DISTINCT SUBSTR(tanggal, 1, 4) AS yr FROM simpanan WHERE tipe_transaksi = 'setor' AND (LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%')
+    SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) AS yr FROM simpanan WHERE tipe_transaksi = 'setor' AND (LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%')
     UNION
-    SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) AS yr FROM simpanan_pendidikan_setoran WHERE LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%'
+    SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) AS yr FROM simpanan_pendidikan_setoran WHERE LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%'
     UNION
-    SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) AS yr FROM angsuran WHERE LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%'
+    SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) AS yr FROM angsuran WHERE LOWER(COALESCE(keterangan,'')) LIKE '%gaji%' OR LOWER(COALESCE(keterangan,'')) LIKE '%tpp%'
 ")->fetchAll(PDO::FETCH_COLUMN);
 foreach ($yrSqlRows as $yrStr) {
     $y = (int)$yrStr;

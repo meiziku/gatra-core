@@ -42,7 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         // 1. Buat User Login
         $stmtUser = $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, 'anggota', ?)");
         $stmtUser->execute([$username, $password_hash, $nama]);
-        $userId = $db->lastInsertId();
+        $userId = ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql')
+            ? $db->lastInsertId('users_id_seq')
+            : $db->lastInsertId();
 
         // 2. Buat Record Anggota
         $stmtAnggota = $db->prepare("INSERT INTO anggota (user_id, no_anggota, nama, nik, alamat, no_telp, pekerjaan, tanggal_bergabung, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aktif')");
@@ -106,7 +108,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $username = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', explode(' ', $ag['nama'])[0])) . rand(10, 99);
             $stmtNewUser = $db->prepare("INSERT INTO users (username, password, role, nama_lengkap) VALUES (?, ?, 'anggota', ?)");
             $stmtNewUser->execute([$username, $hashed, $ag['nama']]);
-            $newUid = $db->lastInsertId();
+            $newUid = ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql')
+                ? $db->lastInsertId('users_id_seq')
+                : $db->lastInsertId();
             $db->prepare("UPDATE anggota SET user_id = ? WHERE id = ?")->execute([$newUid, $anggotaId]);
             $ag['username'] = $username;
         }

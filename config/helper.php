@@ -118,7 +118,7 @@ function get_anggota_order_sql($tahunBuku, $alias = 'a') {
     $a = preg_replace('/[^a-zA-Z0-9_]/', '', $alias);
     $utangExpr = "(COALESCE((SELECT SUM(p_ord.jumlah_pinjaman) FROM pinjaman p_ord WHERE p_ord.anggota_id = {$a}.id AND p_ord.status IN ('berjalan','lunas')), 0) - COALESCE((SELECT SUM(ag_ord.angsuran_pokok) FROM angsuran ag_ord JOIN pinjaman p_ord2 ON ag_ord.pinjaman_id = p_ord2.id WHERE p_ord2.anggota_id = {$a}.id), 0))";
     return "CASE
-        WHEN SUBSTR(COALESCE({$a}.tanggal_bergabung, ''), 1, 4) >= '{$yr}' THEN 1
+        WHEN SUBSTR(COALESCE(CAST({$a}.tanggal_bergabung AS CHAR(10)), ''), 1, 4) >= '{$yr}' THEN 1
         WHEN {$a}.status = 'nonaktif' AND {$utangExpr} > 0 THEN 1
         ELSE 0
     END ASC, LOWER({$a}.nama) ASC, {$a}.id ASC";
@@ -517,7 +517,11 @@ function get_setting($key, $default = null) {
 function set_setting($key, $value) {
     global $db;
     try {
-        $stmt = $db->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES (?, ?)");
+        if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            $stmt = $db->prepare("INSERT INTO pengaturan (kunci, nilai) VALUES (?, ?) ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai");
+        } else {
+            $stmt = $db->prepare("REPLACE INTO pengaturan (kunci, nilai) VALUES (?, ?)");
+        }
         return $stmt->execute([$key, $value]);
     } catch (Exception $e) {
         return false;

@@ -227,7 +227,7 @@ if (isset($_GET['filter_tahun'])) {
 $filterTahun = $_SESSION['gatra_filters']['angsuran_tahun'] ?? (string)$tahunBukuAktif;
 
 $availYearsAngs = [$tahunBukuAktif => true];
-foreach ($db->query("SELECT DISTINCT substr(tanggal_bayar, 1, 4) FROM angsuran")->fetchAll(PDO::FETCH_COLUMN) as $ya) {
+foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) FROM angsuran")->fetchAll(PDO::FETCH_COLUMN) as $ya) {
     $yi = (int)$ya;
     if ($yi >= 2000 && $yi <= 2100) $availYearsAngs[$yi] = true;
 }

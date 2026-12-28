@@ -1,0 +1,9 @@
+.git
+.gitignore
+.env
+android-app
+backups
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+PANDUAN_HOSTING_RUMAHWEB.md

@@ -23,6 +23,8 @@ $RECYCLE.BIN/
 *.sqlite-wal
 *.sqlite-shm
 
-# Local backups
+# Local backups & secrets
 backups/
+.env
+
 

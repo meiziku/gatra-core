@@ -90,24 +90,24 @@ $stAngsAwal->execute([$startY]);
 $runPinj = (float)$stCairAwal->fetchColumn() - (float)$stAngsAwal->fetchColumn();
 
 $simpDeltaBln = array_fill(1, 12, 0.0);
-$stSimpM = $db->prepare("SELECT substr(tanggal, 6, 2) AS bln, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net FROM simpanan WHERE tanggal BETWEEN ? AND ? GROUP BY substr(tanggal, 6, 2)");
+$stSimpM = $db->prepare("SELECT SUBSTR(CAST(tanggal AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net FROM simpanan WHERE tanggal BETWEEN ? AND ? GROUP BY SUBSTR(CAST(tanggal AS CHAR(10)), 6, 2)");
 $stSimpM->execute([$startY, $endY]);
 foreach ($stSimpM->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $m = (int)$r['bln']; if ($m >= 1 && $m <= 12) $simpDeltaBln[$m] += (float)$r['net'];
 }
-$stSpM = $db->prepare("SELECT substr(tanggal_bayar, 6, 2) AS bln, COALESCE(SUM(nominal), 0) AS net FROM simpanan_pendidikan_setoran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY substr(tanggal_bayar, 6, 2)");
+$stSpM = $db->prepare("SELECT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(nominal), 0) AS net FROM simpanan_pendidikan_setoran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2)");
 $stSpM->execute([$startY, $endY]);
 foreach ($stSpM->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $m = (int)$r['bln']; if ($m >= 1 && $m <= 12) $simpDeltaBln[$m] += (float)$r['net'];
 }
 
 $pinjDeltaBln = array_fill(1, 12, 0.0);
-$stCairM = $db->prepare("SELECT substr(COALESCE(tanggal_pencairan, tanggal_pengajuan), 6, 2) AS bln, COALESCE(SUM(jumlah_pinjaman), 0) AS val FROM pinjaman WHERE COALESCE(tanggal_pencairan, tanggal_pengajuan) BETWEEN ? AND ? AND status IN ('berjalan','lunas') GROUP BY substr(COALESCE(tanggal_pencairan, tanggal_pengajuan), 6, 2)");
+$stCairM = $db->prepare("SELECT SUBSTR(CAST(COALESCE(tanggal_pencairan, tanggal_pengajuan) AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(jumlah_pinjaman), 0) AS val FROM pinjaman WHERE COALESCE(tanggal_pencairan, tanggal_pengajuan) BETWEEN ? AND ? AND status IN ('berjalan','lunas') GROUP BY SUBSTR(CAST(COALESCE(tanggal_pencairan, tanggal_pengajuan) AS CHAR(10)), 6, 2)");
 $stCairM->execute([$startY, $endY]);
 foreach ($stCairM->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $m = (int)$r['bln']; if ($m >= 1 && $m <= 12) $pinjDeltaBln[$m] += (float)$r['val'];
 }
-$stAngsM = $db->prepare("SELECT substr(tanggal_bayar, 6, 2) AS bln, COALESCE(SUM(angsuran_pokok), 0) AS val FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY substr(tanggal_bayar, 6, 2)");
+$stAngsM = $db->prepare("SELECT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(angsuran_pokok), 0) AS val FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2)");
 $stAngsM->execute([$startY, $endY]);
 foreach ($stAngsM->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $m = (int)$r['bln']; if ($m >= 1 && $m <= 12) $pinjDeltaBln[$m] -= (float)$r['val'];
@@ -162,7 +162,7 @@ $lrConfig = $rawLr ? json_decode($rawLr, true) : $defaultLr;
 if (!is_array($lrConfig) || empty($lrConfig)) $lrConfig = $defaultLr;
 
 $bungaPerBulan = array_fill(1, 12, 0.0);
-$stBungaM = $db->prepare("SELECT substr(tanggal_bayar, 6, 2) AS bln, COALESCE(SUM(angsuran_bunga), 0) AS val FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY substr(tanggal_bayar, 6, 2)");
+$stBungaM = $db->prepare("SELECT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(angsuran_bunga), 0) AS val FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ? GROUP BY SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2)");
 $stBungaM->execute([$startY, $endY]);
 foreach ($stBungaM->fetchAll(PDO::FETCH_ASSOC) as $rb) {
     $m = (int)$rb['bln']; if ($m >= 1 && $m <= 12) $bungaPerBulan[$m] += (float)$rb['val'];

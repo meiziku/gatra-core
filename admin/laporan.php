@@ -65,7 +65,7 @@ foreach (array_keys($tutupBukuMap) as $cy) {
     $availYrSet[(int)$cy] = true;
 }
 try {
-    foreach ($db->query("SELECT DISTINCT substr(tanggal, 1, 4) FROM simpanan WHERE tanggal >= '2026-01-01' UNION SELECT DISTINCT substr(tanggal, 1, 4) FROM buku_kas WHERE tanggal >= '2026-01-01'")->fetchAll(PDO::FETCH_COLUMN) as $yRow) {
+    foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM simpanan WHERE tanggal >= '2026-01-01' UNION SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM buku_kas WHERE tanggal >= '2026-01-01'")->fetchAll(PDO::FETCH_COLUMN) as $yRow) {
         $yi = (int)$yRow;
         if ($yi >= 2020 && $yi <= 2100) $availYrSet[$yi] = true;
     }
@@ -310,10 +310,10 @@ if (!is_array($lrConfig) || empty($lrConfig)) $lrConfig = $defaultLr;
 
 // Agregasi bunga angsuran per bulan langsung di SQL (rincian transaksi dimuat on-demand via AJAX)
 $stmtAngsuranTahun = $db->prepare("
-    SELECT substr(tanggal_bayar, 6, 2) AS bln, COALESCE(SUM(angsuran_bunga), 0) AS total_bunga
+    SELECT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2) AS bln, COALESCE(SUM(angsuran_bunga), 0) AS total_bunga
     FROM angsuran
     WHERE tanggal_bayar BETWEEN ? AND ?
-    GROUP BY substr(tanggal_bayar, 6, 2)
+    GROUP BY SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 6, 2)
 ");
 $stmtAngsuranTahun->execute(["$tahunBuku-01-01", "$tahunBuku-12-31"]);
 

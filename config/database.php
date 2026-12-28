@@ -1,7 +1,7 @@
 <?php
 /**
  * Konfigurasi Database Koperasi Gatra Teknika
- * Mendukung MySQL/MariaDB (Hosting Rumahweb & Laragon) serta Auto-Fallback SQLite
+ * Mendukung PostgreSQL (Supabase), MySQL/MariaDB (Hosting Rumahweb & Laragon), serta Auto-Fallback SQLite
  */
 
 // Mulai sesi jika belum dimulai
@@ -14,15 +14,15 @@ if (!ob_get_level()) {
     ob_start();
 }
 
-// Pengaturan Konfigurasi MySQL untuk Rumahweb & Laragon
-define('DB_HOST', 'localhost');
-define('DB_USER', 'root');
-define('DB_PASS', '');
-define('DB_NAME', 'gatra_core');
-
-// Driver mode: 'auto' (coba MySQL dulu, jika gagal/belum di-setup otomatis pakai SQLite)
-// Atau bisa diset 'mysql' atau 'sqlite'
-define('DB_DRIVER_MODE', 'auto');
+// Pengaturan Konfigurasi Database (membaca Environment Variables terlebih dahulu untuk Cloud/Docker/Supabase)
+// Driver mode: 'pgsql' (Supabase), 'mysql' (Rumahweb/Laragon), 'sqlite', atau 'auto'
+define('DB_DRIVER_MODE', getenv('DB_DRIVER') ?: 'auto');
+define('DB_HOST', getenv('DB_HOST') ?: 'localhost');
+define('DB_PORT', getenv('DB_PORT') ?: '6543');
+define('DB_USER', getenv('DB_USER') ?: 'root');
+define('DB_PASS', getenv('DB_PASS') !== false ? getenv('DB_PASS') : '');
+define('DB_NAME', getenv('DB_NAME') ?: 'gatra_core');
+define('DB_SSLMODE', getenv('DB_SSLMODE') ?: 'require');
 
 $pdo = null;
 
@@ -32,14 +32,32 @@ function get_db_connection() {
         return $pdo;
     }
 
-    $driver_mode = DB_DRIVER_MODE;
+    $driver_mode = strtolower(DB_DRIVER_MODE);
     $connected = false;
     $sqlitePath = __DIR__ . '/../data/koperasi.sqlite';
     $httpHost = strtolower($_SERVER['HTTP_HOST'] ?? 'localhost');
     $isLocalEnv = (PHP_SAPI === 'cli') || str_starts_with($httpHost, 'localhost') || str_starts_with($httpHost, '127.0.0.1');
 
+    // Mode PostgreSQL (Supabase)
+    if ($driver_mode === 'pgsql') {
+        try {
+            $dsn = "pgsql:host=" . DB_HOST . ";port=" . DB_PORT . ";dbname=" . DB_NAME . ";sslmode=" . DB_SSLMODE;
+            $options = [
+                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                // Wajib true saat menggunakan Supabase Transaction Pooler (port 6543)
+                PDO::ATTR_EMULATE_PREPARES   => true,
+            ];
+            $pdo = new PDO($dsn, DB_USER, DB_PASS, $options);
+            $connected = true;
+        } catch (PDOException $e) {
+            die("Gagal terkoneksi ke Database PostgreSQL (Supabase): " . $e->getMessage() .
+                "<br><br>Pastikan Environment Variables (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS) sudah benar dan ekstensi PHP pdo_pgsql aktif.");
+        }
+    }
+
     // Mode 'auto': di lingkungan lokal dengan file SQLite aktif, langsung gunakan SQLite tanpa membuang waktu koneksi MySQL gagal
-    $tryMysql = ($driver_mode === 'mysql') || ($driver_mode === 'auto' && !($isLocalEnv && file_exists($sqlitePath)));
+    $tryMysql = !$connected && (($driver_mode === 'mysql') || ($driver_mode === 'auto' && !($isLocalEnv && file_exists($sqlitePath))));
 
     if ($tryMysql) {
         try {

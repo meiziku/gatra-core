@@ -660,11 +660,11 @@ $allTimeKeluar = (float)($saldoSumRow['all_keluar'] ?? 0);
 // 2. Kumpulkan daftar tahun tersedia secara cepat di SQL
 $availableYears = [$tahunBukuDefault => true, (int)date('Y') => true];
 $yrRowsSp = $db->query("
-    SELECT DISTINCT SUBSTR(tanggal, 1, 4) FROM simpanan
-    UNION SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) FROM simpanan_pendidikan_setoran
-    UNION SELECT DISTINCT SUBSTR(COALESCE(tanggal_pencairan, tanggal_pengajuan), 1, 4) FROM pinjaman
-    UNION SELECT DISTINCT SUBSTR(tanggal_bayar, 1, 4) FROM angsuran
-    UNION SELECT DISTINCT SUBSTR(tanggal, 1, 4) FROM buku_kas WHERE tipe_kas = 'kas_sp'
+    SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM simpanan
+    UNION SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) FROM simpanan_pendidikan_setoran
+    UNION SELECT DISTINCT SUBSTR(CAST(COALESCE(tanggal_pencairan, tanggal_pengajuan) AS CHAR(10)), 1, 4) FROM pinjaman
+    UNION SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) FROM angsuran
+    UNION SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM buku_kas WHERE tipe_kas = 'kas_sp'
 ")->fetchAll(PDO::FETCH_COLUMN);
 foreach ($yrRowsSp as $yrStr) {
     $y = (int)$yrStr;
