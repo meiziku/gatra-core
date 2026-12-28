@@ -133,7 +133,7 @@ if (!empty($pinjamanList)) {
       <div class="member-product-card-hdr" style="background: <?= $hdrBg ?>;">
         <div class="member-product-top-row">
           <div style="min-width: 0;">
-            <span class="member-product-pill">Kontrak Pinjaman Anggota</span>
+            <span class="member-product-pill">Kontrak Pinjaman</span>
             <h2 class="member-product-code"><?= htmlspecialchars($p['no_pinjaman']) ?></h2>
             <p class="member-product-sub">
               Pencairan: <?= tgl_dmy($tglCair) ?>
@@ -187,8 +187,8 @@ if (!empty($pinjamanList)) {
         </span>
       </button>
       <div id="<?= $collapseId ?>" class="member-collapse-body">
-        <div class="member-table-wrap">
-          <table class="table member-compact-table member-fit-table">
+        <div class="member-table-wrap member-pinjaman-table-wrap">
+          <table class="table member-compact-table member-fit-table member-pinjaman-table">
             <thead>
               <tr>
                 <th style="text-align: center;">Ke</th>
@@ -209,7 +209,10 @@ if (!empty($pinjamanList)) {
                 ?>
                   <tr>
                     <td style="text-align: center;"><span class="badge badge-info">#<?= (int)$ag['angsuran_ke'] ?></span></td>
-                    <td style="text-align: center;"><?= tgl_dmy($ag['tanggal_bayar']) ?></td>
+                    <td style="text-align: center;">
+                      <span class="d-desktop-inline"><?= tgl_dmy($ag['tanggal_bayar']) ?></span>
+                      <span class="d-mobile-inline"><?= date('d/m/y', strtotime($ag['tanggal_bayar'])) ?></span>
+                    </td>
                     <td class="table-amount" style="font-weight: 700;"><?= nominal($ag['angsuran_pokok']) ?></td>
                     <td class="table-amount"><?= nominal($ag['angsuran_bunga']) ?></td>
                     <td class="table-amount" style="font-weight: 700; color: <?= $sisaRun > 0 ? '#b45309' : '#047857' ?>;"><?= nominal($sisaRun) ?></td>
@@ -225,7 +228,114 @@ if (!empty($pinjamanList)) {
   </div>
 <?php endif; ?>
 
+<!-- Kalkulator Simulasi Pinjaman Anggota -->
+<?php
+  $tarifAsuransiAngg = get_tarif_asuransi();
+  $usiaAnggotaSaatIni = hitung_usia_tahun($memberProfile['tanggal_lahir'] ?? null);
+?>
+<div class="card no-print" style="margin-top: 4px; margin-bottom: 24px; border: 1px solid #bfdbfe; background: linear-gradient(180deg, #f8fafc 0%, #eff6ff 100%);">
+  <div class="card-header" style="background: transparent; border-bottom: 1px solid #dbeafe;">
+    <div>
+      <h3 style="color: #1e40af; font-weight: 800; display: flex; align-items: center; gap: 8px; margin: 0;">
+        <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+        Kalkulator Simulasi Pinjaman
+      </h3>
+      <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: #475569;">
+        Ketik besar pinjaman dan jangka waktu (tenor) untuk melihat estimasi angsuran pokok, jasa (0,8%/bln), dan biaya asuransi.
+      </p>
+    </div>
+  </div>
+  <div class="card-body">
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-weight: 700; color: #1e3a8a;">Besar Pinjaman (Rp)</label>
+        <input type="text" id="mCalcPlafon" class="form-control" value="Rp 10.000.000" oninput="formatRupiahInput(this); hitungSimPinjAnggota();" style="font-weight: 800; border-color: #93c5fd;">
+      </div>
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-weight: 700; color: #1e3a8a;">Tenor (Bulan)</label>
+        <input type="number" id="mCalcTenor" class="form-control" value="12" min="1" max="60" oninput="hitungSimPinjAnggota();" onchange="hitungSimPinjAnggota();" style="font-weight: 800; border-color: #93c5fd;">
+      </div>
+      <div class="form-group" style="margin: 0;">
+        <label class="form-label" style="font-weight: 700; color: #1e3a8a;">
+          Usia (Tahun)
+          <?php if ($usiaAnggotaSaatIni !== null): ?>
+            <small style="font-weight: 600; color: #059669;">(otomatis dari profil)</small>
+          <?php else: ?>
+            <small style="font-weight: 500; color: #b45309;">(lengkapi tgl lahir di Profil)</small>
+          <?php endif; ?>
+        </label>
+        <input type="number" id="mCalcUsia" class="form-control" value="<?= $usiaAnggotaSaatIni !== null ? (int)$usiaAnggotaSaatIni : '' ?>" min="17" max="90" placeholder="Contoh: 35" oninput="hitungSimPinjAnggota();" style="font-weight: 700; border-color: #93c5fd;">
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;">
+      <div style="background: #ffffff; border: 1px solid #dbeafe; border-radius: 10px; padding: 11px 13px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Angsuran Pokok / Bln</div>
+        <div id="mSimPokok" style="font-size: 1.08rem; font-weight: 800; color: #0f172a; margin-top: 3px;">Rp 0</div>
+      </div>
+      <div style="background: #ffffff; border: 1px solid #dbeafe; border-radius: 10px; padding: 11px 13px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Jasa / Bln (0,8%)</div>
+        <div id="mSimJasa" style="font-size: 1.08rem; font-weight: 800; color: #1d4ed8; margin-top: 3px;">Rp 0</div>
+      </div>
+      <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 11px 13px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #047857; text-transform: uppercase;">Total Angsuran / Bln</div>
+        <div id="mSimTotalBln" style="font-size: 1.1rem; font-weight: 900; color: #047857; margin-top: 3px;">Rp 0</div>
+      </div>
+      <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 11px 13px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #b45309; text-transform: uppercase;">Biaya Asuransi</div>
+        <div id="mSimAsuransi" style="font-size: 1.08rem; font-weight: 800; color: #b45309; margin-top: 3px;">Rp 0</div>
+        <div id="mSimAsuransiInfo" style="font-size: 0.69rem; color: #92400e; margin-top: 2px;">-</div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
+const MEMBER_TARIF_ASURANSI = <?= json_encode($tarifAsuransiAngg, JSON_UNESCAPED_UNICODE) ?>;
+
+function formatRpMember(n) {
+  return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+}
+
+function hitungSimPinjAnggota() {
+  const plafonEl = document.getElementById('mCalcPlafon');
+  const tenorEl  = document.getElementById('mCalcTenor');
+  const usiaEl   = document.getElementById('mCalcUsia');
+  if (!plafonEl || !tenorEl) return;
+
+  const plafon = parseFloat((plafonEl.value || '').replace(/[^0-9]/g, '')) || 0;
+  const tenor  = parseInt(tenorEl.value || '0', 10) || 0;
+  const usiaRaw = usiaEl ? usiaEl.value.trim() : '';
+  const usia   = usiaRaw !== '' ? parseInt(usiaRaw, 10) : null;
+
+  const pokokBln = tenor > 0 ? (plafon / tenor) : 0;
+  const jasaBln  = plafon * 0.008;
+  const totalBln = pokokBln + jasaBln;
+
+  document.getElementById('mSimPokok').textContent = formatRpMember(pokokBln);
+  document.getElementById('mSimJasa').textContent = formatRpMember(jasaBln);
+  document.getElementById('mSimTotalBln').textContent = formatRpMember(totalBln);
+
+  const elAsur = document.getElementById('mSimAsuransi');
+  const elInfo = document.getElementById('mSimAsuransiInfo');
+  if (usia === null || isNaN(usia) || plafon <= 0 || tenor <= 0 || !MEMBER_TARIF_ASURANSI.length) {
+    elAsur.textContent = usia === null ? 'Isi usia' : 'Rp 0';
+    elInfo.textContent = usia === null ? 'Masukkan usia atau isi tgl lahir di Profil' : 'Masukkan pinjaman & tenor';
+    return;
+  }
+
+  const sem = Math.max(1, Math.min(6, Math.ceil(tenor / 6)));
+  let row = MEMBER_TARIF_ASURANSI.find(r => usia >= Number(r.usia_min) && (r.usia_max === null || r.usia_max === '' || usia <= Number(r.usia_max)));
+  if (!row) row = (usia < Number(MEMBER_TARIF_ASURANSI[0].usia_min)) ? MEMBER_TARIF_ASURANSI[0] : MEMBER_TARIF_ASURANSI[MEMBER_TARIF_ASURANSI.length - 1];
+  const persen = parseFloat((row.sem && (row.sem[sem] ?? row.sem[String(sem)])) || 0);
+  const nomAsur = Math.round(plafon * (persen / 100));
+
+  elAsur.textContent = formatRpMember(nomAsur);
+  elInfo.textContent = 'Usia ' + usia + ' thn • Sem. ' + sem + ' • Tarif ' + persen.toString().replace('.', ',') + '%';
+}
+
+document.addEventListener('DOMContentLoaded', hitungSimPinjAnggota);
+
 function toggleMemberCollapse(id, btn) {
   const el = document.getElementById(id);
   if (!el) return;

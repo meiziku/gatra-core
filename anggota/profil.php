@@ -21,9 +21,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
     if ($act === 'update_profil' || $act === 'update_kontak') {
         $nik = trim($_POST['nik'] ?? '');
+        $tglLahir = trim($_POST['tanggal_lahir'] ?? '');
         $tglGabung = trim($_POST['tanggal_bergabung'] ?? '');
         $noTelp = trim($_POST['no_telp'] ?? '');
         $alamat = trim($_POST['alamat'] ?? '');
+
+        if ($tglLahir !== '') {
+            $dtL = DateTime::createFromFormat('Y-m-d', $tglLahir);
+            if (!$dtL || $dtL->format('Y-m-d') !== $tglLahir) {
+                set_flash('error', 'Format tanggal lahir tidak valid.');
+                redirect('profil.php');
+            }
+        } else {
+            $tglLahir = null;
+        }
 
         if ($tglGabung !== '') {
             $dt = DateTime::createFromFormat('Y-m-d', $tglGabung);
@@ -35,8 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $tglGabung = $memberProfile['tanggal_bergabung'] ?: null;
         }
 
-        $db->prepare("UPDATE anggota SET nik = ?, tanggal_bergabung = ?, no_telp = ?, alamat = ? WHERE id = ?")
-           ->execute([$nik, $tglGabung, $noTelp, $alamat, $memberProfile['id']]);
+        $db->prepare("UPDATE anggota SET nik = ?, tanggal_lahir = ?, tanggal_bergabung = ?, no_telp = ?, alamat = ? WHERE id = ?")
+           ->execute([$nik, $tglLahir, $tglGabung, $noTelp, $alamat, $memberProfile['id']]);
         set_flash('success', 'Data profil Anda berhasil diperbarui.');
         redirect('profil.php');
     }
@@ -126,10 +137,15 @@ require_once __DIR__ . '/header.php';
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="update_profil">
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 12px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 12px;">
           <div class="form-group" style="margin-bottom: 0;">
             <label class="form-label">NIK</label>
             <input type="text" name="nik" class="form-control" inputmode="numeric" maxlength="20" value="<?= htmlspecialchars($memberProfile['nik'] ?? '') ?>" placeholder="Nomor Induk Kependudukan">
+          </div>
+
+          <div class="form-group" style="margin-bottom: 0;">
+            <label class="form-label">Tanggal Lahir</label>
+            <input type="date" name="tanggal_lahir" class="form-control" value="<?= htmlspecialchars($memberProfile['tanggal_lahir'] ?? '') ?>">
           </div>
 
           <div class="form-group" style="margin-bottom: 0;">

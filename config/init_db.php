@@ -4,7 +4,7 @@
  * Mendukung PostgreSQL (Supabase), MySQL, dan SQLite secara transparan
  */
 
-define('GATRA_SCHEMA_VERSION', '6');
+define('GATRA_SCHEMA_VERSION', '7');
 
 /**
  * Helper upsert tabel pengaturan lintas driver (PostgreSQL, MySQL, SQLite)
@@ -44,12 +44,19 @@ function initialize_database($pdo) {
         if ($hasUsersTable) {
             $drv = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
 
-            // Pastikan kolom tanggal_keluar sudah ada di tabel anggota
+            // Pastikan kolom tanggal_keluar dan tanggal_lahir sudah ada di tabel anggota
             try {
                 if ($drv === 'pgsql') {
                     $pdo->exec("ALTER TABLE anggota ADD COLUMN IF NOT EXISTS tanggal_keluar DATE NULL");
                 } else {
                     $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_keluar DATE NULL");
+                }
+            } catch (Exception $e) {}
+            try {
+                if ($drv === 'pgsql') {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN IF NOT EXISTS tanggal_lahir DATE NULL");
+                } else {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_lahir DATE NULL");
                 }
             } catch (Exception $e) {}
 
@@ -126,7 +133,8 @@ function initialize_database($pdo) {
                 no_telp VARCHAR(30),
                 pekerjaan VARCHAR(100),
                 tanggal_bergabung DATE,
-                tanggal_keluar DATE,
+                tanggal_keluar DATE NULL,
+                tanggal_lahir DATE NULL,
                 status VARCHAR(20) DEFAULT 'aktif',
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
             );
@@ -204,6 +212,7 @@ function initialize_database($pdo) {
                 pekerjaan VARCHAR(100) NULL,
                 tanggal_bergabung DATE NOT NULL,
                 tanggal_keluar DATE NULL,
+                tanggal_lahir DATE NULL,
                 status VARCHAR(20) DEFAULT 'aktif' CHECK (status IN ('aktif', 'nonaktif'))
             );
 
@@ -277,6 +286,7 @@ function initialize_database($pdo) {
                 `pekerjaan` VARCHAR(100) NULL,
                 `tanggal_bergabung` DATE NOT NULL,
                 `tanggal_keluar` DATE NULL,
+                `tanggal_lahir` DATE NULL,
                 `status` ENUM('aktif', 'nonaktif') DEFAULT 'aktif',
                 FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

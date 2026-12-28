@@ -167,19 +167,19 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
     
     <!-- Total Simpanan Card -->
     <div class="card" style="margin-bottom: 0; border-left: 5px solid var(--primary);">
-      <div class="card-body" style="padding: 20px; display: flex; align-items: center; justify-content: space-between;">
-        <div>
-          <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">
+      <div class="card-body member-hero-card-body">
+        <div style="min-width: 0; flex: 1;">
+          <div style="font-size: 0.8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">
             Total Sisa Simpanan Anda
           </div>
-          <div class="table-amount text-green" style="font-size: 1.85rem; margin-top: 4px;">
+          <div class="member-hero-amount text-green">
             <?= rupiah($totalSimpanan) ?>
           </div>
           <div style="font-size: 0.78rem; color: var(--text-subtle); margin-top: 4px;">
             Akumulasi Pokok, Wajib, dan Manasuka yang aman tersimpan.
           </div>
         </div>
-        <a href="simpanan.php" class="btn btn-outline-primary btn-sm">
+        <a href="simpanan.php" class="btn btn-outline-primary btn-sm" style="flex-shrink: 0; white-space: nowrap;">
           Rincian &rarr;
         </a>
       </div>
@@ -187,20 +187,20 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
 
     <!-- Sisa Pinjaman Card -->
     <div class="card" style="margin-bottom: 0; border-left: 5px solid <?= $pinjamanAktif ? 'var(--danger)' : 'var(--success)' ?>;">
-      <div class="card-body" style="padding: 20px; display: flex; align-items: center; justify-content: space-between;">
-        <div>
-          <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">
+      <div class="card-body member-hero-card-body">
+        <div style="min-width: 0; flex: 1;">
+          <div style="font-size: 0.8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">
             Sisa Kewajiban Pinjaman
           </div>
           <?php if ($pinjamanAktif): ?>
-            <div class="table-amount text-red" style="font-size: 1.85rem; margin-top: 4px;">
+            <div class="member-hero-amount text-red">
               <?= rupiah($sisaPinjaman) ?>
             </div>
             <div style="font-size: 0.78rem; color: var(--danger); margin-top: 4px;">
               Tagihan Angsuran: <strong><?= rupiah($angsuranBulanan) ?></strong> / bulan
             </div>
           <?php else: ?>
-            <div class="table-amount text-green" style="font-size: 1.6rem; margin-top: 4px;">
+            <div class="member-hero-amount text-green" style="font-size: 1.45rem;">
               Bebas Pinjaman 🎉
             </div>
             <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
@@ -208,7 +208,7 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
             </div>
           <?php endif; ?>
         </div>
-        <a href="pinjaman.php" class="btn btn-secondary btn-sm">
+        <a href="pinjaman.php" class="btn btn-secondary btn-sm" style="flex-shrink: 0; white-space: nowrap;">
           <?= $pinjamanAktif ? 'Jadwal Tagihan &rarr;' : 'Riwayat Pinjaman &rarr;' ?>
         </a>
       </div>
@@ -405,13 +405,13 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
       <h3>Mutasi Simpanan Terakhir</h3>
       <a href="simpanan.php" class="btn btn-secondary btn-sm">Buku Simpanan</a>
     </div>
-    <div class="table-responsive">
-      <table class="table">
+    <div class="table-responsive member-mutasi-recent-wrap">
+      <table class="table member-mutasi-recent-table">
         <thead>
           <tr>
             <th>Tanggal</th>
             <th>Jenis</th>
-            <th>Nominal</th>
+            <th style="text-align:right;">Nominal</th>
             <th>Keterangan</th>
           </tr>
         </thead>
@@ -421,14 +421,17 @@ $mutasiTerbaru = $stmtMutasi->fetchAll();
           <?php else: ?>
             <?php foreach ($mutasiTerbaru as $m): ?>
               <tr>
-                <td><?= date('d/m/Y', strtotime($m['tanggal'])) ?></td>
+                <td style="white-space:nowrap;">
+                  <span class="d-desktop-inline"><?= date('d/m/Y', strtotime($m['tanggal'])) ?></span>
+                  <span class="d-mobile-inline"><?= date('d/m/y', strtotime($m['tanggal'])) ?></span>
+                </td>
                 <td>
                   <span class="badge badge-info"><?= htmlspecialchars(label_jenis_simpanan($m['jenis_simpanan'])) ?></span>
                 </td>
                 <td class="table-amount <?= $m['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>">
-                  <?= $m['tipe_transaksi'] === 'setor' ? '+' : '-' ?> <?= nominal($m['nominal']) ?>
+                  <?= $m['tipe_transaksi'] === 'setor' ? '+' : '-' ?><?= nominal($m['nominal']) ?>
                 </td>
-                <td><small style="color:var(--text-muted);"><?= htmlspecialchars($m['keterangan'] ?? '-') ?></small></td>
+                <td class="col-ket"><small style="color:var(--text-muted);"><?= htmlspecialchars($m['keterangan'] ?? '-') ?></small></td>
               </tr>
             <?php endforeach; ?>
           <?php endif; ?>

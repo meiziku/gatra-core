@@ -21,6 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $alamat = trim($_POST['alamat'] ?? '');
     $pekerjaan = in_array($_POST['pekerjaan'] ?? '', ['ASN', 'NON ASN']) ? $_POST['pekerjaan'] : 'NON ASN';
     $tanggal_bergabung = !empty($_POST['tanggal_bergabung']) ? $_POST['tanggal_bergabung'] : date('Y-m-d');
+    $tanggal_lahir = !empty($_POST['tanggal_lahir']) ? trim($_POST['tanggal_lahir']) : null;
     
     // Akun Login Default
     $username = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', explode(' ', $nama)[0])) . rand(10, 99);
@@ -47,8 +48,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             : $db->lastInsertId();
 
         // 2. Buat Record Anggota
-        $stmtAnggota = $db->prepare("INSERT INTO anggota (user_id, no_anggota, nama, nik, alamat, no_telp, pekerjaan, tanggal_bergabung, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aktif')");
-        $stmtAnggota->execute([$userId, $no_anggota, $nama, $nik, $alamat, $no_telp, $pekerjaan, $tanggal_bergabung]);
+        $stmtAnggota = $db->prepare("INSERT INTO anggota (user_id, no_anggota, nama, nik, alamat, no_telp, pekerjaan, tanggal_bergabung, tanggal_lahir, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'aktif')");
+        $stmtAnggota->execute([$userId, $no_anggota, $nama, $nik, $alamat, $no_telp, $pekerjaan, $tanggal_bergabung, $tanggal_lahir]);
 
         set_flash('success', "Anggota baru <strong>$nama ($no_anggota)</strong> berhasil didaftarkan! Pekerjaan: <strong>$pekerjaan</strong>, Username: <strong>$username</strong>, Password Default: <strong>$password_raw</strong>");
         redirect('anggota.php');
@@ -67,12 +68,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $alamat = trim($_POST['alamat'] ?? '');
     $pekerjaan = in_array($_POST['pekerjaan'] ?? '', ['ASN', 'NON ASN']) ? $_POST['pekerjaan'] : 'NON ASN';
     $tanggal_bergabung = !empty($_POST['tanggal_bergabung']) ? $_POST['tanggal_bergabung'] : date('Y-m-d');
+    $tanggal_lahir = !empty($_POST['tanggal_lahir']) ? trim($_POST['tanggal_lahir']) : null;
     $status = ($_POST['status'] ?? 'aktif') === 'nonaktif' ? 'nonaktif' : 'aktif';
     $tanggal_keluar = ($status === 'nonaktif') ? (!empty($_POST['tanggal_keluar']) ? $_POST['tanggal_keluar'] : date('Y-m-d')) : null;
 
     if ($anggotaId > 0 && !empty($nama)) {
-        $stmt = $db->prepare("UPDATE anggota SET nama = ?, nik = ?, no_telp = ?, alamat = ?, pekerjaan = ?, tanggal_bergabung = ?, status = ?, tanggal_keluar = ? WHERE id = ?");
-        $stmt->execute([$nama, $nik, $no_telp, $alamat, $pekerjaan, $tanggal_bergabung, $status, $tanggal_keluar, $anggotaId]);
+        $stmt = $db->prepare("UPDATE anggota SET nama = ?, nik = ?, no_telp = ?, alamat = ?, pekerjaan = ?, tanggal_bergabung = ?, tanggal_lahir = ?, status = ?, tanggal_keluar = ? WHERE id = ?");
+        $stmt->execute([$nama, $nik, $no_telp, $alamat, $pekerjaan, $tanggal_bergabung, $tanggal_lahir, $status, $tanggal_keluar, $anggotaId]);
 
         // Sinkronkan nama di tabel users
         $stmtUser = $db->prepare("SELECT user_id FROM anggota WHERE id = ?");
@@ -276,6 +278,7 @@ require_once __DIR__ . '/header.php';
             <div class="th-excel-wrap"><span>Nama</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
           <th>NIK</th>
+          <th style="white-space: nowrap;">Tgl Lahir</th>
           <th class="th-excel-filter" data-excel-col="pekerjaan" data-excel-label="Pekerjaan" style="white-space: nowrap;">
             <div class="th-excel-wrap"><span>Pekerjaan</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
@@ -295,7 +298,7 @@ require_once __DIR__ . '/header.php';
       </thead>
       <tbody>
         <?php if (empty($listAnggota)): ?>
-          <tr><td colspan="<?= $canEditAnggota ? 10 : 9 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
+          <tr><td colspan="<?= $canEditAnggota ? 11 : 10 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada data anggota.</td></tr>
         <?php else: ?>
           <?php foreach ($listAnggota as $ag):
             $stLabel = ($ag['status'] === 'aktif') ? 'Aktif' : 'Tidak Aktif';
@@ -312,6 +315,7 @@ require_once __DIR__ . '/header.php';
               <td class="nw"><span class="badge badge-info"><?= htmlspecialchars($ag['no_anggota']) ?></span></td>
               <td class="fw-7 c-sec nw"><?= htmlspecialchars($ag['nama']) ?></td>
               <td class="nw" style="font-family:monospace;font-size:.76rem"><?= htmlspecialchars($ag['nik'] ?: '-') ?></td>
+              <td class="nw" style="font-size:.76rem"><?= !empty($ag['tanggal_lahir']) ? date('d/m/Y', strtotime($ag['tanggal_lahir'])) : '<span style="color:var(--text-subtle)">-</span>' ?></td>
               <td class="nw"><span class="badge <?= ($pkLabel === 'ASN') ? 'badge-primary' : 'badge-neutral' ?>"<?= ($pkLabel === 'ASN') ? ' style="background:#dbeafe;color:#1e40af"' : '' ?>><?= htmlspecialchars($pkLabel) ?></span></td>
               <td class="nw"><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></td>
               <td class="nw c-mut" style="font-size:.75rem;max-width:180px;overflow:hidden;text-overflow:ellipsis" title="<?= htmlspecialchars($ag['alamat'] ?: '-') ?>"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></td>
@@ -342,7 +346,7 @@ require_once __DIR__ . '/header.php';
             </tr>
           <?php endforeach; ?>
           <tr id="anggotaFilterEmptyRow" style="display: none;">
-            <td colspan="<?= $canEditAnggota ? 10 : 9 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada anggota yang cocok dengan filter / pencarian.</td>
+            <td colspan="<?= $canEditAnggota ? 11 : 10 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada anggota yang cocok dengan filter / pencarian.</td>
           </tr>
         <?php endif; ?>
       </tbody>
@@ -393,9 +397,15 @@ require_once __DIR__ . '/header.php';
           <textarea name="alamat" class="form-control" rows="2" placeholder="Nama jalan, RT/RW, kelurahan, kota"></textarea>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Tanggal Bergabung *</label>
-          <input type="date" name="tanggal_bergabung" class="form-control" value="<?= date('Y-m-d') ?>" required>
+        <div class="form-row">
+          <div class="form-col form-group">
+            <label class="form-label">Tanggal Lahir</label>
+            <input type="date" name="tanggal_lahir" class="form-control">
+          </div>
+          <div class="form-col form-group">
+            <label class="form-label">Tanggal Bergabung *</label>
+            <input type="date" name="tanggal_bergabung" class="form-control" value="<?= date('Y-m-d') ?>" required>
+          </div>
         </div>
 
         <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 12px; font-size: 0.8rem; color: var(--text-muted);">
@@ -458,9 +468,14 @@ require_once __DIR__ . '/header.php';
             <input type="text" name="no_telp" id="edit_no_telp" class="form-control">
           </div>
           <div class="form-col form-group">
-            <label class="form-label">Tanggal Bergabung *</label>
-            <input type="date" name="tanggal_bergabung" id="edit_tanggal_bergabung" class="form-control" required>
+            <label class="form-label">Tanggal Lahir</label>
+            <input type="date" name="tanggal_lahir" id="edit_tanggal_lahir" class="form-control">
           </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Tanggal Bergabung *</label>
+          <input type="date" name="tanggal_bergabung" id="edit_tanggal_bergabung" class="form-control" required>
         </div>
 
         <div class="form-group">
@@ -651,6 +666,7 @@ function openEditModal(ag) {
   }
   
   document.getElementById('edit_alamat').value = ag.alamat || '';
+  document.getElementById('edit_tanggal_lahir').value = ag.tanggal_lahir || '';
   document.getElementById('edit_tanggal_bergabung').value = ag.tanggal_bergabung;
   
   const statusSel = document.getElementById('edit_status');

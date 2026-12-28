@@ -155,8 +155,8 @@ if (!empty($rekeningSpList)) {
         </span>
       </button>
       <div id="<?= $collapseId ?>" class="member-collapse-body">
-        <div class="member-table-wrap">
-          <table class="table member-compact-table member-fit-table">
+        <div class="member-table-wrap member-sp-table-wrap">
+          <table class="table member-compact-table member-fit-table member-sp-table">
             <thead>
               <tr>
                 <th style="text-align: center;">Tanggal</th>
@@ -177,7 +177,10 @@ if (!empty($rekeningSpList)) {
                     $isNeg = $nomVal < 0;
                 ?>
                   <tr>
-                    <td style="text-align: center;"><?= tgl_dmy($r['tanggal_bayar']) ?></td>
+                    <td style="text-align: center;">
+                      <span class="d-desktop-inline"><?= tgl_dmy($r['tanggal_bayar']) ?></span>
+                      <span class="d-mobile-inline"><?= date('d/m/y', strtotime($r['tanggal_bayar'])) ?></span>
+                    </td>
                     <td style="text-align: center;">
                       <?php if ($isNeg): ?>
                         <span class="badge badge-danger">Pencairan</span>

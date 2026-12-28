@@ -95,13 +95,17 @@ $totalWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nomin
 $totalSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='sukarela'")->fetchColumn() ?: 0;
 $totalSemua = $totalPokok + $totalWajib + $totalSukarela;
 
-// Filter Tahun (Default = Tahun Buku Aktif, persist di sesi agar performa tetap ringan lintas tahun)
+// Filter Tahun (Default = Tahun Buku Aktif, persist di Cookie + Session — tahan ganti halaman & logout)
 $tahunBukuAktif = get_tahun_buku_aktif();
 if (isset($_GET['filter_tahun'])) {
     $rawThn = trim((string)$_GET['filter_tahun']);
-    $_SESSION['gatra_filters']['simpanan_tahun'] = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
+    $valThn = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
+    save_period_filter('simpanan_tahun', ['tahun' => $valThn]);
+    $filterTahun = $valThn;
+} else {
+    $savedSimpFlt = get_saved_period_filter('simpanan_tahun');
+    $filterTahun = $savedSimpFlt['tahun'] ?? (string)$tahunBukuAktif;
 }
-$filterTahun = $_SESSION['gatra_filters']['simpanan_tahun'] ?? (string)$tahunBukuAktif;
 
 $availYearsSimp = [$tahunBukuAktif => true];
 foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM simpanan")->fetchAll(PDO::FETCH_COLUMN) as $ys) {
@@ -239,16 +243,16 @@ require_once __DIR__ . '/header.php';
     <table class="table table-cv" id="tableSimpanan">
       <thead>
         <tr>
-          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 88px;">
+          <th class="th-excel-filter" data-excel-col="tanggal" data-excel-label="Tanggal" style="width: 100px;">
             <div class="th-excel-wrap"><span>Tanggal</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 24%;">
+          <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 23%;">
             <div class="th-excel-wrap"><span>Nama Anggota</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 102px;">
+          <th class="th-excel-filter" data-excel-col="jenis" data-excel-label="Jenis" style="width: 100px;">
             <div class="th-excel-wrap"><span>Jenis</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="tipe" data-excel-label="Tipe" style="width: 74px;">
+          <th class="th-excel-filter" data-excel-col="tipe" data-excel-label="Tipe" style="width: 82px;">
             <div class="th-excel-wrap"><span>Tipe</span><button type="button" class="excel-th-btn" title="Sort & Filter"><svg class="excel-th-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
           <th class="th-excel-filter" data-excel-col="nominal" data-excel-label="Nominal" style="width: 112px; text-align: right;">
@@ -266,45 +270,6 @@ require_once __DIR__ . '/header.php';
         <?php if (empty($listSimpanan)): ?>
           <tr><td colspan="<?= $canEditSp ? 7 : 6 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi simpanan.</td></tr>
         <?php else: ?>
-          <?php foreach ($listSimpanan as $s):
-            $jenisDisplay = ($s['jenis_simpanan'] === 'sukarela' || $s['jenis_simpanan'] === 'manasuka')
-                ? 'Manasuka'
-                : ucfirst($s['jenis_simpanan']);
-            $tipeDisplay = ucfirst($s['tipe_transaksi']);
-            $tglDmy = date('d/m/Y', strtotime($s['tanggal']));
-            $ketRaw = trim($s['keterangan'] ?? '');
-            $ketFilter = ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0) ? $ketRaw : '-';
-          ?>
-            <tr data-excel-row data-id="<?= (int)$s['id'] ?>"
-                data-tanggal="<?= htmlspecialchars($tglDmy) ?>"
-                data-tanggal-ymd="<?= htmlspecialchars($s['tanggal']) ?>"
-                data-nama="<?= htmlspecialchars($s['nama_anggota']) ?>"
-                data-jenis="<?= htmlspecialchars($jenisDisplay) ?>"
-                data-tipe="<?= htmlspecialchars($tipeDisplay) ?>"
-                data-nominal="<?= (float)$s['nominal'] ?>"
-                data-keterangan="<?= htmlspecialchars($ketFilter) ?>">
-              <td class="nw"><?= $tglDmy ?></td>
-              <td class="col-ellipsis fw-6 c-sec" title="<?= htmlspecialchars($s['nama_anggota']) ?>"><?= htmlspecialchars($s['nama_anggota']) ?></td>
-              <td class="nw"><span class="badge badge-info"><?= htmlspecialchars($jenisDisplay) ?></span></td>
-              <td class="nw"><span class="badge <?= $s['tipe_transaksi'] === 'setor' ? 'badge-success' : 'badge-danger' ?>"><?= htmlspecialchars($tipeDisplay) ?></span></td>
-              <td class="table-amount nw <?= $s['tipe_transaksi'] === 'setor' ? 'text-green' : 'text-red' ?>"><?= ($s['tipe_transaksi'] === 'setor' ? '+' : '-') ?> <?= nominal($s['nominal']) ?></td>
-              <td class="col-ellipsis" title="<?= htmlspecialchars($ketFilter) ?>">
-                <?php if ($ketRaw === 'TF'): ?><span class="badge badge-info fw-7">TF</span>
-                <?php elseif ($ketRaw === 'Gaji'): ?><span class="badge fw-7" style="background:#8b5cf6;color:#fff">Gaji</span>
-                <?php elseif ($ketRaw === 'TPP'): ?><span class="badge badge-warning fw-7">TPP</span>
-                <?php elseif ($ketRaw !== '' && strcasecmp($ketRaw, 'Langsung') !== 0): ?><span class="c-mut"><?= htmlspecialchars($ketRaw) ?></span>
-                <?php else: ?><span style="color:var(--text-subtle)">-</span><?php endif; ?>
-              </td>
-              <?php if ($canEditSp): ?>
-              <td class="tc nw">
-                <div class="act-grp-xs">
-                  <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-edit"/></svg></button>
-                  <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button>
-                </div>
-              </td>
-              <?php endif; ?>
-            </tr>
-          <?php endforeach; ?>
           <tr id="simpananFilterEmptyRow" style="display: none;">
             <td colspan="<?= $canEditSp ? 7 : 6 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada transaksi yang cocok dengan filter / pencarian.</td>
           </tr>
@@ -746,11 +711,37 @@ function openHapusSimpanan(id, nama, nominal) {
   openModal('modalHapusSimpanan');
 }
 
+<?php
+$simpCompactRows = [];
+foreach ($listSimpanan as $s) {
+    $jDisp = ($s['jenis_simpanan'] === 'sukarela' || $s['jenis_simpanan'] === 'manasuka') ? 'Manasuka' : ucfirst($s['jenis_simpanan']);
+    $tDisp = ucfirst($s['tipe_transaksi']);
+    $kRaw = trim($s['keterangan'] ?? '');
+    $kFlt = ($kRaw !== '' && strcasecmp($kRaw, 'Langsung') !== 0) ? $kRaw : '-';
+    $simpCompactRows[] = [
+        'id' => (int)$s['id'],
+        't'  => date('d/m/Y', strtotime($s['tanggal'])),
+        'y'  => $s['tanggal'],
+        'nm' => $s['nama_anggota'],
+        'j'  => $jDisp,
+        'tp' => $tDisp,
+        'st' => ($s['tipe_transaksi'] === 'setor') ? 1 : 0,
+        'n'  => round((float)$s['nominal']),
+        'k'  => $kFlt
+    ];
+}
+?>
+const SIMP_TABLE_DATA = <?= json_encode($simpCompactRows, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+const SIMP_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
+
 document.addEventListener('DOMContentLoaded', function() {
-  if (typeof initExcelTableFilter === 'function') {
+  if (typeof initExcelTableFilter === 'function' && SIMP_TABLE_DATA.length) {
+    const escH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');
     initExcelTableFilter({
       tableId: 'tableSimpanan',
-      rowSelector: 'tr[data-excel-row]',
+      data: SIMP_TABLE_DATA,
+      chunkSize: 120,
       emptyRowId: 'simpananFilterEmptyRow',
       quickSearchId: 'simpananQuickSearch',
       visibleCountId: 'simpananVisibleCount',
@@ -763,6 +754,21 @@ document.addEventListener('DOMContentLoaded', function() {
         tipe: { label: 'Tipe', type: 'text' },
         nominal: { label: 'Nominal', type: 'number' },
         keterangan: { label: 'Keterangan', type: 'text' }
+      },
+      getColVal: (r, col) => col === 'tanggal' ? r.t : (col === 'nama' ? r.nm : (col === 'jenis' ? r.j : (col === 'tipe' ? r.tp : (col === 'nominal' ? String(r.n) : r.k)))),
+      getDateYmd: (r) => r.y,
+      getSearchText: (r) => `${r.t} ${r.nm} ${r.j} ${r.tp} ${r.n} ${r.k}`,
+      renderRow: (r) => {
+        let ketHtml;
+        if (r.k === 'TF') ketHtml = '<span class="badge badge-info fw-7">TF</span>';
+        else if (r.k === 'Gaji') ketHtml = '<span class="badge fw-7" style="background:#8b5cf6;color:#fff">Gaji</span>';
+        else if (r.k === 'TPP') ketHtml = '<span class="badge badge-warning fw-7">TPP</span>';
+        else if (r.k !== '-') ketHtml = `<span class="c-mut">${escH(r.k)}</span>`;
+        else ketHtml = '<span style="color:var(--text-subtle)">-</span>';
+        const actTd = SIMP_CAN_EDIT
+          ? '<td class="tc nw"><div class="act-grp-xs"><button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button></div></td>'
+          : '';
+        return `<tr data-excel-row data-id="${r.id}" data-tanggal="${r.t}" data-tanggal-ymd="${r.y}" data-nama="${escH(r.nm)}" data-jenis="${escH(r.j)}" data-tipe="${r.tp}" data-nominal="${r.n}" data-keterangan="${escH(r.k)}"><td class="nw">${r.t}</td><td class="col-ellipsis fw-6 c-sec" title="${escH(r.nm)}">${escH(r.nm)}</td><td class="nw"><span class="badge badge-info">${escH(r.j)}</span></td><td class="nw"><span class="badge ${r.st ? 'badge-success' : 'badge-danger'}">${r.tp}</span></td><td class="table-amount nw ${r.st ? 'text-green' : 'text-red'}">${r.st ? '+' : '-'} ${fmtN(r.n)}</td><td class="col-ellipsis" title="${escH(r.k)}">${ketHtml}</td>${actTd}</tr>`;
       }
     });
   }

@@ -146,7 +146,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
           <th style="text-align:right;">Debet</th>
           <th style="text-align:right;">Kredit</th>
           <th style="text-align:right;">Saldo</th>
-          <th>Keterangan</th>
+          <th class="col-ket">Keterangan</th>
         </tr>
       </thead>
       <tbody>
@@ -156,7 +156,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
         $totalKredit = 0.0;
         ?>
         <tr style="background: #f8fafc;">
-          <td colspan="4" style="font-weight: 800; color: #334155;">Saldo Awal Tahun Buku <?= $tahunBuku ?></td>
+          <td colspan="4" style="font-weight: 800; color: #334155; text-align: left;">Saldo Awal Tahun Buku <?= $tahunBuku ?></td>
           <td class="table-amount" style="font-weight: 800; color: #0f172a;"><?= nominal($saldoAwal) ?></td>
           <td class="col-ket"><small style="color:var(--text-muted);">Saldo s/d 31/12/<?= $tahunBuku - 1 ?></small></td>
         </tr>
@@ -175,7 +175,10 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
             }
           ?>
             <tr>
-              <td style="text-align:center;"><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></td>
+              <td style="text-align:center;">
+                <span class="d-desktop-inline"><?= date('d/m/Y', strtotime($rs['tanggal'])) ?></span>
+                <span class="d-mobile-inline"><?= date('d/m/y', strtotime($rs['tanggal'])) ?></span>
+              </td>
               <td style="text-align:center;"><span class="badge <?= $isSetor ? 'badge-info' : 'badge-danger' ?>"><?= htmlspecialchars(label_jenis_simpanan($rs['jenis_simpanan'])) ?></span></td>
               <td class="table-amount text-red"><?= !$isSetor ? nominal($nom) : '0' ?></td>
               <td class="table-amount text-green"><?= $isSetor ? nominal($nom) : '0' ?></td>
@@ -191,7 +194,7 @@ $riwayatSimpanan = $stmtMutasi->fetchAll();
           <td class="table-amount text-red" style="font-weight: 800;"><?= nominal($totalDebet) ?></td>
           <td class="table-amount text-green" style="font-weight: 800;"><?= nominal($totalKredit) ?></td>
           <td class="table-amount" style="font-weight: 900; color: #047857;"><?= nominal($runningSaldo) ?></td>
-          <td></td>
+          <td class="col-ket"></td>
         </tr>
       </tfoot>
     </table>

@@ -1017,4 +1017,159 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
     ];
 }
 
+// =========================================================================
+// PERSISTENSI FILTER BULAN & TAHUN (COOKIE 1 TAHUN + SESSION - TAHAN LOGOUT)
+// =========================================================================
+
+function get_saved_period_filter($key) {
+    $cookieName = 'gatra_flt_' . preg_replace('/[^a-zA-Z0-9_]/', '_', (string)$key);
+    if (!empty($_SESSION['gatra_filters'][$key]) && is_array($_SESSION['gatra_filters'][$key])) {
+        return $_SESSION['gatra_filters'][$key];
+    }
+    if (!empty($_COOKIE[$cookieName])) {
+        $decoded = json_decode((string)$_COOKIE[$cookieName], true);
+        if (is_array($decoded)) {
+            $_SESSION['gatra_filters'][$key] = $decoded;
+            return $decoded;
+        }
+    }
+    return null;
+}
+
+function save_period_filter($key, array $data) {
+    $cookieName = 'gatra_flt_' . preg_replace('/[^a-zA-Z0-9_]/', '_', (string)$key);
+    $_SESSION['gatra_filters'][$key] = $data;
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE);
+    $_COOKIE[$cookieName] = $json;
+    if (!headers_sent()) {
+        setcookie($cookieName, $json, [
+            'expires'  => time() + (365 * 86400),
+            'path'     => '/',
+            'samesite' => 'Lax',
+        ]);
+    }
+}
+
+function clear_period_filter($key) {
+    $cookieName = 'gatra_flt_' . preg_replace('/[^a-zA-Z0-9_]/', '_', (string)$key);
+    unset($_SESSION['gatra_filters'][$key], $_COOKIE[$cookieName]);
+    if (!headers_sent()) {
+        setcookie($cookieName, '', [
+            'expires'  => time() - 3600,
+            'path'     => '/',
+            'samesite' => 'Lax',
+        ]);
+    }
+}
+
+// =========================================================================
+// SINKRONISASI KATEGORI REKENING PENGATURAN (LABA/RUGI & NERACA) -> BUKU KAS
+// =========================================================================
+
+function sync_buku_kas_kategori($db, array $oldItems, array $newItems) {
+    $updated = 0;
+    try {
+        $stUpdExact = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori = ?");
+        $stUpdCode  = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori LIKE ? AND kategori != ?");
+
+        // 1. Cocokkan berdasarkan indeks baris (jika kode berubah sekaligus nama berubah)
+        foreach ($newItems as $idx => $nIt) {
+            $nKode = trim($nIt['kode'] ?? '');
+            $nNama = trim($nIt['nama'] ?? '');
+            if ($nNama === '') continue;
+            $newVal = ($nKode !== '' ? "[{$nKode}] " : '') . $nNama;
+
+            if (isset($oldItems[$idx])) {
+                $oKode = trim($oldItems[$idx]['kode'] ?? '');
+                $oNama = trim($oldItems[$idx]['nama'] ?? '');
+                if ($oNama !== '') {
+                    $oldVal = ($oKode !== '' ? "[{$oKode}] " : '') . $oNama;
+                    if ($oldVal !== $newVal) {
+                        $stUpdExact->execute([$newVal, $oldVal]);
+                        $updated += $stUpdExact->rowCount();
+                    }
+                }
+            }
+
+            // 2. Cocokkan berdasarkan kode [KODE] agar semua transaksi berkode sama ikut terupdate namanya
+            if ($nKode !== '') {
+                $stUpdCode->execute([$newVal, "[{$nKode}] %", $newVal]);
+                $updated += $stUpdCode->rowCount();
+            }
+        }
+    } catch (Exception $e) {}
+    return $updated;
+}
+
+// =========================================================================
+// TABEL TARIF ASURANSI JIWA PINJAMAN KOPERASI (EDITABLE DI PENGATURAN)
+// =========================================================================
+
+function get_default_tarif_asuransi() {
+    return [
+        ['usia_min' => 20, 'usia_max' => 30,   'sem' => [1 => 0.50, 2 => 0.55, 3 => 0.60, 4 => 0.65, 5 => 0.70, 6 => 0.75]],
+        ['usia_min' => 31, 'usia_max' => 35,   'sem' => [1 => 0.55, 2 => 0.60, 3 => 0.65, 4 => 0.70, 5 => 0.75, 6 => 0.80]],
+        ['usia_min' => 36, 'usia_max' => 40,   'sem' => [1 => 0.60, 2 => 0.65, 3 => 0.70, 4 => 0.75, 5 => 0.80, 6 => 0.85]],
+        ['usia_min' => 41, 'usia_max' => 45,   'sem' => [1 => 0.65, 2 => 0.70, 3 => 0.75, 4 => 0.80, 5 => 0.85, 6 => 0.90]],
+        ['usia_min' => 46, 'usia_max' => 50,   'sem' => [1 => 0.70, 2 => 0.75, 3 => 0.80, 4 => 0.85, 5 => 0.90, 6 => 0.95]],
+        ['usia_min' => 51, 'usia_max' => 55,   'sem' => [1 => 0.75, 2 => 0.80, 3 => 0.85, 4 => 0.90, 5 => 0.95, 6 => 1.00]],
+        ['usia_min' => 56, 'usia_max' => 60,   'sem' => [1 => 0.80, 2 => 0.85, 3 => 0.90, 4 => 0.95, 5 => 1.00, 6 => 1.05]],
+        ['usia_min' => 61, 'usia_max' => null, 'sem' => [1 => 0.85, 2 => 0.90, 3 => 0.95, 4 => 1.00, 5 => 1.05, 6 => 1.10]],
+    ];
+}
+
+function get_tarif_asuransi() {
+    $raw = get_setting('tarif_asuransi');
+    if ($raw) {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded) && !empty($decoded)) {
+            return $decoded;
+        }
+    }
+    return get_default_tarif_asuransi();
+}
+
+function hitung_usia_tahun($tanggalLahir, $refDate = null) {
+    if (empty($tanggalLahir)) return null;
+    try {
+        $dob = new DateTime($tanggalLahir);
+        $ref = $refDate ? new DateTime($refDate) : new DateTime();
+        if ($dob > $ref) return 0;
+        return (int)$dob->diff($ref)->y;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+
+function hitung_asuransi_pinjaman($plafon, $tenorBulan, $usia) {
+    $plafon = (float)$plafon;
+    $tenorBulan = (int)$tenorBulan;
+    if ($plafon <= 0 || $tenorBulan <= 0 || $usia === null || $usia === '') {
+        return ['nominal' => 0, 'persen' => 0, 'semester' => 0];
+    }
+    $usia = (int)$usia;
+    $semester = max(1, min(6, (int)ceil($tenorBulan / 6)));
+    $table = get_tarif_asuransi();
+    $matchedRow = null;
+    foreach ($table as $row) {
+        $minU = (int)($row['usia_min'] ?? 0);
+        $maxU = ($row['usia_max'] === null || $row['usia_max'] === '') ? 999 : (int)$row['usia_max'];
+        if ($usia >= $minU && $usia <= $maxU) {
+            $matchedRow = $row;
+            break;
+        }
+    }
+    if (!$matchedRow && !empty($table)) {
+        $first = $table[0];
+        $last = $table[count($table) - 1];
+        $matchedRow = ($usia < (int)($first['usia_min'] ?? 20)) ? $first : $last;
+    }
+    $persen = (float)($matchedRow['sem'][$semester] ?? $matchedRow['sem'][(string)$semester] ?? 0);
+    return [
+        'nominal'  => round($plafon * ($persen / 100.0)),
+        'persen'   => $persen,
+        'semester' => $semester,
+    ];
+}
+
 

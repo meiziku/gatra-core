@@ -23,20 +23,23 @@ $koperasiData = $rawKoperasi ? json_decode($rawKoperasi, true) : [];
 $tahunBukuDefault = !empty($koperasiData['tahun_buku']) ? (int)$koperasiData['tahun_buku'] : (int)date('Y');
 $bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
 
-// Baca & Persist Filter di PHP Session (1x klik sidebar = 1x request, tanpa double reload!)
+// Persistensi Filter Bulan & Tahun di Cookie (1 tahun) + PHP Session (tahan ganti halaman, selesai input, & logout)
 if (isset($_GET['reset_filter'])) {
-    unset($_SESSION['gatra_filters']['kas_sp']);
+    clear_period_filter('kas_sp');
     redirect('laporan_kas_sp.php');
 }
 if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
     $rawBlnIn = $_GET['filter_bulan'] ?? '';
-    $_SESSION['gatra_filters']['kas_sp'] = [
+    save_period_filter('kas_sp', [
         'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
         'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuDefault
-    ];
-} elseif (!empty($_SESSION['gatra_filters']['kas_sp']) && is_array($_SESSION['gatra_filters']['kas_sp'])) {
-    $_GET['filter_bulan'] = $_SESSION['gatra_filters']['kas_sp']['bulan'] ?? '';
-    $_GET['filter_tahun'] = $_SESSION['gatra_filters']['kas_sp']['tahun'] ?? (string)$tahunBukuDefault;
+    ]);
+} else {
+    $savedSpFlt = get_saved_period_filter('kas_sp');
+    if (!empty($savedSpFlt)) {
+        $_GET['filter_bulan'] = $savedSpFlt['bulan'] ?? '';
+        $_GET['filter_tahun'] = $savedSpFlt['tahun'] ?? (string)$tahunBukuDefault;
+    }
 }
 
 // Filter Parameters: Bulan (Multi-select) & Tahun (Default langsung terisi)
@@ -463,7 +466,7 @@ $stMutSp = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_
 $stMutSp->execute(["MT-{$mmyyMut}-%"]);
 $nextNumMutSp = (int)$stMutSp->fetchColumn() + 1;
 $rekomNoBuktiMutSp = "MT-{$mmyyMut}-" . str_pad($nextNumMutSp, 2, '0', STR_PAD_LEFT);
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, tanggal_lahir FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 $daftarSpAktif = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota,
            COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) AS total_setoran_kali
@@ -629,7 +632,7 @@ $masterUnionSql = "
         bk.tanggal as tanggal,
         bk.created_at as created_at,
         bk.no_bukti as no_transaksi,
-        bk.kategori as jenis_transaksi,
+        'Mutasi' as jenis_transaksi,
         'mutasi' as modul,
         'mutasi' as sub_jenis,
         'Kas Koperasi' as nama_anggota,
@@ -1035,7 +1038,7 @@ include 'header.php';
       </thead>
       <tbody>
         <!-- Baris Saldo Awal Periode -->
-        <tr style="background-color: #f8fafc; font-weight: 700; border-bottom: 2px solid #e2e8f0;">
+        <tr class="exf-keep-row" style="background-color: #f8fafc; font-weight: 700; border-bottom: 2px solid #e2e8f0;">
           <td style="white-space: nowrap;"><?= tgl_dmy($tglMulai) ?></td>
           <td style="white-space: nowrap;"><span class="badge badge-neutral" style="font-size:0.75rem;">SALDO-AWAL</span></td>
           <td colspan="3" style="color: var(--secondary);">
@@ -1058,104 +1061,6 @@ include 'header.php';
             </td>
           </tr>
         <?php else: ?>
-          <?php foreach ($filteredData as $row): 
-            $masuk = (float)$row['kas_masuk'];
-            $keluar = (float)$row['kas_keluar'];
-
-            // Tentukan style badge berdasarkan sumber transaksi
-            $badgeColor = 'badge-neutral';
-            if ($row['modul'] === 'potongan') {
-                $badgeColor = 'badge-purple';
-            } elseif ($row['modul'] === 'simpanan') {
-                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-success';
-            } elseif ($row['modul'] === 'simpanan_pendidikan') {
-                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-purple';
-            } elseif ($row['modul'] === 'pinjaman') {
-                $badgeColor = ($row['sub_jenis'] === 'asuransi') ? 'badge-info' : 'badge-warning';
-            } elseif ($row['modul'] === 'angsuran') {
-                $badgeColor = ($keluar > 0) ? 'badge-danger' : 'badge-info';
-            } elseif ($row['modul'] === 'mutasi') {
-                $badgeColor = 'badge-warning';
-            }
-            $sumberFilterVal = match($row['modul']) {
-                'mutasi' => 'Mutasi',
-                'angsuran' => 'Angsuran',
-                'simpanan_pendidikan' => 'Pendidikan',
-                default => $row['jenis_transaksi']
-            };
-          ?>
-            <tr class="kas-sp-data-row"
-                data-tanggal="<?= htmlspecialchars(tgl_dmy($row['tanggal'])) ?>"
-                data-tanggal-ymd="<?= htmlspecialchars($row['tanggal']) ?>"
-                data-sumber="<?= htmlspecialchars($sumberFilterVal) ?>"
-                data-nama="<?= htmlspecialchars($row['nama_anggota']) ?>">
-              <td class="nw"><?= tgl_dmy($row['tanggal']) ?></td>
-              <td class="nw"><strong class="c-sec nw"><?= htmlspecialchars($row['no_transaksi']) ?></strong></td>
-              <td><span class="badge <?= $badgeColor ?> fw-7"><?= htmlspecialchars($row['jenis_transaksi']) ?></span></td>
-              <td>
-                <?php if ($row['modul'] === 'potongan' && !empty($row['pot_tgl'])): ?>
-                  <button type="button" class="btn btn-outline btn-sm btn-rincian-pot"
-                          data-tgl="<?= htmlspecialchars($row['pot_tgl']) ?>"
-                          data-sumber="<?= htmlspecialchars($row['pot_sumber']) ?>"
-                          data-bt="<?= htmlspecialchars($row['pot_bt']) ?>"
-                          data-bukti="<?= htmlspecialchars($row['no_transaksi']) ?>"
-                          data-ket="<?= htmlspecialchars($row['metode_ket']) ?>"
-                          style="padding:4px 10px;font-size:.8rem;font-weight:700;color:#1e40af;border-color:#bfdbfe;background:#eff6ff;display:inline-flex;align-items:center;gap:5px"
-                          title="Klik untuk melihat rincian anggota & transaksi (<?= htmlspecialchars($row['no_anggota']) ?>)">
-                    <svg class="ico"><use href="#i-eye"/></svg> Lihat Rincian
-                  </button>
-                <?php else: ?>
-                  <strong class="fw-6"><?= htmlspecialchars($row['nama_anggota']) ?></strong>
-                <?php endif; ?>
-              </td>
-              <td>
-                <div>
-                  <?php if ($row['modul'] === 'potongan'): ?>
-                    <?php
-                      $metode = trim($row['metode_raw'] ?? '');
-                      $isTpp = (stripos($metode, 'tpp') !== false);
-                    ?>
-                    <span class="badge fw-7" style="font-size:.78rem;padding:3px 9px;background:<?= $isTpp ? '#fef3c7' : '#f3e8ff' ?>;color:<?= $isTpp ? '#92400e' : '#6b21a8' ?>"><?= htmlspecialchars(format_kas_sp_nominal_in_text($row['metode_ket'])) ?></span>
-                  <?php else: ?>
-                    <?php
-                      $metode = trim($row['metode_raw'] ?? '');
-                      $badgeText = '';
-                      if ($metode === 'TF' || stripos($metode, 'TF') !== false):
-                        $badgeText = 'TF'; ?><span class="badge badge-info" style="font-size:.7rem;padding:2px 6px">TF</span>
-                    <?php elseif ($metode === 'Gaji' || stripos($metode, 'Gaji') !== false):
-                        $badgeText = 'Gaji'; ?><span class="badge badge-warning" style="font-size:.7rem;padding:2px 6px">Gaji</span>
-                    <?php elseif ($metode === 'TPP' || stripos($metode, 'TPP') !== false):
-                        $badgeText = 'TPP'; ?><span class="badge" style="font-size:.7rem;padding:2px 6px;background:#f3e8ff;color:#7e22ce">TPP</span>
-                    <?php endif; ?>
-                    <?php $ketClean = clean_kas_sp_ket_after_badge($row['metode_ket'] ?? '', $badgeText); ?>
-                    <?php if ($ketClean !== ''): ?><span style="color:var(--text-main)<?= $badgeText !== '' ? ';margin-left:4px' : '' ?>"><?= htmlspecialchars($ketClean) ?></span><?php endif; ?>
-                  <?php endif; ?>
-                </div>
-              </td>
-              <td class="table-amount fw-7 nw <?= $masuk > 0 ? 'text-green' : '' ?>"><?= $masuk > 0 ? nominal($masuk) : '' ?></td>
-              <td class="table-amount fw-7 nw <?= $keluar > 0 ? 'text-red' : '' ?>"><?= $keluar > 0 ? nominal($keluar) : '' ?></td>
-              <td class="table-amount fw-8 c-sec nw"><?= nominal($row['saldo_kumulatif']) ?></td>
-              <?php if ($canEditSp): ?>
-              <td class="no-print tc nw">
-                <?php if ($row['modul'] !== 'potongan' && !empty($row['ref_id'])):
-                  $editUrl = match($row['modul']) {
-                      'simpanan' => 'simpanan.php?edit_id=' . (int)$row['ref_id'],
-                      'angsuran' => 'angsuran.php?edit_id=' . (int)$row['ref_id'],
-                      'simpanan_pendidikan' => 'simpanan_pendidikan.php',
-                      'pinjaman' => 'pinjaman.php',
-                      'mutasi' => 'kas_umum.php',
-                      default => 'laporan_kas_sp.php'
-                  };
-                ?>
-                  <div class="act-grp-xs">
-                    <a href="<?= htmlspecialchars($editUrl) ?>" class="btn btn-secondary btn-sm btn-act-sec" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-pencil"/></svg></a>
-                    <button type="button" class="btn btn-secondary btn-sm btn-act-sec-del" data-del-mod="<?= htmlspecialchars($row['modul']) ?>" data-del-id="<?= (int)$row['ref_id'] ?>" data-del-lbl="<?= htmlspecialchars($row['jenis_transaksi'] . ' - ' . $row['nama_anggota']) ?>" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button>
-                  </div>
-                <?php endif; ?>
-              </td>
-              <?php endif; ?>
-            </tr>
-          <?php endforeach; ?>
           <tr id="kasSpFilterEmptyRow" style="display: none;">
             <td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align: center; padding: 28px; color: var(--text-subtle);">
               Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
@@ -1655,11 +1560,12 @@ document.addEventListener('DOMContentLoaded', function() {
         <div class="modal-grid-2-fixed">
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Jumlah / Plafon Pinjaman (Rp) *</label>
-            <input type="text" id="kas_calc_jumlah" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" required style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <input type="text" id="kas_calc_jumlah" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); autoHitungAsuransiKas(false); updateKasLoanEstimasi();" required style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
           </div>
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Asuransi Pinjaman (Rp)</label>
-            <input type="text" id="kas_calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="formatRupiahInput(this); updateKasLoanEstimasi();" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <input type="text" id="kas_calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="kasAsuransiManual = true; formatRupiahInput(this); updateKasLoanEstimasi();" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <small id="kas_asuransi_hint" style="display: block; font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">Otomatis sesuai usia &amp; tenor (dapat diubah manual)</small>
           </div>
         </div>
 
@@ -1667,13 +1573,18 @@ document.addEventListener('DOMContentLoaded', function() {
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Jangka Waktu (Tenor) *</label>
             <div style="position: relative; display: flex; align-items: center;">
-              <input type="number" id="kas_calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="updateKasLoanEstimasi();" onchange="updateKasLoanEstimasi();" required style="padding: 7px 56px 7px 10px; font-weight: 700;">
+              <input type="number" id="kas_calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="autoHitungAsuransiKas(false); updateKasLoanEstimasi();" onchange="autoHitungAsuransiKas(false); updateKasLoanEstimasi();" required style="padding: 7px 56px 7px 10px; font-weight: 700;">
               <span style="position: absolute; right: 10px; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); pointer-events: none;">Bulan</span>
             </div>
           </div>
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Bunga Pinjaman (% / Bulan) *</label>
-            <input type="number" id="kas_calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" oninput="updateKasLoanEstimasi();" required style="font-weight: 700; padding: 7px 10px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="number" id="kas_calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" readonly oninput="updateKasLoanEstimasi();" required style="font-weight: 700; padding: 7px 10px; background: #f1f5f9; color: #475569;">
+              <button type="button" id="btnUnlockKasBunga" class="btn btn-secondary btn-sm" onclick="toggleUnlockBunga('kas_calc_bunga', this)" title="Buka kunci agar bisa mengubah bunga" style="padding: 7px 9px; white-space: nowrap; flex-shrink: 0; font-size: 0.74rem;">
+                🔒 Buka
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1974,7 +1885,70 @@ function hitungTotalKasAngsuran(el) {
   if (totalInp) totalInp.value = formatRpKas(total);
 }
 
-const KAS_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama'],'pk'=>$a['pekerjaan'] ?? 'Anggota'], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const KAS_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama'],'pk'=>$a['pekerjaan'] ?? 'Anggota','dob'=>$a['tanggal_lahir'] ?? ''], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const KAS_TARIF_ASURANSI = <?= json_encode(get_tarif_asuransi(), JSON_UNESCAPED_UNICODE) ?>;
+let kasSelectedPinjDob = '';
+let kasAsuransiManual = false;
+
+window.toggleUnlockBunga = function(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const isLocked = inp.hasAttribute('readonly');
+  if (isLocked) {
+    inp.removeAttribute('readonly');
+    inp.style.background = '#ffffff';
+    inp.style.color = 'var(--secondary)';
+    inp.focus();
+    inp.select();
+    if (btn) btn.innerHTML = '🔓 Kunci';
+  } else {
+    inp.setAttribute('readonly', 'readonly');
+    inp.style.background = '#f1f5f9';
+    inp.style.color = '#475569';
+    if (btn) btn.innerHTML = '🔒 Buka';
+  }
+};
+
+function hitungUsiaDariDobKas(dobStr) {
+  if (!dobStr) return null;
+  const d = new Date(dobStr + 'T00:00:00');
+  if (isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+  return Math.max(0, age);
+}
+
+window.autoHitungAsuransiKas = function(forceAuto) {
+  if (forceAuto) kasAsuransiManual = false;
+  if (kasAsuransiManual) return;
+  const asurInp = document.getElementById('kas_calc_asuransi');
+  const hintEl = document.getElementById('kas_asuransi_hint');
+  if (!asurInp) return;
+
+  const plafon = parseFloat((document.getElementById('kas_calc_jumlah')?.value || '').replace(/[^0-9]/g, '')) || 0;
+  const tenor = parseInt(document.getElementById('kas_calc_tenor')?.value || '0', 10) || 0;
+  const usia = hitungUsiaDariDobKas(kasSelectedPinjDob);
+
+  if (usia === null) {
+    if (hintEl) hintEl.textContent = kasSelectedPinjDob === '' && document.getElementById('hidden_kas_pinj_anggota_id')?.value
+      ? 'Tanggal lahir anggota belum diisi — silakan isi asuransi manual'
+      : 'Otomatis sesuai usia & tenor (dapat diubah manual)';
+    return;
+  }
+  if (plafon <= 0 || tenor <= 0 || !KAS_TARIF_ASURANSI.length) return;
+
+  const sem = Math.max(1, Math.min(6, Math.ceil(tenor / 6)));
+  let row = KAS_TARIF_ASURANSI.find(r => usia >= Number(r.usia_min) && (r.usia_max === null || r.usia_max === '' || usia <= Number(r.usia_max)));
+  if (!row) row = (usia < Number(KAS_TARIF_ASURANSI[0].usia_min)) ? KAS_TARIF_ASURANSI[0] : KAS_TARIF_ASURANSI[KAS_TARIF_ASURANSI.length - 1];
+  const persen = parseFloat((row.sem && (row.sem[sem] ?? row.sem[String(sem)])) || 0);
+  const nomAsur = Math.round(plafon * (persen / 100));
+  asurInp.value = formatRpKas(nomAsur);
+  if (hintEl) {
+    hintEl.innerHTML = 'Otomatis: Usia <strong>' + usia + ' thn</strong> &bull; Sem. ' + sem + ' &bull; Tarif <strong>' + persen.toString().replace('.', ',') + '%</strong>';
+  }
+};
 const KAS_SP_AKTIF = <?= json_encode(array_map(function($sp) {
   $isKomplit = ($sp['status'] === 'lunas') || ((int)$sp['total_setoran_kali'] >= (int)$sp['tenor_bulan']);
   return [
@@ -2077,8 +2051,21 @@ document.addEventListener('DOMContentLoaded', function() {
       onPick: (it) => {
         const hid = document.getElementById('hidden_kas_pinj_anggota_id');
         const txt = document.getElementById('kasPinjAnggotaTriggerText');
-        if (it) { hid.value = it.id; txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama; txt.style.color = 'var(--secondary)'; }
-        else { hid.value = ''; txt.textContent = '-- Cari & Pilih Anggota Peminjam --'; txt.style.color = 'var(--text-muted)'; }
+        if (it) {
+          hid.value = it.id;
+          kasSelectedPinjDob = it.dob || '';
+          txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama;
+          txt.style.color = 'var(--secondary)';
+          autoHitungAsuransiKas(true);
+          updateKasLoanEstimasi();
+        } else {
+          hid.value = '';
+          kasSelectedPinjDob = '';
+          txt.textContent = '-- Cari & Pilih Anggota Peminjam --';
+          txt.style.color = 'var(--text-muted)';
+          autoHitungAsuransiKas(true);
+          updateKasLoanEstimasi();
+        }
       }
     });
 
@@ -2165,12 +2152,77 @@ document.addEventListener('DOMContentLoaded', function() {
   });
 });
 
-// Excel-Style Sort, AutoFilter & Pagination (assets/js/excel-filter.js)
+// Excel-Style Sort, AutoFilter & Render Bertahap berbasis JSON ringkas
+<?php
+$kasSpCompact = [];
+foreach ($filteredData as $row) {
+    $masuk = round((float)$row['kas_masuk']);
+    $keluar = round((float)$row['kas_keluar']);
+    $bc = 'badge-neutral';
+    if ($row['modul'] === 'potongan') $bc = 'badge-purple';
+    elseif ($row['modul'] === 'simpanan') $bc = ($keluar > 0) ? 'badge-danger' : 'badge-success';
+    elseif ($row['modul'] === 'simpanan_pendidikan') $bc = ($keluar > 0) ? 'badge-danger' : 'badge-purple';
+    elseif ($row['modul'] === 'pinjaman') $bc = ($row['sub_jenis'] === 'asuransi') ? 'badge-info' : 'badge-warning';
+    elseif ($row['modul'] === 'angsuran') $bc = ($keluar > 0) ? 'badge-danger' : 'badge-info';
+    elseif ($row['modul'] === 'mutasi') $bc = 'badge-warning';
+
+    $sfv = match($row['modul']) {
+        'mutasi' => 'Mutasi',
+        'angsuran' => 'Angsuran',
+        'simpanan_pendidikan' => 'Pendidikan',
+        default => $row['jenis_transaksi']
+    };
+    $metode = trim($row['metode_raw'] ?? '');
+    $bt = '';
+    if ($row['modul'] !== 'potongan') {
+        if ($metode === 'TF' || stripos($metode, 'TF') !== false) $bt = 'TF';
+        elseif ($metode === 'Gaji' || stripos($metode, 'Gaji') !== false) $bt = 'Gaji';
+        elseif ($metode === 'TPP' || stripos($metode, 'TPP') !== false) $bt = 'TPP';
+    }
+    $kc = ($row['modul'] === 'potongan')
+        ? format_kas_sp_nominal_in_text($row['metode_ket'])
+        : clean_kas_sp_ket_after_badge($row['metode_ket'] ?? '', $bt);
+
+    $item = [
+        't'  => tgl_dmy($row['tanggal']),
+        'y'  => $row['tanggal'],
+        'nt' => $row['no_transaksi'],
+        'j'  => $row['jenis_transaksi'],
+        'bc' => $bc,
+        'sf' => $sfv,
+        'm'  => $row['modul'],
+        'nm' => $row['nama_anggota'],
+        'bt' => $bt,
+        'kc' => $kc,
+        'in' => $masuk,
+        'out'=> $keluar,
+        'sl' => round((float)$row['saldo_kumulatif']),
+        'rf' => (int)($row['ref_id'] ?? 0)
+    ];
+    if ($row['modul'] === 'potongan' && !empty($row['pot_tgl'])) {
+        $item['pt'] = $row['pot_tgl'];
+        $item['ps'] = $row['pot_sumber'];
+        $item['pb'] = $row['pot_bt'];
+        $item['pk'] = $row['metode_ket'];
+        $item['na'] = $row['no_anggota'] ?? '';
+        $item['tp'] = (stripos($metode, 'tpp') !== false) ? 1 : 0;
+    }
+    $kasSpCompact[] = $item;
+}
+?>
+const KAS_SP_TABLE_DATA = <?= json_encode($kasSpCompact, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+const KAS_SP_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
+
 document.addEventListener('DOMContentLoaded', function() {
-  if (typeof initExcelTableFilter !== 'function') return;
+  if (typeof initExcelTableFilter !== 'function' || !KAS_SP_TABLE_DATA.length) return;
+  const escH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');
+
   const kasSpExcel = initExcelTableFilter({
     tableId: 'tableKasSp',
-    rowSelector: 'tr.kas-sp-data-row',
+    data: KAS_SP_TABLE_DATA,
+    chunkSize: 120,
+    keepPrefixSelector: '.exf-keep-row',
     emptyRowId: 'kasSpFilterEmptyRow',
     quickSearchId: 'kasSpQuickSearch',
     resetBtnId: 'btnResetExcelKasSp',
@@ -2178,11 +2230,48 @@ document.addEventListener('DOMContentLoaded', function() {
     totalSuffixId: 'kasSpTotalCountSuffix',
     freezeContainerId: 'kasSpFreezeContainer',
     paginationId: 'kasSpPaginationBar',
-    defaultPageSize: 100,
     columns: {
       tanggal: { label: 'Tanggal', type: 'date' },
       sumber:  { label: 'Transaksi', type: 'text' },
       nama:    { label: 'Anggota', type: 'text' }
+    },
+    getColVal: (r, col) => col === 'tanggal' ? r.t : (col === 'sumber' ? r.sf : r.nm),
+    getDateYmd: (r) => r.y,
+    getSearchText: (r) => `${r.t} ${r.nt} ${r.j} ${r.sf} ${r.nm} ${r.bt} ${r.kc} ${r.in || ''} ${r.out || ''}`,
+    renderRow: (r) => {
+      let namaHtml;
+      if (r.m === 'potongan' && r.pt) {
+        namaHtml = `<button type="button" class="btn btn-outline btn-sm btn-rincian-pot" data-tgl="${escH(r.pt)}" data-sumber="${escH(r.ps)}" data-bt="${escH(r.pb)}" data-bukti="${escH(r.nt)}" data-ket="${escH(r.pk)}" style="padding:4px 10px;font-size:.8rem;font-weight:700;color:#1e40af;border-color:#bfdbfe;background:#eff6ff;display:inline-flex;align-items:center;gap:5px" title="Klik untuk melihat rincian anggota &amp; transaksi (${escH(r.na)})"><svg class="ico"><use href="#i-eye"/></svg> Lihat Rincian</button>`;
+      } else {
+        namaHtml = `<strong class="fw-6">${escH(r.nm)}</strong>`;
+      }
+
+      let ketHtml;
+      if (r.m === 'potongan') {
+        ketHtml = `<span class="badge fw-7" style="font-size:.78rem;padding:3px 9px;background:${r.tp ? '#fef3c7' : '#f3e8ff'};color:${r.tp ? '#92400e' : '#6b21a8'}">${escH(r.kc)}</span>`;
+      } else {
+        let bHtml = '';
+        if (r.bt === 'TF') bHtml = '<span class="badge badge-info" style="font-size:.7rem;padding:2px 6px">TF</span>';
+        else if (r.bt === 'Gaji') bHtml = '<span class="badge badge-warning" style="font-size:.7rem;padding:2px 6px">Gaji</span>';
+        else if (r.bt === 'TPP') bHtml = '<span class="badge" style="font-size:.7rem;padding:2px 6px;background:#f3e8ff;color:#7e22ce">TPP</span>';
+        ketHtml = bHtml + (r.kc ? `<span style="color:var(--text-main)${r.bt ? ';margin-left:4px' : ''}">${escH(r.kc)}</span>` : '');
+      }
+
+      let actTd = '';
+      if (KAS_SP_CAN_EDIT) {
+        if (r.m !== 'potongan' && r.rf > 0) {
+          const editUrl = r.m === 'simpanan' ? ('simpanan.php?edit_id=' + r.rf)
+            : (r.m === 'angsuran' ? ('angsuran.php?edit_id=' + r.rf)
+            : (r.m === 'simpanan_pendidikan' ? 'simpanan_pendidikan.php'
+            : (r.m === 'pinjaman' ? 'pinjaman.php'
+            : (r.m === 'mutasi' ? 'kas_umum.php' : 'laporan_kas_sp.php'))));
+          actTd = `<td class="no-print tc nw"><div class="act-grp-xs"><a href="${editUrl}" class="btn btn-secondary btn-sm btn-act-sec" title="Edit Transaksi"><svg class="ico-xs"><use href="#i-pencil"/></svg></a><button type="button" class="btn btn-secondary btn-sm btn-act-sec-del" data-del-mod="${r.m}" data-del-id="${r.rf}" data-del-lbl="${escH(r.j + ' - ' + r.nm)}" title="Hapus Transaksi"><svg class="ico-xs"><use href="#i-del"/></svg></button></div></td>`;
+        } else {
+          actTd = '<td class="no-print tc nw"></td>';
+        }
+      }
+
+      return `<tr class="kas-sp-data-row" data-tanggal="${r.t}" data-tanggal-ymd="${r.y}" data-sumber="${escH(r.sf)}" data-nama="${escH(r.nm)}"><td class="nw">${r.t}</td><td class="nw"><strong class="c-sec nw">${escH(r.nt)}</strong></td><td><span class="badge ${r.bc} fw-7">${escH(r.j)}</span></td><td>${namaHtml}</td><td><div>${ketHtml}</div></td><td class="table-amount fw-7 nw ${r.in > 0 ? 'text-green' : ''}">${r.in > 0 ? fmtN(r.in) : ''}</td><td class="table-amount fw-7 nw ${r.out > 0 ? 'text-red' : ''}">${r.out > 0 ? fmtN(r.out) : ''}</td><td class="table-amount fw-8 c-sec nw">${fmtN(r.sl)}</td>${actTd}</tr>`;
     }
   });
   window.resetAllKasSpExcelFilters = function() {

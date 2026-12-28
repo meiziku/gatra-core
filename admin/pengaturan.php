@@ -11,7 +11,7 @@ require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
 $tab = $_GET['tab'] ?? 'koperasi';
-if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'tutup_buku', 'backup', 'admin'])) {
+if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'asuransi', 'tutup_buku', 'backup', 'admin'])) {
     $tab = 'koperasi';
 }
 $canEditPengaturan = can_edit('pengaturan');
@@ -263,14 +263,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         ];
     }
 
+    // Ambil data lama sebelum ditimpa agar kategori di Buku Kas otomatis ikut sinkron
+    $oldNeracaRaw = get_setting('neraca_saldo');
+    $oldNeraca = $oldNeracaRaw ? json_decode($oldNeracaRaw, true) : [];
+    $syncedBkNeraca = 0;
+
     set_setting('neraca_saldo', json_encode($neracaData, JSON_UNESCAPED_UNICODE));
 
+    foreach ($catKeys as $ck) {
+        $oldItemsCat = $oldNeraca[$ck]['items'] ?? [];
+        $newItemsCat = $neracaData[$ck]['items'] ?? [];
+        $syncedBkNeraca += sync_buku_kas_kategori($db, $oldItemsCat, $newItemsCat);
+    }
+
+    $syncNoteN = $syncedBkNeraca > 0 ? " ({$syncedBkNeraca} transaksi Buku Kas ikut diperbarui)." : '.';
     $selisih = abs($totalAset - $totalPasiva);
     if ($selisih < 0.01) {
-        set_flash('success', 'Kode Akun dan Saldo Awal Neraca berhasil disimpan. Status: <strong>Neraca Seimbang (Balance)</strong>.');
+        set_flash('success', 'Kode Akun dan Saldo Awal Neraca berhasil disimpan. Status: <strong>Neraca Seimbang (Balance)</strong>' . $syncNoteN);
     } else {
         $formattedSelisih = format_rupiah($selisih);
-        set_flash('warning', "Data Saldo Awal Neraca disimpan. Perhatian: <strong>Aktiva dan Pasiva belum seimbang</strong> (Selisih: {$formattedSelisih}).");
+        set_flash('warning', "Data Saldo Awal Neraca disimpan{$syncNoteN} Perhatian: <strong>Aktiva dan Pasiva belum seimbang</strong> (Selisih: {$formattedSelisih}).");
     }
 
     redirect('pengaturan.php?tab=neraca');
@@ -280,6 +292,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // 4. HANDLE POST: REKENING LABA / RUGI
 // =========================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_labarugi') {
+    $oldLrRaw = get_setting('akun_labarugi');
+    $oldLr = $oldLrRaw ? json_decode($oldLrRaw, true) : [];
+
     $pendapatanKode = $_POST['pendapatan_kode'] ?? [];
     $pendapatanNama = $_POST['pendapatan_nama'] ?? [];
 
@@ -316,8 +331,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     ];
 
     set_setting('akun_labarugi', json_encode($lrData, JSON_UNESCAPED_UNICODE));
-    set_flash('success', 'Daftar Kode dan Rekening Pendapatan serta Pengeluaran (Laba/Rugi) berhasil disimpan.');
+
+    // Sinkronkan perubahan kode/nama rekening ke seluruh transaksi Buku Kas (Umum, Bank, Toko)
+    $syncedBk = sync_buku_kas_kategori($db, $oldLr['pendapatan'] ?? [], $listPendapatan)
+              + sync_buku_kas_kategori($db, $oldLr['pengeluaran'] ?? [], $listPengeluaran);
+    $syncMsg = $syncedBk > 0 ? " <strong>{$syncedBk} transaksi</strong> di Buku Kas otomatis diperbarui." : '';
+    set_flash('success', 'Daftar Kode dan Rekening Pendapatan serta Pengeluaran (Laba/Rugi) berhasil disimpan.' . $syncMsg);
     redirect('pengaturan.php?tab=labarugi');
+}
+
+// =========================================================================
+// 4A. HANDLE POST: TARIF ASURANSI JIWA PINJAMAN KOPERASI
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_asuransi') {
+    if (!empty($_POST['reset_default'])) {
+        set_setting('tarif_asuransi', json_encode(get_default_tarif_asuransi(), JSON_UNESCAPED_UNICODE));
+        set_flash('success', 'Tabel Tarif Asuransi Jiwa Pinjaman berhasil dikembalikan ke pengaturan default.');
+        redirect('pengaturan.php?tab=asuransi');
+    }
+
+    $uMinArr = $_POST['asur_usia_min'] ?? [];
+    $uMaxArr = $_POST['asur_usia_max'] ?? [];
+    $semArr  = $_POST['asur_sem'] ?? [];
+
+    $rows = [];
+    foreach ($uMinArr as $idx => $uMinRaw) {
+        $minClean = trim((string)$uMinRaw);
+        if ($minClean === '' || !is_numeric($minClean)) continue;
+        $maxRaw = trim((string)($uMaxArr[$idx] ?? ''));
+        $uMax = ($maxRaw === '' || $maxRaw === '∞' || !is_numeric($maxRaw)) ? null : (int)$maxRaw;
+
+        $sems = [];
+        for ($s = 1; $s <= 6; $s++) {
+            $rawVal = str_replace(['%', ' '], '', (string)($semArr[$s][$idx] ?? '0'));
+            $rawVal = str_replace(',', '.', $rawVal);
+            $sems[$s] = round(max(0.0, (float)$rawVal), 4);
+        }
+        $rows[] = [
+            'usia_min' => (int)$minClean,
+            'usia_max' => $uMax,
+            'sem'      => $sems,
+        ];
+    }
+
+    if (empty($rows)) {
+        set_flash('error', 'Minimal harus ada 1 baris tarif asuransi.');
+        redirect('pengaturan.php?tab=asuransi');
+    }
+
+    usort($rows, fn($a, $b) => $a['usia_min'] <=> $b['usia_min']);
+    set_setting('tarif_asuransi', json_encode($rows, JSON_UNESCAPED_UNICODE));
+    set_flash('success', 'Tabel Tarif Asuransi Jiwa Pinjaman Koperasi berhasil disimpan (' . count($rows) . ' rentang usia).');
+    redirect('pengaturan.php?tab=asuransi');
 }
 
 // =========================================================================
@@ -836,6 +901,12 @@ require_once __DIR__ . '/header.php';
       <a href="pengaturan.php?tab=labarugi" class="btn <?= $tab === 'labarugi' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
         Laba / Rugi
+      </a>
+
+      <!-- Tab 4B: Asuransi Pinjaman -->
+      <a href="pengaturan.php?tab=asuransi" class="btn <?= $tab === 'asuransi' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
+        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+        Asuransi
       </a>
 
       <!-- Tab 5: Tutup Buku Tahunan -->
@@ -2600,6 +2671,123 @@ require_once __DIR__ . '/header.php';
     btn.disabled = true;
     btn.innerHTML = '<span class="loading-spinner"></span> Sedang Memulihkan Database... Mohon Tunggu...';
     document.getElementById('formRestoreBackup').submit();
+  }
+  </script>
+
+<?php elseif ($tab === 'asuransi'): ?>
+  <!-- =========================================================================
+       TAB ASURANSI: TABEL TARIF ASURANSI JIWA PINJAMAN KOPERASI (EDITABLE)
+       ========================================================================= -->
+  <?php $tarifAsuransi = get_tarif_asuransi(); ?>
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 style="margin: 0; font-weight: 800;">Tarif Asuransi Jiwa Pinjaman Koperasi (%)</h3>
+        <p style="margin: 2px 0 0; font-size: 0.8rem; color: var(--text-muted);">
+          Digunakan otomatis saat input pinjaman baru &amp; kalkulator pinjaman anggota (1 Semester = 6 Bulan; tarif dalam persen dikali plafon pinjaman)
+        </p>
+      </div>
+      <?php if ($canEditPengaturan): ?>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addAsuransiRow()" style="font-weight: 700;">
+            + Tambah Rentang Usia
+          </button>
+        </div>
+      <?php endif; ?>
+    </div>
+    <div class="card-body">
+      <form method="POST" action="pengaturan.php?tab=asuransi" id="formAsuransi">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="save_asuransi">
+
+        <div class="table-responsive" style="margin-bottom: 16px;">
+          <table class="table" id="tableTarifAsuransi" style="border-collapse: collapse;">
+            <thead>
+              <tr>
+                <th colspan="2" style="text-align: center; background: #f1f5f9; border: 1px solid #cbd5e1;">Usia (Tahun)</th>
+                <th colspan="6" style="text-align: center; background: #ecfdf5; color: #065f46; border: 1px solid #cbd5e1;">Tarif Per Semester (%) — 1 Semester = 6 Bulan</th>
+                <?php if ($canEditPengaturan): ?>
+                  <th rowspan="2" style="width: 56px; text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Hapus</th>
+                <?php endif; ?>
+              </tr>
+              <tr>
+                <th style="width: 88px; text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Min</th>
+                <th style="width: 88px; text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Max <small>(kosong=∞)</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 1<br><small style="font-weight:500;color:var(--text-muted);">1–6 Bln</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 2<br><small style="font-weight:500;color:var(--text-muted);">7–12 Bln</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 3<br><small style="font-weight:500;color:var(--text-muted);">13–18 Bln</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 4<br><small style="font-weight:500;color:var(--text-muted);">19–24 Bln</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 5<br><small style="font-weight:500;color:var(--text-muted);">25–30 Bln</small></th>
+                <th style="text-align: center; background: #f8fafc; border: 1px solid #cbd5e1;">Sem 6<br><small style="font-weight:500;color:var(--text-muted);">31–36+ Bln</small></th>
+              </tr>
+            </thead>
+            <tbody id="tbodyTarifAsuransi">
+              <?php foreach ($tarifAsuransi as $ar): ?>
+                <tr>
+                  <td style="border: 1px solid #e2e8f0; padding: 6px;">
+                    <input type="number" name="asur_usia_min[]" class="form-control" value="<?= (int)$ar['usia_min'] ?>" min="1" max="120" required style="text-align: center; font-weight: 700; padding: 5px 6px;">
+                  </td>
+                  <td style="border: 1px solid #e2e8f0; padding: 6px;">
+                    <input type="number" name="asur_usia_max[]" class="form-control" value="<?= ($ar['usia_max'] === null || $ar['usia_max'] === '') ? '' : (int)$ar['usia_max'] ?>" min="1" max="150" placeholder="∞" style="text-align: center; font-weight: 700; padding: 5px 6px;">
+                  </td>
+                  <?php for ($s = 1; $s <= 6; $s++):
+                    $valS = (float)($ar['sem'][$s] ?? $ar['sem'][(string)$s] ?? 0);
+                  ?>
+                    <td style="border: 1px solid #e2e8f0; padding: 6px;">
+                      <input type="number" step="0.01" min="0" max="100" name="asur_sem[<?= $s ?>][]" class="form-control" value="<?= rtrim(rtrim(number_format($valS, 4, '.', ''), '0'), '.') ?>" required style="text-align: right; font-weight: 600; padding: 5px 8px;">
+                    </td>
+                  <?php endfor; ?>
+                  <?php if ($canEditPengaturan): ?>
+                    <td style="border: 1px solid #e2e8f0; text-align: center; padding: 6px;">
+                      <button type="button" class="btn btn-danger btn-sm" onclick="removeAsuransiRow(this)" title="Hapus Baris" style="padding: 4px 8px;">&times;</button>
+                    </td>
+                  <?php endif; ?>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <small style="color: var(--text-muted);">
+            Contoh perhitungan: Pinjaman <strong>Rp 20.000.000</strong>, Tenor <strong>24 bulan</strong> (Semester 4), Usia <strong>38 tahun</strong> (36–40) &rarr; Tarif <strong>0,75%</strong> &rarr; Asuransi <strong>Rp 150.000</strong>.
+          </small>
+          <?php if ($canEditPengaturan): ?>
+            <div style="display: flex; gap: 8px;">
+              <button type="submit" name="reset_default" value="1" class="btn btn-secondary" onclick="return confirm('Kembalikan tabel asuransi ke nilai default standar koperasi?');" style="font-weight: 600;">
+                Reset Default
+              </button>
+              <button type="submit" class="btn btn-primary" style="padding: 10px 24px; font-weight: 700;">
+                Simpan Tabel Asuransi
+              </button>
+            </div>
+          <?php endif; ?>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+  function addAsuransiRow() {
+    const tbody = document.getElementById('tbodyTarifAsuransi');
+    if (!tbody) return;
+    const tr = document.createElement('tr');
+    let semCols = '';
+    for (let s = 1; s <= 6; s++) {
+      semCols += `<td style="border:1px solid #e2e8f0;padding:6px;"><input type="number" step="0.01" min="0" max="100" name="asur_sem[${s}][]" class="form-control" value="0.5" required style="text-align:right;font-weight:600;padding:5px 8px;"></td>`;
+    }
+    tr.innerHTML = `
+      <td style="border:1px solid #e2e8f0;padding:6px;"><input type="number" name="asur_usia_min[]" class="form-control" value="" min="1" max="120" required style="text-align:center;font-weight:700;padding:5px 6px;"></td>
+      <td style="border:1px solid #e2e8f0;padding:6px;"><input type="number" name="asur_usia_max[]" class="form-control" value="" min="1" max="150" placeholder="∞" style="text-align:center;font-weight:700;padding:5px 6px;"></td>
+      ${semCols}
+      <td style="border:1px solid #e2e8f0;text-align:center;padding:6px;"><button type="button" class="btn btn-danger btn-sm" onclick="removeAsuransiRow(this)" title="Hapus Baris" style="padding:4px 8px;">&times;</button></td>
+    `;
+    tbody.appendChild(tr);
+  }
+  function removeAsuransiRow(btn) {
+    const tbody = document.getElementById('tbodyTarifAsuransi');
+    if (!tbody || tbody.querySelectorAll('tr').length <= 1) return;
+    btn.closest('tr').remove();
   }
   </script>
 

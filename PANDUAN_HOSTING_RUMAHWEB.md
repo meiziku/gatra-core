@@ -1,4 +1,4 @@
-# Panduan Lengkap Upload & Hosting Website Koperasi di Rumahweb (Paket Medium)
+   # Panduan Lengkap Upload & Hosting Website Koperasi di Rumahweb (Paket Medium)
 
 Website Koperasi **KSP GATRA MANDIRI** ini dirancang secara khusus agar 100% kompatibel dan langsung siap dijalankan di paket **Hosting Medium Rumahweb** (cPanel / MariaDB / PHP 8.x).
 

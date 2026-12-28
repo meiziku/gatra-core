@@ -710,10 +710,10 @@ include 'header.php';
     <table class="table" id="tableSimpananPendidikan">
       <thead>
         <tr>
-          <th class="th-excel-filter" data-excel-col="tgl_mulai" data-excel-label="Tgl Mulai" style="width: 72px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="tgl_mulai" data-excel-label="Tgl Mulai" style="width: 80px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Tgl<br>Mulai</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="width: 84px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="no_rekening" data-excel-label="No. Rekening" style="width: 92px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>No.<br>Rekening</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
           <th class="th-excel-filter" data-excel-col="nama" data-excel-label="Nama Anggota" style="width: 17%; line-height: 1.2;">
@@ -729,10 +729,10 @@ include 'header.php';
           <th class="th-excel-filter" data-excel-col="jasa_tb" data-excel-label="Jasa <?= $tahunBukuAktif ?>" style="width: 9%; text-align: right; line-height: 1.2;">
             <div class="th-excel-wrap right"><span>Jasa<br><?= $tahunBukuAktif ?></span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="jatuh_tempo" data-excel-label="Jatuh Tempo" style="width: 72px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="jatuh_tempo" data-excel-label="Jatuh Tempo" style="width: 80px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Jatuh<br>Tempo</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
-          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 68px; line-height: 1.2;">
+          <th class="th-excel-filter" data-excel-col="status" data-excel-label="Status" style="width: 76px; line-height: 1.2;">
             <div class="th-excel-wrap"><span>Status</span><button type="button" class="excel-th-btn no-print" title="Sort & Filter"><svg class="excel-th-icon" width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 5.5L8 10.8l4.8-5.3H3.2z"/></svg></button></div>
           </th>
           <?php if ($canEditSp): ?>
@@ -930,62 +930,6 @@ include 'header.php';
         <?php if (empty($listSetoran)): ?>
           <tr><td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding: 32px; color: var(--text-subtle);">Belum ada riwayat setoran simpanan pendidikan.</td></tr>
         <?php else: ?>
-          <?php foreach ($listSetoran as $setor):
-            $tglSetorDmy = tgl_dmy($setor['tanggal_bayar']);
-            $ketParts = array_filter([
-                (strcasecmp(trim($setor['keterangan'] ?? ''), 'Langsung') !== 0 ? trim($setor['keterangan'] ?? '') : ''),
-                trim($setor['catatan'] ?? '')
-            ], fn($v) => $v !== '');
-            $ketFull = implode(' - ', array_unique($ketParts));
-            $ketDisp = $ketFull !== '' ? $ketFull : '-';
-          ?>
-            <tr data-excel-row
-                data-tgl_bayar="<?= htmlspecialchars($tglSetorDmy) ?>"
-                data-tgl_bayar-ymd="<?= htmlspecialchars($setor['tanggal_bayar']) ?>"
-                data-no_rekening="<?= htmlspecialchars($setor['no_rekening']) ?>"
-                data-nama="<?= htmlspecialchars($setor['nama_anggota']) ?>"
-                data-setoran_ke="<?= (int)$setor['setoran_ke'] ?>"
-                data-nominal="<?= (float)$setor['nominal'] ?>"
-                data-keterangan="<?= htmlspecialchars($ketDisp) ?>">
-              <td style="white-space: nowrap;"><?= $tglSetorDmy ?></td>
-              <td style="white-space: nowrap;"><strong><?= htmlspecialchars($setor['no_rekening']) ?></strong></td>
-              <td><?= htmlspecialchars($setor['nama_anggota']) ?></td>
-              <td style="white-space: nowrap;">
-                <span class="badge badge-info">
-                  <?= (float)$setor['nominal'] < 0 ? 'Pengembalian' : ('Bulan ke-' . $setor['setoran_ke'] . ' / ' . $setor['tenor_bulan']) ?>
-                </span>
-              </td>
-              <td class="table-amount" style="font-weight: 800; color: <?= (float)$setor['nominal'] < 0 ? '#dc2626' : '#047857' ?>; text-align: right; white-space: nowrap;">
-                <?= nominal($setor['nominal']) ?>
-              </td>
-              <td>
-                <span style="font-size:0.76rem; color:var(--text-muted);"><?= htmlspecialchars($ketDisp) ?></span>
-              </td>
-              <td><small><?= htmlspecialchars($setor['petugas'] ?? 'Admin') ?></small></td>
-              <?php if ($canEditSp): ?>
-              <td style="text-align: center; white-space: nowrap;">
-                <div style="display: inline-flex; gap: 4px; align-items: center;">
-                  <button type="button" class="btn btn-outline btn-sm btn-act-edit"
-                          onclick='openEditSetoranSp(<?= json_encode([
-                            "id" => $setor["id"],
-                            "simpanan_pendidikan_id" => $setor["simpanan_pendidikan_id"],
-                            "no_rekening" => $setor["no_rekening"],
-                            "nama_anggota" => $setor["nama_anggota"],
-                            "no_anggota" => $setor["no_anggota"],
-                            "setoran_ke" => (int)$setor["setoran_ke"],
-                            "nominal_formatted" => number_format((float)$setor["nominal"], 0, ",", "."),
-                            "tanggal_bayar" => $tglSetorDmy,
-                            "tanggal_bayar_ymd" => $setor["tanggal_bayar"],
-                            "keterangan" => $ketFull
-                          ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'
-                          title="Edit Setoran / Rekening"><svg class="ico"><use href="#i-edit"/></svg></button>
-                  <button type="button" class="btn btn-danger btn-icon" style="width: 26px; height: 26px; min-width: 26px;"
-                          onclick="konfirmasiHapusSetoran(<?= $setor['id'] ?>, '<?= htmlspecialchars($setor['no_rekening']) ?>', '<?= rupiah($setor['nominal']) ?>')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button>
-                </div>
-              </td>
-              <?php endif; ?>
-            </tr>
-          <?php endforeach; ?>
           <tr id="spSetorFilterEmptyRow" style="display: none;">
             <td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada setoran yang cocok dengan filter / pencarian.</td>
           </tr>
@@ -2150,23 +2094,78 @@ document.addEventListener('DOMContentLoaded', function() {
       }
     });
 
-    initExcelTableFilter({
-      tableId: 'tableSetoranPendidikan',
-      rowSelector: 'tr[data-excel-row]',
-      emptyRowId: 'spSetorFilterEmptyRow',
-      quickSearchId: 'spSetorQuickSearch',
-      visibleCountId: 'spSetorVisibleCount',
-      totalSuffixId: 'spSetorTotalSuffix',
-      freezeContainerId: 'spSetorFreezeContainer',
-      columns: {
-        tgl_bayar: { label: 'Tanggal Bayar', type: 'date' },
-        no_rekening: { label: 'No. Rekening', type: 'text' },
-        nama: { label: 'Nama Anggota', type: 'text' },
-        setoran_ke: { label: 'Setoran Ke', type: 'number' },
-        nominal: { label: 'Nominal Setoran', type: 'number' },
-        keterangan: { label: 'Keterangan', type: 'text' }
-      }
-    });
+<?php
+$spSetorCompact = [];
+foreach ($listSetoran as $setor) {
+    $ketParts = array_filter([
+        (strcasecmp(trim($setor['keterangan'] ?? ''), 'Langsung') !== 0 ? trim($setor['keterangan'] ?? '') : ''),
+        trim($setor['catatan'] ?? '')
+    ], fn($v) => $v !== '');
+    $ketFull = implode(' - ', array_unique($ketParts));
+    $spSetorCompact[] = [
+        'id'  => (int)$setor['id'],
+        'sid' => (int)$setor['simpanan_pendidikan_id'],
+        't'   => tgl_dmy($setor['tanggal_bayar']),
+        'y'   => $setor['tanggal_bayar'],
+        'nr'  => $setor['no_rekening'],
+        'nm'  => $setor['nama_anggota'],
+        'na'  => $setor['no_anggota'],
+        'ke'  => (int)$setor['setoran_ke'],
+        'tn'  => (int)$setor['tenor_bulan'],
+        'n'   => round((float)$setor['nominal']),
+        'kf'  => $ketFull,
+        'kd'  => $ketFull !== '' ? $ketFull : '-',
+        'pt'  => $setor['petugas'] ?? 'Admin'
+    ];
+}
+?>
+    const SP_SETOR_DATA = <?= json_encode($spSetorCompact, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+    const SP_SETOR_MAP = new Map(SP_SETOR_DATA.map(r => [r.id, r]));
+    const SP_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
+    const escSpH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const fmtSpN = n => { const v = Math.round(Number(n) || 0); return (v < 0 ? '-' : '') + Math.abs(v).toLocaleString('id-ID'); };
+
+    window.openEditSetoranSpById = function(id) {
+      const r = SP_SETOR_MAP.get(id);
+      if (!r) return;
+      openEditSetoranSp({
+        id: r.id, simpanan_pendidikan_id: r.sid, no_rekening: r.nr, nama_anggota: r.nm, no_anggota: r.na,
+        setoran_ke: r.ke, nominal_formatted: fmtSpN(r.n), tanggal_bayar: r.t, tanggal_bayar_ymd: r.y, keterangan: r.kf
+      });
+    };
+
+    if (SP_SETOR_DATA.length) {
+      initExcelTableFilter({
+        tableId: 'tableSetoranPendidikan',
+        data: SP_SETOR_DATA,
+        chunkSize: 100,
+        emptyRowId: 'spSetorFilterEmptyRow',
+        quickSearchId: 'spSetorQuickSearch',
+        visibleCountId: 'spSetorVisibleCount',
+        totalSuffixId: 'spSetorTotalSuffix',
+        freezeContainerId: 'spSetorFreezeContainer',
+        columns: {
+          tgl_bayar: { label: 'Tanggal Bayar', type: 'date' },
+          no_rekening: { label: 'No. Rekening', type: 'text' },
+          nama: { label: 'Nama Anggota', type: 'text' },
+          setoran_ke: { label: 'Setoran Ke', type: 'number' },
+          nominal: { label: 'Nominal Setoran', type: 'number' },
+          keterangan: { label: 'Keterangan', type: 'text' }
+        },
+        getColVal: (r, col) => col === 'tgl_bayar' ? r.t : (col === 'no_rekening' ? r.nr : (col === 'nama' ? r.nm : (col === 'setoran_ke' ? String(r.ke) : (col === 'nominal' ? String(r.n) : r.kd)))),
+        getDateYmd: (r) => r.y,
+        getSearchText: (r) => `${r.t} ${r.nr} ${r.nm} ${r.ke} ${r.n} ${r.kd} ${r.pt}`,
+        renderRow: (r) => {
+          const isNeg = r.n < 0;
+          const keLbl = isNeg ? 'Pengembalian' : `Bulan ke-${r.ke} / ${r.tn}`;
+          const rpTxt = (isNeg ? '-Rp ' : 'Rp ') + Math.abs(r.n).toLocaleString('id-ID');
+          const actTd = SP_CAN_EDIT
+            ? `<td style="text-align:center;white-space:nowrap;"><div style="display:inline-flex;gap:4px;align-items:center;"><button type="button" class="btn btn-outline btn-sm btn-act-edit" onclick="openEditSetoranSpById(${r.id})" title="Edit Setoran / Rekening"><svg class="ico"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-danger btn-icon" style="width:26px;height:26px;min-width:26px;" onclick="konfirmasiHapusSetoran(${r.id},'${escSpH(r.nr).replace(/'/g,"\\'")}','${rpTxt}')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button></div></td>`
+            : '';
+          return `<tr data-excel-row><td style="white-space:nowrap;">${r.t}</td><td style="white-space:nowrap;"><strong>${escSpH(r.nr)}</strong></td><td>${escSpH(r.nm)}</td><td style="white-space:nowrap;"><span class="badge badge-info">${keLbl}</span></td><td class="table-amount" style="font-weight:800;color:${isNeg ? '#dc2626' : '#047857'};text-align:right;white-space:nowrap;">${fmtSpN(r.n)}</td><td><span style="font-size:0.76rem;color:var(--text-muted);">${escSpH(r.kd)}</span></td><td><small>${escSpH(r.pt)}</small></td>${actTd}</tr>`;
+        }
+      });
+    }
   }
 });
 

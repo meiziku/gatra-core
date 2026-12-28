@@ -325,20 +325,23 @@ $koperasiData = $rawKoperasi ? json_decode($rawKoperasi, true) : [];
 $tahunBukuDefault = !empty($koperasiData['tahun_buku']) ? (int)$koperasiData['tahun_buku'] : (int)date('Y');
 $bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
 
-// Persistensi Filter di PHP Session (1x klik sidebar = 1x request, tanpa double reload!)
+// Persistensi Filter di Cookie (1 tahun) + PHP Session — tetap bertahan meski ganti halaman, selesai input, maupun logout!
 if (isset($_GET['reset_filter'])) {
-    unset($_SESSION['gatra_filters'][$tipeKas]);
+    clear_period_filter($tipeKas);
     redirect($pageSelf);
 }
 if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
     $rawBlnIn = $_GET['filter_bulan'] ?? '';
-    $_SESSION['gatra_filters'][$tipeKas] = [
+    save_period_filter($tipeKas, [
         'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
         'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuDefault
-    ];
-} elseif (!empty($_SESSION['gatra_filters'][$tipeKas]) && is_array($_SESSION['gatra_filters'][$tipeKas])) {
-    $_GET['filter_bulan'] = $_SESSION['gatra_filters'][$tipeKas]['bulan'] ?? '';
-    $_GET['filter_tahun'] = $_SESSION['gatra_filters'][$tipeKas]['tahun'] ?? (string)$tahunBukuDefault;
+    ]);
+} else {
+    $savedFlt = get_saved_period_filter($tipeKas);
+    if (!empty($savedFlt)) {
+        $_GET['filter_bulan'] = $savedFlt['bulan'] ?? '';
+        $_GET['filter_tahun'] = $savedFlt['tahun'] ?? (string)$tahunBukuDefault;
+    }
 }
 
 $filterBulanArr = [];
@@ -824,7 +827,7 @@ include __DIR__ . '/header.php';
           <input type="hidden" name="kategori" id="hidden_kategori_tambah" required>
 
           <!-- Trigger Box Dropdown Pencarian -->
-          <div id="kategoriTriggerTambah" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+          <div id="kategoriTriggerTambah" tabindex="0" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
             <span id="kategoriTriggerTextTambah" style="color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.88rem;">
               -- Cari & Pilih Kategori Rekening --
             </span>
@@ -878,7 +881,7 @@ include __DIR__ . '/header.php';
           </div>
 
           <small style="color: var(--text-muted); font-size: 0.75rem; display: block; margin-top: 4px;">
-            Pilihan bersumber langsung dari <a href="pengaturan.php?tab=neraca" target="_blank" style="color:var(--primary); text-decoration:underline;">Tab Neraca</a> dan <a href="pengaturan.php?tab=labarugi" target="_blank" style="color:var(--primary); text-decoration:underline;">Tab Laba/Rugi</a>.
+            Pilihan bersumber langsung dari <a href="pengaturan.php?tab=neraca" target="_blank" tabindex="-1" style="color:var(--primary); text-decoration:underline;">Tab Neraca</a> dan <a href="pengaturan.php?tab=labarugi" target="_blank" tabindex="-1" style="color:var(--primary); text-decoration:underline;">Tab Laba/Rugi</a>.
           </small>
         </div>
 
@@ -967,7 +970,7 @@ include __DIR__ . '/header.php';
           <input type="hidden" name="kategori" id="hidden_kategori_edit" required>
 
           <!-- Trigger Box Dropdown Pencarian Edit -->
-          <div id="kategoriTriggerEdit" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
+          <div id="kategoriTriggerEdit" tabindex="0" class="form-control" style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 42px; padding: 8px 12px; background: #fff; user-select: none;">
             <span id="kategoriTriggerTextEdit" style="color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.88rem;">
               -- Cari & Pilih Kategori Rekening --
             </span>
@@ -1243,24 +1246,88 @@ function setupSearchableDropdown(type) {
 
   if (!trigger || !menu) return;
 
+  function openKategoriMenu() {
+    document.querySelectorAll('.custom-search-dropdown-menu').forEach(m => m.style.display = 'none');
+    menu.style.display = 'block';
+    if (searchInput) {
+      searchInput.value = '';
+      filterKategoriList('');
+      setTimeout(() => searchInput.focus(), 20);
+    }
+  }
+
+  trigger.setAttribute('tabindex', '0');
+  let suppressFocusOpen = false;
+
+  trigger.addEventListener('mousedown', function() {
+    suppressFocusOpen = true;
+    setTimeout(() => { suppressFocusOpen = false; }, 200);
+  });
+
   trigger.addEventListener('click', function(e) {
     e.stopPropagation();
     const isVisible = (menu.style.display === 'block');
-    document.querySelectorAll('.custom-search-dropdown-menu').forEach(m => m.style.display = 'none');
-    if (!isVisible) {
-      menu.style.display = 'block';
-      if (searchInput) {
-        searchInput.value = '';
-        filterKategoriList('');
-        setTimeout(() => searchInput.focus(), 60);
+    if (isVisible) {
+      menu.style.display = 'none';
+    } else {
+      openKategoriMenu();
+    }
+  });
+
+  // Saat pindah fokus via Tab dari kolom No. Bukti ke kolom Rekening, langsung buka dropdown agar bisa pilih dengan panah
+  trigger.addEventListener('focus', function() {
+    if (!suppressFocusOpen && menu.style.display !== 'block') {
+      openKategoriMenu();
+    }
+  });
+
+  trigger.addEventListener('keydown', function(e) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === ' ') {
+      e.preventDefault();
+      openKategoriMenu();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (menu.style.display !== 'block') {
+        const frm = trigger.closest('form');
+        if (hiddenInput && hiddenInput.value && frm) {
+          if (typeof frm.requestSubmit === 'function') frm.requestSubmit();
+          else frm.submit();
+        } else {
+          openKategoriMenu();
+        }
       }
     }
   });
+
+  // Pastikan Tab dari No. Bukti langsung melompat ke kolom Rekening
+  const buktiEl = isTambah ? document.getElementById('inputNoBuktiTambah') : document.getElementById('edit_no_bukti');
+  if (buktiEl) {
+    buktiEl.addEventListener('keydown', function(e) {
+      if (e.key === 'Tab' && !e.shiftKey) {
+        e.preventDefault();
+        openKategoriMenu();
+      }
+    });
+  }
 
   if (searchInput) {
     searchInput.addEventListener('click', function(e) { e.stopPropagation(); });
     searchInput.addEventListener('input', function() {
       filterKategoriList(this.value.trim().toLowerCase());
+    });
+    // Tab dari search rekening menutup menu dan lanjut ke Nominal
+    searchInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Tab') {
+        menu.style.display = 'none';
+        if (!e.shiftKey) {
+          const frm = searchInput.closest('form');
+          const nomInp = frm ? frm.querySelector('input[name="nominal"]') : null;
+          if (nomInp) {
+            e.preventDefault();
+            nomInp.focus();
+          }
+        }
+      }
     });
 
     if (typeof initSearchDropdownKeyNav === 'function') {
@@ -1268,7 +1335,23 @@ function setupSearchableDropdown(type) {
         input: searchInput,
         list: menu,
         itemSelector: itemClass,
-        onEscape: () => { menu.style.display = 'none'; }
+        onEscape: () => { menu.style.display = 'none'; suppressFocusOpen = true; trigger.focus(); setTimeout(() => { suppressFocusOpen = false; }, 100); }
+      });
+    }
+  }
+
+  // Enter di kolom Keterangan -> submit form; Shift+Enter -> baris baru
+  const formEl = trigger.closest('form');
+  if (formEl && !formEl.dataset.ketEnterBound) {
+    formEl.dataset.ketEnterBound = '1';
+    const ketArea = formEl.querySelector('textarea[name="keterangan"]');
+    if (ketArea) {
+      ketArea.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if (typeof formEl.requestSubmit === 'function') formEl.requestSubmit();
+          else formEl.submit();
+        }
       });
     }
   }
@@ -1329,6 +1412,13 @@ function setupSearchableDropdown(type) {
           const radio = document.getElementById('edit_arus_keluar');
           if (radio) radio.checked = true;
         }
+      }
+
+      // Setelah memilih rekening, langsung fokus ke kolom Nominal agar alur ketik cepat
+      const parentForm = trigger.closest('form');
+      const nominalInp = parentForm ? parentForm.querySelector('input[name="nominal"]') : null;
+      if (nominalInp) {
+        setTimeout(() => { nominalInp.focus(); nominalInp.select(); }, 20);
       }
     });
   });

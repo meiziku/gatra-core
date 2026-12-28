@@ -9,9 +9,20 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// Aktifkan output buffering agar redirect header selalu aman
+// Aktifkan output buffering + kompresi Gzip (aman untuk redirect header & memangkas ukuran transfer ~85-95%)
 if (!ob_get_level()) {
-    ob_start();
+    $isDownloadReq = isset($_GET['export']) || isset($_GET['download_template'])
+        || (isset($_GET['action']) && in_array($_GET['action'], ['download_sqlite', 'download_backup'], true));
+    $canGzip = (PHP_SAPI !== 'cli')
+        && !$isDownloadReq
+        && function_exists('ob_gzhandler')
+        && !ini_get('zlib.output_compression')
+        && stripos($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') !== false;
+    if ($canGzip) {
+        ob_start('ob_gzhandler');
+    } else {
+        ob_start();
+    }
 }
 
 // Pengaturan Konfigurasi Database (membaca Environment Variables terlebih dahulu untuk Cloud/Docker/Supabase)

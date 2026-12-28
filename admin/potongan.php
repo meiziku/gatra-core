@@ -128,6 +128,7 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
         [
             'Tanggal',
             'Nama',
+            'Pekerjaan',
             'Simpanan Pokok',
             'Simpanan Wajib',
             'Simpanan Manasuka',
@@ -140,12 +141,14 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
         ]
     ];
 
-    $anggotaAktifTpl = $db->query("SELECT nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
+    $anggotaAktifTpl = $db->query("SELECT nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
     if (!empty($anggotaAktifTpl)) {
         foreach ($anggotaAktifTpl as $ag) {
+            $pkVal = (strtoupper(trim((string)($ag['pekerjaan'] ?? ''))) === 'ASN') ? 'ASN' : 'NON ASN';
             $rowsTemplate[] = [
                 $tglHariIni,
                 $ag['nama'],
+                $pkVal,
                 '',
                 '',
                 '',
@@ -158,11 +161,11 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
             ];
         }
     } else {
-        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 1', 0, 100000, 500000, 0, 500000, 40000, 'Gaji', $bulanDefault, $tahunBukuDefault];
-        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 2', 0, 100000, 0, 248700, 0, 0, 'TPP', $bulanDefault, $tahunBukuDefault];
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 1', 'ASN', 0, 100000, 500000, 0, 500000, 40000, 'Gaji', $bulanDefault, $tahunBukuDefault];
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 2', 'NON ASN', 0, 100000, 0, 248700, 0, 0, 'TPP', $bulanDefault, $tahunBukuDefault];
     }
 
-    $colWidths = [14, 34, 18, 18, 20, 22, 18, 18, 14, 10, 10];
+    $colWidths = [14, 34, 14, 18, 18, 20, 22, 18, 18, 14, 10, 10];
     $xlsxBin = xlsx_generate_binary($rowsTemplate, $colWidths);
 
     header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -614,6 +617,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $db->beginTransaction();
         try {
             $nextUrutan = get_next_urutan_input($db);
+            $hasPekerjaanCol = false;
             foreach ($rawRows as $idx => $cols) {
                 $excelRowNum = $idx + 1;
                 $colTgl  = trim((string)($cols[0] ?? ''));
@@ -624,8 +628,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     continue;
                 }
 
-                // Deteksi otomatis baris header pada baris 1 (mis. "Tanggal", "Nama")
+                // Deteksi otomatis baris header pada baris 1 (mis. "Tanggal", "Nama") & cek ada kolom "Pekerjaan"
                 if ($idx === 0 && (stripos($colTgl, 'tanggal') !== false || stripos($colTgl, 'tgl') !== false || stripos($colNama, 'nama') !== false)) {
+                    $col2Hdr = strtolower(trim((string)($cols[2] ?? '')));
+                    if (strpos($col2Hdr, 'pekerjaan') !== false || strpos($col2Hdr, 'status') !== false) {
+                        $hasPekerjaanCol = true;
+                    }
                     continue;
                 }
 
@@ -633,12 +641,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     continue;
                 }
 
-                $nomPokok    = parse_excel_number($cols[2] ?? '');
-                $nomWajib    = parse_excel_number($cols[3] ?? '');
-                $nomManasuka = parse_excel_number($cols[4] ?? '');
-                $nomPend     = parse_excel_number($cols[5] ?? '');
-                $nomPinjPkk  = parse_excel_number($cols[6] ?? '');
-                $nomPinjJasa = parse_excel_number($cols[7] ?? '');
+                // Fallback deteksi kolom Pekerjaan jika file tidak memakai baris header
+                $rowHasPk = $hasPekerjaanCol;
+                if (!$rowHasPk) {
+                    $c2Val = strtoupper(trim((string)($cols[2] ?? '')));
+                    if ($c2Val === 'ASN' || $c2Val === 'NON ASN' || $c2Val === 'NON') {
+                        $rowHasPk = true;
+                    }
+                }
+                $off = $rowHasPk ? 1 : 0;
+
+                $nomPokok    = parse_excel_number($cols[2 + $off] ?? '');
+                $nomWajib    = parse_excel_number($cols[3 + $off] ?? '');
+                $nomManasuka = parse_excel_number($cols[4 + $off] ?? '');
+                $nomPend     = parse_excel_number($cols[5 + $off] ?? '');
+                $nomPinjPkk  = parse_excel_number($cols[6 + $off] ?? '');
+                $nomPinjJasa = parse_excel_number($cols[7 + $off] ?? '');
 
                 // Jika semua kolom nominal 0 / kosong pada baris ini, lewati tanpa error
                 if ($nomPokok <= 0 && $nomWajib <= 0 && $nomManasuka <= 0 && $nomPend <= 0 && $nomPinjPkk <= 0 && $nomPinjJasa <= 0) {
@@ -656,9 +674,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($lockErr !== null) {
                     throw new Exception("Baris {$excelRowNum}: {$lockErr}");
                 }
-                $ketCol = trim((string)($cols[8] ?? ''));
-                $blnCol = trim((string)($cols[9] ?? ''));
-                $thnCol = trim((string)($cols[10] ?? ''));
+                $ketCol = trim((string)($cols[8 + $off] ?? ''));
+                $blnCol = trim((string)($cols[9 + $off] ?? ''));
+                $thnCol = trim((string)($cols[10 + $off] ?? ''));
 
                 $metodeRow = ($ketCol !== '') ? ((stripos($ketCol, 'tpp') !== false) ? 'TPP' : 'Gaji') : $fallbackMetode;
                 $bulanRow = ($blnCol !== '' && is_numeric($blnCol)) ? (int)$blnCol : $fallbackBulan;
@@ -866,27 +884,29 @@ $semuaPinjPot = $db->query("
     ORDER BY a.nama ASC, p.id DESC
 ")->fetchAll();
 
-// Baca & Persist Filter di PHP Session (1x klik sidebar = 1x request, tanpa double reload!)
+// Persistensi Filter di Cookie (1 tahun) + PHP Session (tahan ganti halaman, selesai input, & logout)
 if (isset($_GET['reset_filter'])) {
-    unset($_SESSION['gatra_filters']['potongan']);
+    clear_period_filter('potongan');
     redirect('potongan.php');
 }
 $hasPotFilterParams = isset($_GET['filter_metode']) || isset($_GET['filter_status']) || isset($_GET['filter_bulan']) || isset($_GET['filter_tahun']);
 if ($hasPotFilterParams) {
     $rawBlnIn = $_GET['filter_bulan'] ?? '';
     $blnStrSave = is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn;
-    $_SESSION['gatra_filters']['potongan'] = [
+    save_period_filter('potongan', [
         'metode' => $_GET['filter_metode'] ?? 'semua',
         'status' => $_GET['filter_status'] ?? 'semua',
         'bulan'  => $blnStrSave,
         'tahun'  => $_GET['filter_tahun'] ?? (string)$tahunBukuDefault
-    ];
-} elseif (!empty($_SESSION['gatra_filters']['potongan']) && is_array($_SESSION['gatra_filters']['potongan'])) {
-    $sf = $_SESSION['gatra_filters']['potongan'];
-    $_GET['filter_metode'] = $sf['metode'] ?? 'semua';
-    $_GET['filter_status'] = $sf['status'] ?? 'semua';
-    $_GET['filter_bulan']  = $sf['bulan'] ?? '';
-    $_GET['filter_tahun']  = $sf['tahun'] ?? (string)$tahunBukuDefault;
+    ]);
+} else {
+    $sf = get_saved_period_filter('potongan');
+    if (!empty($sf)) {
+        $_GET['filter_metode'] = $sf['metode'] ?? 'semua';
+        $_GET['filter_status'] = $sf['status'] ?? 'semua';
+        $_GET['filter_bulan']  = $sf['bulan'] ?? '';
+        $_GET['filter_tahun']  = $sf['tahun'] ?? (string)$tahunBukuDefault;
+    }
 }
 
 $filterMetode = $_GET['filter_metode'] ?? 'semua';
@@ -1521,70 +1541,6 @@ require_once __DIR__ . '/header.php';
         <?php if (empty($listPotongan)): ?>
           <tr><td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada catatan transaksi potongan Gaji / TPP.</td></tr>
         <?php else: ?>
-          <?php foreach ($listPotongan as $row):
-            $jenisFilterVal = match($row['modul']) {
-              'simpanan_pendidikan' => 'Simpanan Pendidikan',
-              'angsuran' => 'Angsuran',
-              default => $row['jenis']
-            };
-          ?>
-            <tr class="potongan-data-row"
-                data-modul="<?= $row['modul'] ?>" data-id="<?= (int)$row['id'] ?>"
-                data-nom="<?= (float)$row['nominal'] ?>" data-jns-lbl="<?= htmlspecialchars($row['jenis']) ?>"
-                data-no="<?= (int)$row['no_urut'] ?>"
-                data-tanggal="<?= htmlspecialchars(tgl_dmy($row['tanggal'])) ?>"
-                data-tanggal-ymd="<?= htmlspecialchars($row['tanggal']) ?>"
-                data-jenis="<?= htmlspecialchars($jenisFilterVal) ?>"
-                data-nama="<?= htmlspecialchars($row['nama_anggota']) ?>">
-              <td class="tc fw-6 c-mut nw"><?= (int)$row['no_urut'] ?></td>
-              <td class="nw"><?= tgl_dmy($row['tanggal']) ?></td>
-              <td class="nw fw-6 c-mut" style="font-size:.82rem"><?= htmlspecialchars($row['no_anggota']) ?></td>
-              <td class="fw-6 c-sec"><?= htmlspecialchars($row['nama_anggota']) ?></td>
-              <td>
-                <?php if ($row['modul'] === 'simpanan'): ?>
-                  <span class="badge badge-info fw-7"><?= htmlspecialchars($row['jenis']) ?></span>
-                <?php elseif ($row['modul'] === 'simpanan_pendidikan'): ?>
-                  <div class="fw-7" style="color:#1e40af"><?= htmlspecialchars($row['jenis']) ?></div>
-                  <small class="c-mut">Setoran ke-<?= $row['setoran_ke'] ?>/<?= $row['tenor_bulan'] ?></small>
-                <?php else: ?>
-                  <div class="fw-7 c-sec"><?= htmlspecialchars($row['jenis']) ?></div>
-                  <small class="c-mut">Angsuran ke-<?= $row['angsuran_ke'] ?>/<?= $row['lama_bulan'] ?></small>
-                <?php endif; ?>
-              </td>
-              <?php if ($row['modul'] === 'angsuran'): ?>
-                <td class="table-amount nw">
-                  <div class="text-green fw-7"><?= nominal($row['nominal']) ?></div>
-                  <div class="c-mut" style="font-size:.76rem;line-height:1.3">Pokok: <strong><?= nominal($row['pokok']) ?></strong></div>
-                  <div class="c-mut" style="font-size:.76rem;line-height:1.3">Bunga: <strong><?= nominal($row['jasa']) ?></strong></div>
-                </td>
-              <?php else: ?>
-                <td class="table-amount text-green fw-7 nw"><?= nominal($row['nominal']) ?></td>
-              <?php endif; ?>
-              <td>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <?php if ($row['metode'] === 'TPP'): ?>
-                    <span class="badge badge-warning fw-7" style="font-size:.75rem">TPP</span>
-                  <?php else: ?>
-                    <span class="badge fw-7" style="font-size:.75rem;background:#8b5cf6;color:#fff">Gaji</span>
-                  <?php endif; ?>
-                  <?php if ($row['periode_label'] !== ''): ?>
-                    <span class="fw-6 c-sec" style="font-size:.82rem"><?= htmlspecialchars($row['periode_label']) ?></span>
-                  <?php endif; ?>
-                </div>
-                <?php if (!empty($row['catatan'])): ?>
-                  <div class="c-mut" style="font-size:.75rem;margin-top:3px"><?= htmlspecialchars($row['catatan']) ?></div>
-                <?php endif; ?>
-              </td>
-              <?php if ($canEditSp): ?>
-              <td class="tc nw">
-                <div class="act-grp">
-                  <button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Potongan"><svg class="ico"><use href="#i-edit"/></svg></button>
-                  <button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Potongan"><svg class="ico"><use href="#i-del"/></svg></button>
-                </div>
-              </td>
-              <?php endif; ?>
-            </tr>
-          <?php endforeach; ?>
           <tr id="potonganFilterEmptyRow" style="display: none;">
             <td colspan="<?= $canEditSp ? 8 : 7 ?>" style="text-align: center; padding: 28px; color: var(--text-subtle);">
               Tidak ada transaksi yang cocok dengan filter / pencarian tabel.
@@ -2682,12 +2638,54 @@ function openHapusPotongan(modul, id, nama, jenis, nominal) {
   openModal('modalHapusPotongan');
 }
 
-// Excel-Style Sort, AutoFilter & Pagination (menggunakan assets/js/excel-filter.js)
+// Data ringkas JSON + Render Bertahap (memangkas 7+ MB HTML menjadi ~350 KB & instan < 50ms)
+<?php
+$potCompactRows = [];
+foreach ($listPotongan as $row) {
+    $jFlt = match($row['modul']) {
+        'simpanan_pendidikan' => 'Simpanan Pendidikan',
+        'angsuran' => 'Angsuran',
+        default => $row['jenis']
+    };
+    $it = [
+        'no' => (int)$row['no_urut'],
+        'm'  => $row['modul'],
+        'id' => (int)$row['id'],
+        't'  => tgl_dmy($row['tanggal']),
+        'y'  => $row['tanggal'],
+        'na' => $row['no_anggota'],
+        'nm' => $row['nama_anggota'],
+        'j'  => $row['jenis'],
+        'jf' => $jFlt,
+        'n'  => round((float)$row['nominal']),
+        'mt' => $row['metode'],
+        'pl' => $row['periode_label'],
+        'ct' => $row['catatan'] ?? ''
+    ];
+    if ($row['modul'] === 'simpanan_pendidikan') {
+        $it['ke'] = (int)$row['setoran_ke'];
+        $it['tn'] = (int)$row['tenor_bulan'];
+    } elseif ($row['modul'] === 'angsuran') {
+        $it['ke'] = (int)$row['angsuran_ke'];
+        $it['tn'] = (int)$row['lama_bulan'];
+        $it['pk'] = round((float)$row['pokok']);
+        $it['js'] = round((float)$row['jasa']);
+    }
+    $potCompactRows[] = $it;
+}
+?>
+const POT_TABLE_DATA = <?= json_encode($potCompactRows, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+const POT_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
+
 document.addEventListener('DOMContentLoaded', function() {
-  if (typeof initExcelTableFilter !== 'function') return;
+  if (typeof initExcelTableFilter !== 'function' || !POT_TABLE_DATA.length) return;
+  const escH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');
+
   const potExcelFilter = initExcelTableFilter({
     tableId: 'tablePotongan',
-    rowSelector: 'tr.potongan-data-row',
+    data: POT_TABLE_DATA,
+    chunkSize: 120,
     emptyRowId: 'potonganFilterEmptyRow',
     quickSearchId: 'potonganQuickSearch',
     resetBtnId: 'btnResetExcelTable',
@@ -2696,12 +2694,38 @@ document.addEventListener('DOMContentLoaded', function() {
     freezeContainerId: 'potonganFreezeContainer',
     paginationId: 'potonganPaginationBar',
     defaultSortCol: 'no',
-    defaultPageSize: 100,
     columns: {
       no:      { label: 'No.', type: 'number' },
       tanggal: { label: 'Tanggal', type: 'date' },
       jenis:   { label: 'Jenis', type: 'text' },
       nama:    { label: 'Nama', type: 'text' }
+    },
+    getColVal: (r, col) => col === 'no' ? String(r.no) : (col === 'tanggal' ? r.t : (col === 'jenis' ? r.jf : r.nm)),
+    getDateYmd: (r) => r.y,
+    getSearchText: (r) => `${r.no} ${r.t} ${r.na} ${r.nm} ${r.j} ${r.jf} ${r.mt} ${r.pl} ${r.ct} ${r.n}`,
+    renderRow: (r) => {
+      let jHtml;
+      if (r.m === 'simpanan') jHtml = `<span class="badge badge-info fw-7">${escH(r.j)}</span>`;
+      else if (r.m === 'simpanan_pendidikan') jHtml = `<div class="fw-7" style="color:#1e40af">${escH(r.j)}</div><small class="c-mut">Setoran ke-${r.ke}/${r.tn}</small>`;
+      else jHtml = `<div class="fw-7 c-sec">${escH(r.j)}</div><small class="c-mut">Angsuran ke-${r.ke}/${r.tn}</small>`;
+
+      let nHtml;
+      if (r.m === 'angsuran') {
+        nHtml = `<td class="table-amount nw"><div class="text-green fw-7">${fmtN(r.n)}</div><div class="c-mut" style="font-size:.76rem;line-height:1.3">Pokok: <strong>${fmtN(r.pk)}</strong></div><div class="c-mut" style="font-size:.76rem;line-height:1.3">Bunga: <strong>${fmtN(r.js)}</strong></div></td>`;
+      } else {
+        nHtml = `<td class="table-amount text-green fw-7 nw">${fmtN(r.n)}</td>`;
+      }
+
+      const mtBadge = r.mt === 'TPP'
+        ? '<span class="badge badge-warning fw-7" style="font-size:.75rem">TPP</span>'
+        : '<span class="badge fw-7" style="font-size:.75rem;background:#8b5cf6;color:#fff">Gaji</span>';
+      const plHtml = r.pl ? `<span class="fw-6 c-sec" style="font-size:.82rem">${escH(r.pl)}</span>` : '';
+      const ctHtml = r.ct ? `<div class="c-mut" style="font-size:.75rem;margin-top:3px">${escH(r.ct)}</div>` : '';
+      const actTd = POT_CAN_EDIT
+        ? '<td class="tc nw"><div class="act-grp"><button type="button" class="btn btn-outline btn-sm btn-act-edit" data-act="edit" title="Edit Potongan"><svg class="ico"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-outline btn-sm btn-act-del" data-act="del" title="Hapus Potongan"><svg class="ico"><use href="#i-del"/></svg></button></div></td>'
+        : '';
+
+      return `<tr class="potongan-data-row" data-modul="${r.m}" data-id="${r.id}" data-nom="${r.n}" data-jns-lbl="${escH(r.j)}" data-no="${r.no}" data-tanggal="${r.t}" data-tanggal-ymd="${r.y}" data-jenis="${escH(r.jf)}" data-nama="${escH(r.nm)}"><td class="tc fw-6 c-mut nw">${r.no}</td><td class="nw">${r.t}</td><td class="nw fw-6 c-mut" style="font-size:.82rem">${escH(r.na)}</td><td class="fw-6 c-sec">${escH(r.nm)}</td><td>${jHtml}</td>${nHtml}<td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${mtBadge}${plHtml}</div>${ctHtml}</td>${actTd}</tr>`;
     }
   });
   window.resetAllPotonganExcelFilters = function() {

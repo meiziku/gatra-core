@@ -705,9 +705,9 @@ tr.dropdown-item-active td {
   color: #1e40af !important;
   outline: 2px solid #3b82f6 !important;
 }
-.text-green { color: var(--primary); }
-.text-red { color: var(--danger); }
-.text-blue { color: var(--accent); }
+.text-green, .table td.text-green { color: var(--primary); }
+.text-red, .table td.text-red { color: var(--danger); }
+.text-blue, .table td.text-blue { color: var(--accent); }
 
 /* ==========================================================================
    FORMS & INPUTS
@@ -1279,12 +1279,24 @@ tr.dropdown-item-active td {
   background-color: #ecfdf5 !important;
   color: #065f46 !important;
 }
+.th-excel-filter {
+  overflow: hidden;
+  box-sizing: border-box;
+}
 .th-excel-wrap {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 3px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.th-excel-wrap > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .th-excel-wrap.right { justify-content: flex-end; }
 .th-excel-wrap.center { justify-content: center; }
@@ -1292,8 +1304,8 @@ tr.dropdown-item-active td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   flex-shrink: 0;
   border: 1px solid #cbd5e1;
@@ -2436,82 +2448,349 @@ body.android-app .member-cards-grid-2 {
   .member-product-progress {
     padding: 11px 14px;
   }
-  .member-simpanan-table-wrap {
+}
+
+/* ==========================================================================
+   PORTAL ANGGOTA MOBILE & ANDROID APP: HERO NOMINAL & FIT TABLES (NO OVERLAP)
+   Specificity tinggi (html body.android-app) agar otomatis menang atas MobileCssInjector APK
+   ========================================================================== */
+.member-hero-card-body {
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.member-hero-amount {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  font-size: 1.8rem;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  margin-top: 4px;
+  text-align: left !important;
+  white-space: nowrap;
+}
+.d-mobile-inline { display: none; }
+.d-desktop-inline { display: inline; }
+
+@media (max-width: 640px) {
+  .d-mobile-inline { display: inline; }
+  .d-desktop-inline { display: none; }
+
+  .member-hero-card-body {
+    padding: 14px 14px;
+    gap: 10px;
+  }
+  .member-hero-amount {
+    font-size: 1.48rem;
+    letter-spacing: -0.025em;
+  }
+  .stats-row-3 .stat-value,
+  .stats-row-4 .stat-value {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+
+  /* Dashboard: Mutasi Simpanan Terakhir fit lebar HP */
+  .member-mutasi-recent-wrap {
+    padding: 0 !important;
+    overflow-x: hidden !important;
+  }
+  table.member-mutasi-recent-table {
+    width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse;
+  }
+  table.member-mutasi-recent-table th,
+  table.member-mutasi-recent-table td,
+  table.member-mutasi-recent-table td.table-amount {
+    padding: 8px 5px !important;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem !important;
+    letter-spacing: -0.015em !important;
+    line-height: 1.25 !important;
+    vertical-align: middle;
+  }
+  table.member-mutasi-recent-table th {
+    font-size: 0.65rem !important;
+    letter-spacing: 0.01em !important;
+    white-space: nowrap !important;
+  }
+  table.member-mutasi-recent-table th:nth-child(1) { width: 19%; }
+  table.member-mutasi-recent-table th:nth-child(2) { width: 20%; }
+  table.member-mutasi-recent-table th:nth-child(3) { width: 23%; text-align: right !important; }
+  table.member-mutasi-recent-table th:nth-child(4) { width: 38%; }
+  table.member-mutasi-recent-table td.col-ket { white-space: normal !important; word-break: break-word; }
+  table.member-mutasi-recent-table .badge {
+    font-size: 0.62rem !important;
+    padding: 2px 5px !important;
+  }
+  table.member-mutasi-recent-table td.col-ket small {
+    font-size: 0.68rem !important;
+    line-height: 1.25;
+    display: block;
+  }
+
+  /* Simpanan: 5 kolom bersih tanpa tabrakan (kolom Keterangan tetap ada di desktop & cetak) */
+  .member-table-wrap.member-simpanan-table-wrap {
     padding: 6px 6px !important;
     overflow-x: hidden !important;
   }
-  .member-simpanan-table {
+  table.member-simpanan-table {
     width: 100% !important;
-    font-size: 0.66rem !important;
-    table-layout: fixed;
+    table-layout: fixed !important;
   }
-  .member-simpanan-table th,
-  .member-simpanan-table td {
-    padding: 4px 3px !important;
+  table.member-simpanan-table th.col-ket,
+  table.member-simpanan-table td.col-ket {
+    display: none !important;
+  }
+  table.member-simpanan-table th,
+  table.member-simpanan-table td,
+  table.member-simpanan-table td.table-amount,
+  table.member-simpanan-table tfoot td {
+    padding: 6px 3px !important;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.7rem !important;
+    letter-spacing: -0.02em !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+  }
+  table.member-simpanan-table th {
+    font-size: 0.62rem !important;
+    letter-spacing: 0 !important;
+    text-align: center !important;
+  }
+  table.member-simpanan-table th:nth-child(1) { width: 17%; }
+  table.member-simpanan-table th:nth-child(2) { width: 21%; }
+  table.member-simpanan-table th:nth-child(3) { width: 20%; }
+  table.member-simpanan-table th:nth-child(4) { width: 20%; }
+  table.member-simpanan-table th:nth-child(5) { width: 22%; }
+  table.member-simpanan-table td[colspan] {
     white-space: normal !important;
-    word-break: break-word;
-    line-height: 1.25;
   }
-  .member-simpanan-table th:nth-child(1),
-  .member-simpanan-table td:nth-child(1) { width: 19%; }
-  .member-simpanan-table th:nth-child(2),
-  .member-simpanan-table td:nth-child(2) { width: 16%; }
-  .member-simpanan-table th:nth-child(3),
-  .member-simpanan-table td:nth-child(3) { width: 14%; }
-  .member-simpanan-table th:nth-child(4),
-  .member-simpanan-table td:nth-child(4) { width: 16%; }
-  .member-simpanan-table th:nth-child(5),
-  .member-simpanan-table td:nth-child(5) { width: 17%; }
-  .member-simpanan-table th:nth-child(6),
-  .member-simpanan-table td:nth-child(6) { width: 18%; }
-  .member-simpanan-table .badge {
-    font-size: 0.6rem !important;
-    padding: 1px 4px !important;
+  table.member-simpanan-table tfoot td[colspan="2"] {
+    width: auto !important;
+    text-align: right !important;
+    font-size: 0.66rem !important;
   }
-  .member-simpanan-table td.col-ket {
-    min-width: 0 !important;
-    max-width: none !important;
+  table.member-simpanan-table .badge {
+    font-size: 0.61rem !important;
+    padding: 2px 5px !important;
   }
-  .member-simpanan-table td.col-ket small {
-    font-size: 0.6rem !important;
+
+  /* Pinjaman: Riwayat Angsuran pas lebar HP */
+  .member-collapse-body .member-table-wrap.member-pinjaman-table-wrap,
+  .member-collapse-body .member-table-wrap.member-sp-table-wrap {
+    padding: 6px 6px !important;
+    overflow-x: hidden !important;
   }
+  table.member-pinjaman-table,
+  table.member-sp-table {
+    width: 100% !important;
+    table-layout: fixed !important;
+  }
+  table.member-pinjaman-table th,
+  table.member-pinjaman-table td,
+  table.member-pinjaman-table td.table-amount,
+  table.member-sp-table th,
+  table.member-sp-table td,
+  table.member-sp-table td.table-amount {
+    padding: 6px 3px !important;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.71rem !important;
+    letter-spacing: -0.02em !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+  }
+  table.member-pinjaman-table th,
+  table.member-sp-table th {
+    font-size: 0.63rem !important;
+    letter-spacing: 0 !important;
+    white-space: normal !important;
+    text-align: center !important;
+  }
+  table.member-pinjaman-table th:nth-child(1) { width: 11%; }
+  table.member-pinjaman-table th:nth-child(2) { width: 20%; }
+  table.member-pinjaman-table th:nth-child(3) { width: 24%; }
+  table.member-pinjaman-table th:nth-child(4) { width: 19%; }
+  table.member-pinjaman-table th:nth-child(5) { width: 26%; }
+  table.member-pinjaman-table td[colspan],
+  table.member-sp-table td[colspan] {
+    white-space: normal !important;
+  }
+  table.member-pinjaman-table .badge,
+  table.member-sp-table .badge {
+    font-size: 0.62rem !important;
+    padding: 2px 5px !important;
+  }
+  table.member-sp-table th:nth-child(1) { width: 23%; }
+  table.member-sp-table th:nth-child(2) { width: 23%; }
+  table.member-sp-table th:nth-child(3) { width: 27%; }
+  table.member-sp-table th:nth-child(4) { width: 27%; }
 }
-body.android-app .member-simpanan-table-wrap {
+
+/* Override khusus APK Android (menang spesifikasi atas MobileCssInjector) */
+html body.android-app .d-mobile-inline { display: inline !important; }
+html body.android-app .d-desktop-inline { display: none !important; }
+html body.android-app .member-hero-card-body {
+  padding: 14px 14px !important;
+  gap: 10px !important;
+}
+html body.android-app .member-hero-amount {
+  font-size: 1.48rem !important;
+  letter-spacing: -0.025em !important;
+}
+html body.android-app .stats-row-3 .stat-value,
+html body.android-app .stats-row-4 .stat-value {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  letter-spacing: -0.02em !important;
+}
+html body.android-app .card .table-responsive.member-mutasi-recent-wrap {
+  padding: 0 !important;
+  overflow-x: hidden !important;
+}
+html body.android-app table.member-mutasi-recent-table {
+  width: 100% !important;
+  table-layout: fixed !important;
+  border-collapse: collapse !important;
+}
+html body.android-app table.member-mutasi-recent-table th,
+html body.android-app table.member-mutasi-recent-table td,
+html body.android-app table.member-mutasi-recent-table td.table-amount {
+  padding: 8px 5px !important;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  font-size: 0.72rem !important;
+  letter-spacing: -0.015em !important;
+  line-height: 1.25 !important;
+}
+html body.android-app table.member-mutasi-recent-table th {
+  font-size: 0.65rem !important;
+  letter-spacing: 0.01em !important;
+  white-space: nowrap !important;
+}
+html body.android-app table.member-mutasi-recent-table th:nth-child(1) { width: 19%; }
+html body.android-app table.member-mutasi-recent-table th:nth-child(2) { width: 20%; }
+html body.android-app table.member-mutasi-recent-table th:nth-child(3) { width: 23%; text-align: right !important; }
+html body.android-app table.member-mutasi-recent-table th:nth-child(4) { width: 38%; }
+html body.android-app table.member-mutasi-recent-table td.col-ket { white-space: normal !important; word-break: break-word !important; }
+html body.android-app table.member-mutasi-recent-table .badge {
+  font-size: 0.62rem !important;
+  padding: 2px 5px !important;
+}
+html body.android-app table.member-mutasi-recent-table td.col-ket small {
+  font-size: 0.68rem !important;
+  line-height: 1.25 !important;
+  display: block;
+}
+html body.android-app .card .member-table-wrap.member-simpanan-table-wrap {
   padding: 6px 6px !important;
   overflow-x: hidden !important;
 }
-body.android-app .member-simpanan-table {
+html body.android-app table.member-compact-table.member-simpanan-table {
   width: 100% !important;
-  font-size: 0.66rem !important;
-  table-layout: fixed;
+  table-layout: fixed !important;
 }
-body.android-app .member-simpanan-table th,
-body.android-app .member-simpanan-table td {
-  padding: 4px 3px !important;
+html body.android-app table.member-compact-table.member-simpanan-table th.col-ket,
+html body.android-app table.member-compact-table.member-simpanan-table td.col-ket {
+  display: none !important;
+}
+html body.android-app table.member-compact-table.member-simpanan-table th,
+html body.android-app table.member-compact-table.member-simpanan-table td,
+html body.android-app table.member-compact-table.member-simpanan-table td.table-amount,
+html body.android-app table.member-compact-table.member-simpanan-table tfoot td {
+  padding: 6px 3px !important;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  font-size: 0.7rem !important;
+  letter-spacing: -0.02em !important;
+  line-height: 1.25 !important;
+  white-space: nowrap !important;
+}
+html body.android-app table.member-compact-table.member-simpanan-table th {
+  font-size: 0.62rem !important;
+  letter-spacing: 0 !important;
+  text-align: center !important;
+}
+html body.android-app table.member-compact-table.member-simpanan-table th:nth-child(1) { width: 17%; }
+html body.android-app table.member-compact-table.member-simpanan-table th:nth-child(2) { width: 21%; }
+html body.android-app table.member-compact-table.member-simpanan-table th:nth-child(3) { width: 20%; }
+html body.android-app table.member-compact-table.member-simpanan-table th:nth-child(4) { width: 20%; }
+html body.android-app table.member-compact-table.member-simpanan-table th:nth-child(5) { width: 22%; }
+html body.android-app table.member-compact-table.member-simpanan-table td[colspan] {
   white-space: normal !important;
-  word-break: break-word;
-  line-height: 1.25;
 }
-body.android-app .member-simpanan-table th:nth-child(1),
-body.android-app .member-simpanan-table td:nth-child(1) { width: 19%; }
-body.android-app .member-simpanan-table th:nth-child(2),
-body.android-app .member-simpanan-table td:nth-child(2) { width: 16%; }
-body.android-app .member-simpanan-table th:nth-child(3),
-body.android-app .member-simpanan-table td:nth-child(3) { width: 14%; }
-body.android-app .member-simpanan-table th:nth-child(4),
-body.android-app .member-simpanan-table td:nth-child(4) { width: 16%; }
-body.android-app .member-simpanan-table th:nth-child(5),
-body.android-app .member-simpanan-table td:nth-child(5) { width: 17%; }
-body.android-app .member-simpanan-table th:nth-child(6),
-body.android-app .member-simpanan-table td:nth-child(6) { width: 18%; }
-body.android-app .member-simpanan-table .badge {
-  font-size: 0.6rem !important;
-  padding: 1px 4px !important;
+html body.android-app table.member-compact-table.member-simpanan-table tfoot td[colspan="2"] {
+  width: auto !important;
+  text-align: right !important;
+  font-size: 0.66rem !important;
 }
-body.android-app .member-simpanan-table td.col-ket {
-  min-width: 0 !important;
-  max-width: none !important;
+html body.android-app table.member-compact-table.member-simpanan-table .badge {
+  font-size: 0.61rem !important;
+  padding: 2px 5px !important;
 }
-body.android-app .member-simpanan-table td.col-ket small {
-  font-size: 0.6rem !important;
+html body.android-app .member-collapse-body .member-table-wrap.member-pinjaman-table-wrap,
+html body.android-app .member-collapse-body .member-table-wrap.member-sp-table-wrap {
+  padding: 6px 6px !important;
+  overflow-x: hidden !important;
+}
+html body.android-app table.member-compact-table.member-pinjaman-table,
+html body.android-app table.member-compact-table.member-sp-table {
+  width: 100% !important;
+  table-layout: fixed !important;
+}
+html body.android-app table.member-compact-table.member-pinjaman-table th,
+html body.android-app table.member-compact-table.member-pinjaman-table td,
+html body.android-app table.member-compact-table.member-pinjaman-table td.table-amount,
+html body.android-app table.member-compact-table.member-sp-table th,
+html body.android-app table.member-compact-table.member-sp-table td,
+html body.android-app table.member-compact-table.member-sp-table td.table-amount {
+  padding: 6px 3px !important;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  font-size: 0.71rem !important;
+  letter-spacing: -0.02em !important;
+  line-height: 1.25 !important;
+  white-space: nowrap !important;
+}
+html body.android-app table.member-compact-table.member-pinjaman-table th,
+html body.android-app table.member-compact-table.member-sp-table th {
+  font-size: 0.63rem !important;
+  letter-spacing: 0 !important;
+  white-space: normal !important;
+  text-align: center !important;
+}
+html body.android-app table.member-compact-table.member-pinjaman-table th:nth-child(1) { width: 11%; }
+html body.android-app table.member-compact-table.member-pinjaman-table th:nth-child(2) { width: 20%; }
+html body.android-app table.member-compact-table.member-pinjaman-table th:nth-child(3) { width: 24%; }
+html body.android-app table.member-compact-table.member-pinjaman-table th:nth-child(4) { width: 19%; }
+html body.android-app table.member-compact-table.member-pinjaman-table th:nth-child(5) { width: 26%; }
+html body.android-app table.member-compact-table.member-pinjaman-table td[colspan],
+html body.android-app table.member-compact-table.member-sp-table td[colspan] {
+  white-space: normal !important;
+}
+html body.android-app table.member-compact-table.member-pinjaman-table .badge,
+html body.android-app table.member-compact-table.member-sp-table .badge {
+  font-size: 0.62rem !important;
+  padding: 2px 5px !important;
+}
+html body.android-app table.member-compact-table.member-sp-table th:nth-child(1) { width: 23%; }
+html body.android-app table.member-compact-table.member-sp-table th:nth-child(2) { width: 23%; }
+html body.android-app table.member-compact-table.member-sp-table th:nth-child(3) { width: 27%; }
+html body.android-app table.member-compact-table.member-sp-table th:nth-child(4) { width: 27%; }
+
+@media print {
+  .d-desktop-inline { display: inline !important; }
+  .d-mobile-inline { display: none !important; }
+  table.member-simpanan-table th.col-ket,
+  table.member-simpanan-table td.col-ket {
+    display: table-cell !important;
+  }
 }

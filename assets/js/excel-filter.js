@@ -117,9 +117,15 @@
 
     const popover = ensurePopover();
     const tbody = table.querySelector('tbody');
-    const allRows = Array.from(tbody.querySelectorAll(cfg.rowSelector || 'tr[data-excel-row]'));
-    const totalRowsCount = allRows.length;
-    allRows.forEach((r, idx) => { r._origIdx = idx; });
+    const isVirtual = Array.isArray(cfg.data) && typeof cfg.renderRow === 'function';
+    const dataItems = isVirtual ? cfg.data : null;
+    const allRows = isVirtual ? [] : Array.from(tbody.querySelectorAll(cfg.rowSelector || 'tr[data-excel-row]'));
+    const totalRowsCount = isVirtual ? dataItems.length : allRows.length;
+    if (isVirtual) {
+      dataItems.forEach((it, idx) => { it._origIdx = idx; });
+    } else {
+      allRows.forEach((r, idx) => { r._origIdx = idx; });
+    }
 
     const emptyRow = cfg.emptyRowId ? document.getElementById(cfg.emptyRowId) : null;
     const quickSearchInput = cfg.quickSearchId ? document.getElementById(cfg.quickSearchId) : null;
@@ -128,6 +134,11 @@
     const elTotalSuffix = cfg.totalSuffixId ? document.getElementById(cfg.totalSuffixId) : null;
     const freezeContainer = cfg.freezeContainerId ? document.getElementById(cfg.freezeContainerId) : null;
     const paginationEl = cfg.paginationId ? document.getElementById(cfg.paginationId) : null;
+
+    const chunkSize = cfg.chunkSize || 120;
+    let virtualMatched = [];
+    let virtualRendered = 0;
+    let virtualSentinel = null;
 
     const colKeys = Object.keys(cfg.columns || {});
     const exfStorageKey = 'gatra_exf_' + (window.location.pathname || '') + '_' + cfg.tableId;
@@ -207,12 +218,35 @@
     }
 
     function getRowVal(row, col) {
+      if (isVirtual) {
+        if (typeof cfg.getColVal === 'function') return String(cfg.getColVal(row, col) ?? '');
+        return String(row[col] ?? '');
+      }
       return row.getAttribute('data-' + col) || '';
+    }
+
+    function getDateSortVal(row, col) {
+      if (isVirtual) {
+        if (typeof cfg.getDateYmd === 'function') return String(cfg.getDateYmd(row, col) ?? '');
+        return String(row[col + '_ymd'] ?? row.ymd ?? getRowVal(row, col));
+      }
+      return row.getAttribute('data-' + col + '-ymd') || getRowVal(row, col);
     }
 
     function rowPassesFilters(row, ignoreCol) {
       if (state.quickSearch !== '') {
-        const txt = (row._cachedSearchText || (row._cachedSearchText = row.textContent.toLowerCase()));
+        let txt;
+        if (isVirtual) {
+          if (row._cachedSearchText === undefined) {
+            row._cachedSearchText = (typeof cfg.getSearchText === 'function'
+              ? String(cfg.getSearchText(row) || '')
+              : Object.values(row).join(' ')
+            ).toLowerCase();
+          }
+          txt = row._cachedSearchText;
+        } else {
+          txt = (row._cachedSearchText || (row._cachedSearchText = row.textContent.toLowerCase()));
+        }
         if (!txt.includes(state.quickSearch)) return false;
       }
       for (const col of colKeys) {
@@ -233,13 +267,57 @@
         return (nA - nB) * mult;
       }
       if (meta.type === 'date') {
-        const dA = a.getAttribute('data-' + col + '-ymd') || getRowVal(a, col);
-        const dB = b.getAttribute('data-' + col + '-ymd') || getRowVal(b, col);
+        const dA = getDateSortVal(a, col);
+        const dB = getDateSortVal(b, col);
         if (dA !== dB) return dA.localeCompare(dB) * mult;
         return (a._origIdx - b._origIdx) * mult;
       }
       const cmp = getRowVal(a, col).localeCompare(getRowVal(b, col), 'id', { numeric: true, sensitivity: 'base' });
       return cmp !== 0 ? cmp * mult : a._origIdx - b._origIdx;
+    }
+
+    function clearVirtualRows() {
+      const prefixSel = cfg.keepPrefixSelector || '.exf-keep-row';
+      Array.from(tbody.children).forEach(tr => {
+        if (tr === emptyRow) return;
+        if (tr.matches && tr.matches(prefixSel)) return;
+        tr.remove();
+      });
+      virtualRendered = 0;
+    }
+
+    function appendVirtualChunk(countToRender) {
+      if (!isVirtual || virtualRendered >= virtualMatched.length) return;
+      const end = Math.min(virtualMatched.length, virtualRendered + countToRender);
+      let html = '';
+      for (let i = virtualRendered; i < end; i++) {
+        html += cfg.renderRow(virtualMatched[i], i);
+      }
+      if (emptyRow && emptyRow.parentNode === tbody) {
+        emptyRow.insertAdjacentHTML('beforebegin', html);
+      } else {
+        tbody.insertAdjacentHTML('beforeend', html);
+      }
+      virtualRendered = end;
+    }
+
+    function renderAllVirtualRemaining() {
+      if (!isVirtual || virtualRendered >= virtualMatched.length) return;
+      appendVirtualChunk(virtualMatched.length - virtualRendered);
+    }
+
+    function maybeLoadMoreOnScroll() {
+      if (!isVirtual || virtualRendered >= virtualMatched.length) return;
+      if (freezeContainer) {
+        if (freezeContainer.scrollTop + freezeContainer.clientHeight >= freezeContainer.scrollHeight - 650) {
+          appendVirtualChunk(chunkSize);
+        }
+      } else {
+        const rect = table.getBoundingClientRect();
+        if (rect.bottom <= window.innerHeight + 650) {
+          appendVirtualChunk(chunkSize);
+        }
+      }
     }
 
     function updateHeaderIndicators() {
@@ -269,6 +347,34 @@
     }
 
     function applyTableState(shouldReorderDom, resetPage, shouldSave = true) {
+      if (isVirtual) {
+        if (resetPage) state.currentPage = 1;
+        if (shouldReorderDom || state.sortCol !== null) {
+          const sortCol = state.sortCol || cfg.defaultSortCol || null;
+          const sortDir = state.sortCol ? state.sortDir : 'asc';
+          dataItems.sort((a, b) => compareRows(a, b, sortCol, sortDir));
+        }
+        virtualMatched = [];
+        for (let i = 0; i < dataItems.length; i++) {
+          if (rowPassesFilters(dataItems[i], null)) {
+            virtualMatched.push(dataItems[i]);
+          }
+        }
+        const matchedCount = virtualMatched.length;
+        clearVirtualRows();
+        appendVirtualChunk(chunkSize);
+        if (freezeContainer && resetPage) freezeContainer.scrollTop = 0;
+
+        if (emptyRow) emptyRow.style.display = (matchedCount === 0) ? '' : 'none';
+        if (elVisibleCount) elVisibleCount.textContent = matchedCount;
+        if (elTotalSuffix) elTotalSuffix.textContent = (matchedCount !== totalRowsCount) ? (' dari ' + totalRowsCount) : '';
+
+        renderPagination(matchedCount);
+        updateHeaderIndicators();
+        if (shouldSave) saveExcelState();
+        return;
+      }
+
       if (totalRowsCount === 0) {
         if (paginationEl) paginationEl.style.display = 'none';
         return;
@@ -464,13 +570,14 @@
 
       const mapCounts = new Map();
       const mapSortVal = new Map();
-      allRows.forEach(row => {
+      const sourceList = isVirtual ? dataItems : allRows;
+      sourceList.forEach(row => {
         if (!rowPassesFilters(row, col)) return;
         const v = getRowVal(row, col);
         mapCounts.set(v, (mapCounts.get(v) || 0) + 1);
         if (!mapSortVal.has(v)) {
           if (meta.type === 'number') mapSortVal.set(v, parseFloat(v) || 0);
-          else if (meta.type === 'date') mapSortVal.set(v, row.getAttribute('data-' + col + '-ymd') || v);
+          else if (meta.type === 'date') mapSortVal.set(v, getDateSortVal(row, col));
           else mapSortVal.set(v, v);
         }
       });
@@ -523,7 +630,12 @@
         if (activeInstance === instance && popover.classList.contains('open') && openTh) {
           instance._position(openTh);
         }
-      });
+        maybeLoadMoreOnScroll();
+      }, { passive: true });
+    }
+    if (isVirtual) {
+      window.addEventListener('scroll', maybeLoadMoreOnScroll, { passive: true });
+      window.addEventListener('beforeprint', renderAllVirtualRemaining);
     }
 
     if (quickSearchInput) {
@@ -539,14 +651,16 @@
     }
 
     // Pulihkan state sort/filter/pencarian dari localStorage (hilang hanya saat logout)
-    // Jika tidak ada filter/sort tersimpan, lewati loop DOM awal agar render pertama instan!
     const hadSavedState = restoreExcelState();
-    if (hadSavedState) {
+    if (isVirtual) {
+      applyTableState(hadSavedState && state.sortCol !== null, false, false);
+    } else if (hadSavedState) {
       applyTableState(state.sortCol !== null, false, false);
     } else if (paginationEl) {
       paginationEl.style.display = 'none';
     }
 
+    instance.renderAll = renderAllVirtualRemaining;
     return instance;
   };
 })();

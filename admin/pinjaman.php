@@ -242,8 +242,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 // Ambil daftar seluruh anggota
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
-$semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
+$semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota ORDER BY nama ASC")->fetchAll();
 
 // Filter & Sort Portofolio Pinjaman
 $filterStatus = $_GET['status'] ?? 'semua';
@@ -447,88 +447,6 @@ require_once __DIR__ . '/header.php';
         <?php if (empty($listPinjaman)): ?>
           <tr><td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align:center; padding:32px; color:var(--text-subtle);">Belum ada pinjaman yang terdaftar.</td></tr>
         <?php else: ?>
-          <?php foreach ($listPinjaman as $p): 
-            $sisaPokok = (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar'];
-            $isLunas = ($sisaPokok <= 0) || ($p['status'] === 'lunas');
-            $tglCairYmd = $p['tanggal_pencairan'] ?? $p['tanggal_pengajuan'];
-            $tglCairDmy = date('d/m/Y', strtotime($tglCairYmd));
-            $statusLbl = $isLunas ? 'Lunas' : 'Berjalan';
-          ?>
-            <tr class="loan-row-clickable"
-                data-excel-row
-                data-no_pinjaman="<?= htmlspecialchars($p['no_pinjaman']) ?>"
-                data-nama="<?= htmlspecialchars($p['nama_anggota']) ?>"
-                data-tgl_cair="<?= htmlspecialchars($tglCairDmy) ?>"
-                data-tgl_cair-ymd="<?= htmlspecialchars($tglCairYmd) ?>"
-                data-plafon="<?= (float)$p['jumlah_pinjaman'] ?>"
-                data-sisa="<?= (float)$sisaPokok ?>"
-                data-status="<?= $statusLbl ?>"
-                onclick="openDetailPinjaman(<?= $p['id'] ?>)" style="cursor: pointer;" title="Klik baris untuk melihat detail rincian pembayaran pinjaman <?= htmlspecialchars($p['no_pinjaman']) ?>">
-              <td style="white-space: nowrap;">
-                <span class="badge badge-info" style="font-weight: 700; font-size: 0.72rem; padding: 2px 5px; cursor: pointer;">
-                  <?= htmlspecialchars($p['no_pinjaman']) ?>
-                </span>
-              </td>
-              <td class="col-nama-pinj" style="font-weight: 600; color: var(--secondary);" title="<?= htmlspecialchars($p['nama_anggota']) ?>">
-                <?= htmlspecialchars($p['nama_anggota']) ?>
-              </td>
-              <td style="white-space: nowrap;"><?= $tglCairDmy ?></td>
-              <td class="table-amount" style="white-space: nowrap;"><?= nominal($p['jumlah_pinjaman']) ?></td>
-              <td style="white-space: nowrap;">
-                <div><strong><?= $p['lama_bulan'] ?> Bln</strong> <small style="color:var(--text-muted);">(<?= $p['bunga_persen'] ?>%)</small></div>
-                <?php if (!empty($p['asuransi']) && (float)$p['asuransi'] > 0): ?>
-                  <div style="font-size:0.68rem; color:#15803d; font-weight:600;">Asur: <?= nominal($p['asuransi']) ?></div>
-                <?php endif; ?>
-              </td>
-              <td class="table-amount" style="white-space: nowrap;">
-                <div class="text-blue" style="font-weight: 700;"><?= nominal($p['total_angsuran_bulanan']) ?></div>
-                <small style="color:var(--text-muted); font-size:0.68rem; display:block; line-height: 1.25; text-align: right;">
-                  P: <?= nominal($p['angsuran_pokok']) ?> | B: <?= nominal($p['angsuran_bunga']) ?>
-                </small>
-              </td>
-              <td class="table-amount <?= $sisaPokok < 0 ? 'text-red' : ($isLunas ? 'text-green' : 'text-red') ?>" style="white-space: nowrap; font-weight: 700;">
-                <?= nominal($sisaPokok) ?>
-              </td>
-              <td style="text-align: center;">
-                <?php if ($isLunas): ?>
-                  <span class="badge badge-success" style="font-size: 0.7rem; padding: 2px 6px;">Lunas</span>
-                <?php else: ?>
-                  <span class="badge badge-warning" style="font-size: 0.7rem; padding: 2px 6px;">Berjalan</span>
-                <?php endif; ?>
-              </td>
-              <?php if ($canEditSp): ?>
-              <td class="no-print" style="white-space: nowrap; text-align: center;">
-                <div style="display: inline-flex; gap: 3px; align-items: center; justify-content: center;">
-                  <?php if (!$isLunas): ?>
-                    <a href="angsuran.php?pinjaman_id=<?= $p['id'] ?>" class="btn btn-secondary btn-sm" style="padding: 3px 6px; font-size: 0.72rem;" title="Catat Angsuran" onclick="event.stopPropagation();">
-                      Bayar
-                    </a>
-                  <?php endif; ?>
-                  <button type="button" class="btn btn-outline btn-sm btn-act-edit" onclick='event.stopPropagation(); openEditPinjaman(<?= json_encode([
-                    "id" => $p["id"],
-                    "anggota_id" => $p["anggota_id"],
-                    "no_pinjaman" => $p["no_pinjaman"],
-                    "nama_anggota" => $p["nama_anggota"],
-                    "no_anggota" => $p["no_anggota"],
-                    "jumlah_pinjaman" => (float)$p["jumlah_pinjaman"],
-                    "jumlah_formatted" => number_format((float)$p["jumlah_pinjaman"], 0, ',', '.'),
-                    "lama_bulan" => (int)$p["lama_bulan"],
-                    "bunga_persen" => (float)$p["bunga_persen"],
-                    "asuransi" => (float)$p["asuransi"],
-                    "asuransi_formatted" => number_format((float)$p["asuransi"], 0, ',', '.'),
-                    "tanggal_pengajuan" => date("d/m/Y", strtotime($p["tanggal_pengajuan"])),
-                    "tanggal_pengajuan_ymd" => $p["tanggal_pengajuan"],
-                    "tanggal_pencairan" => date("d/m/Y", strtotime($p["tanggal_pencairan"] ?? $p["tanggal_pengajuan"])),
-                    "tanggal_pencairan_ymd" => ($p["tanggal_pencairan"] ?? $p["tanggal_pengajuan"]),
-                    "status" => $p["status"],
-                    "keterangan" => $p["keterangan"] ?? ""
-                  ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Edit Pinjaman"><svg class="ico"><use href="#i-edit"/></svg></button>
-                  <button type="button" class="btn btn-outline btn-sm btn-act-del" onclick="event.stopPropagation(); openHapusPinjaman(<?= $p['id'] ?>, '<?= htmlspecialchars(addslashes($p['no_pinjaman'])) ?>', '<?= htmlspecialchars(addslashes($p['nama_anggota'])) ?>')" title="Hapus Pinjaman"><svg class="ico"><use href="#i-del"/></svg></button>
-                </div>
-              </td>
-              <?php endif; ?>
-            </tr>
-          <?php endforeach; ?>
           <tr id="pinjamanFilterEmptyRow" style="display: none;">
             <td colspan="<?= $canEditSp ? 9 : 8 ?>" style="text-align:center; padding:28px; color:var(--text-subtle);">Tidak ada pinjaman yang cocok dengan filter / pencarian.</td>
           </tr>
@@ -772,11 +690,12 @@ require_once __DIR__ . '/header.php';
         <div class="modal-grid-2-fixed">
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Jumlah / Plafon Pinjaman (Rp) *</label>
-            <input type="text" id="calc_jumlah_pinjaman" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); updateLoanEstimasi();" required style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <input type="text" id="calc_jumlah_pinjaman" name="jumlah_pinjaman" class="form-control" value="Rp 5.000.000" oninput="formatRupiahInput(this); autoHitungAsuransiPinj(false); updateLoanEstimasi();" required style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
           </div>
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Asuransi Pinjaman (Rp)</label>
-            <input type="text" id="calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="formatRupiahInput(this); updateLoanEstimasi();" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <input type="text" id="calc_asuransi" name="asuransi" class="form-control" value="Rp 0" oninput="pinjAsuransiManual = true; formatRupiahInput(this); updateLoanEstimasi();" style="font-weight: 700; color: var(--secondary); padding: 7px 10px;">
+            <small id="pinj_asuransi_hint" style="display: block; font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">Otomatis sesuai usia &amp; tenor (dapat diubah manual)</small>
           </div>
         </div>
 
@@ -784,13 +703,18 @@ require_once __DIR__ . '/header.php';
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Jangka Waktu (Tenor) *</label>
             <div style="position: relative; display: flex; align-items: center;">
-              <input type="number" id="calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="updateLoanEstimasi();" onchange="updateLoanEstimasi();" required style="padding: 7px 56px 7px 10px; font-weight: 700;">
+              <input type="number" id="calc_tenor" name="lama_bulan" class="form-control" value="12" min="1" max="120" oninput="autoHitungAsuransiPinj(false); updateLoanEstimasi();" onchange="autoHitungAsuransiPinj(false); updateLoanEstimasi();" required style="padding: 7px 56px 7px 10px; font-weight: 700;">
               <span style="position: absolute; right: 10px; font-size: 0.8rem; font-weight: 600; color: var(--text-muted); pointer-events: none;">Bulan</span>
             </div>
           </div>
           <div class="form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Bunga Pinjaman (% / Bulan) *</label>
-            <input type="number" id="calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" oninput="updateLoanEstimasi();" required style="font-weight: 700; padding: 7px 10px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="number" id="calc_bunga" name="bunga_persen" class="form-control" value="0.8" step="0.1" readonly oninput="updateLoanEstimasi();" required style="font-weight: 700; padding: 7px 10px; background: #f1f5f9; color: #475569;">
+              <button type="button" id="btnUnlockPinjBunga" class="btn btn-secondary btn-sm" onclick="toggleUnlockPinjBunga('calc_bunga', this)" title="Buka kunci agar bisa mengubah bunga" style="padding: 7px 9px; white-space: nowrap; flex-shrink: 0; font-size: 0.74rem;">
+                🔒 Buka
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1035,7 +959,70 @@ window.updateLoanEstimasi = function() {
   if (elKembali) elKembali.textContent = formatRp(totalPengembalian);
 };
 
-const PINJ_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama']], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const PINJ_ANGGOTA_AKTIF = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama'],'dob'=>$a['tanggal_lahir'] ?? ''], $daftarAnggota), JSON_UNESCAPED_UNICODE) ?>;
+const PINJ_TARIF_ASURANSI = <?= json_encode(get_tarif_asuransi(), JSON_UNESCAPED_UNICODE) ?>;
+let pinjSelectedDob = '';
+let pinjAsuransiManual = false;
+
+window.toggleUnlockPinjBunga = function(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const isLocked = inp.hasAttribute('readonly');
+  if (isLocked) {
+    inp.removeAttribute('readonly');
+    inp.style.background = '#ffffff';
+    inp.style.color = 'var(--secondary)';
+    inp.focus();
+    inp.select();
+    if (btn) btn.innerHTML = '🔓 Kunci';
+  } else {
+    inp.setAttribute('readonly', 'readonly');
+    inp.style.background = '#f1f5f9';
+    inp.style.color = '#475569';
+    if (btn) btn.innerHTML = '🔒 Buka';
+  }
+};
+
+function hitungUsiaDariDobPinj(dobStr) {
+  if (!dobStr) return null;
+  const d = new Date(dobStr + 'T00:00:00');
+  if (isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+  return Math.max(0, age);
+}
+
+window.autoHitungAsuransiPinj = function(forceAuto) {
+  if (forceAuto) pinjAsuransiManual = false;
+  if (pinjAsuransiManual) return;
+  const asurInp = document.getElementById('calc_asuransi');
+  const hintEl = document.getElementById('pinj_asuransi_hint');
+  if (!asurInp) return;
+
+  const plafon = parseFloat((document.getElementById('calc_jumlah_pinjaman')?.value || '').replace(/[^0-9]/g, '')) || 0;
+  const tenor = parseInt(document.getElementById('calc_tenor')?.value || '0', 10) || 0;
+  const usia = hitungUsiaDariDobPinj(pinjSelectedDob);
+
+  if (usia === null) {
+    if (hintEl) hintEl.textContent = pinjSelectedDob === '' && document.getElementById('hidden_anggota_id')?.value
+      ? 'Tanggal lahir anggota belum diisi — silakan isi asuransi manual'
+      : 'Otomatis sesuai usia & tenor (dapat diubah manual)';
+    return;
+  }
+  if (plafon <= 0 || tenor <= 0 || !PINJ_TARIF_ASURANSI.length) return;
+
+  const sem = Math.max(1, Math.min(6, Math.ceil(tenor / 6)));
+  let row = PINJ_TARIF_ASURANSI.find(r => usia >= Number(r.usia_min) && (r.usia_max === null || r.usia_max === '' || usia <= Number(r.usia_max)));
+  if (!row) row = (usia < Number(PINJ_TARIF_ASURANSI[0].usia_min)) ? PINJ_TARIF_ASURANSI[0] : PINJ_TARIF_ASURANSI[PINJ_TARIF_ASURANSI.length - 1];
+  const persen = parseFloat((row.sem && (row.sem[sem] ?? row.sem[String(sem)])) || 0);
+  const nomAsur = Math.round(plafon * (persen / 100));
+  asurInp.value = 'Rp ' + nomAsur.toLocaleString('id-ID');
+  if (hintEl) {
+    hintEl.innerHTML = 'Otomatis: Usia <strong>' + usia + ' thn</strong> &bull; Sem. ' + sem + ' &bull; Tarif <strong>' + persen.toString().replace('.', ',') + '%</strong>';
+  }
+};
 const PINJ_SEMUA_ANGGOTA = <?= json_encode(array_map(fn($a) => ['id'=>(int)$a['id'],'no'=>$a['no_anggota'],'nama'=>$a['nama']], $semuaAnggotaPinj), JSON_UNESCAPED_UNICODE) ?>;
 const PINJ_ALL_CONTRACTS = <?= json_encode(array_map(fn($p) => [
   'id'=>(int)$p['id'], 'no'=>$p['no_pinjaman'], 'nama'=>$p['nama_anggota'],
@@ -1081,12 +1068,18 @@ document.addEventListener('DOMContentLoaded', function() {
         const txt = document.getElementById('anggotaTriggerText');
         if (it) {
           hid.value = it.id;
+          pinjSelectedDob = it.dob || '';
           txt.innerHTML = '<strong>' + it.no + '</strong> - ' + it.nama;
           txt.style.color = 'var(--secondary)';
+          autoHitungAsuransiPinj(true);
+          updateLoanEstimasi();
         } else {
           hid.value = '';
+          pinjSelectedDob = '';
           txt.textContent = '-- Cari & Pilih Anggota Peminjam --';
           txt.style.color = 'var(--text-muted)';
+          autoHitungAsuransiPinj(true);
+          updateLoanEstimasi();
         }
       }
     });
@@ -1358,11 +1351,63 @@ function renderDetailPinjamanModal(d) {
   openModal('modalDetailPinjaman');
 }
 
+<?php
+$pinjTableRows = [];
+foreach ($listPinjaman as $p) {
+    $sisaPokok = (float)$p['jumlah_pinjaman'] - (float)$p['pokok_dibayar'];
+    $isLunas = ($sisaPokok <= 0) || ($p['status'] === 'lunas');
+    $tglCairYmd = $p['tanggal_pencairan'] ?? $p['tanggal_pengajuan'];
+    $pinjTableRows[] = [
+        'id'   => (int)$p['id'],
+        'aid'  => (int)$p['anggota_id'],
+        'np'   => $p['no_pinjaman'],
+        'nm'   => $p['nama_anggota'],
+        'na'   => $p['no_anggota'] ?? '-',
+        'tc'   => date('d/m/Y', strtotime($tglCairYmd)),
+        'tcy'  => $tglCairYmd,
+        'tp'   => date('d/m/Y', strtotime($p['tanggal_pengajuan'])),
+        'tpy'  => $p['tanggal_pengajuan'],
+        'pl'   => round((float)$p['jumlah_pinjaman']),
+        'lb'   => (int)$p['lama_bulan'],
+        'bp'   => (float)$p['bunga_persen'],
+        'as'   => round((float)$p['asuransi']),
+        'cc'   => round((float)$p['total_angsuran_bulanan']),
+        'ap'   => round((float)$p['angsuran_pokok']),
+        'ab'   => round((float)$p['angsuran_bunga']),
+        'ss'   => round($sisaPokok),
+        'st'   => $p['status'],
+        'ln'   => $isLunas ? 1 : 0,
+        'sl'   => $isLunas ? 'Lunas' : 'Berjalan',
+        'kt'   => $p['keterangan'] ?? ''
+    ];
+}
+?>
+const PINJ_TABLE_DATA = <?= json_encode($pinjTableRows, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
+const PINJ_TABLE_MAP = new Map(PINJ_TABLE_DATA.map(r => [r.id, r]));
+const PINJ_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
+
+window.openEditPinjamanById = function(id) {
+  const r = PINJ_TABLE_MAP.get(id);
+  if (!r) return;
+  const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');
+  openEditPinjaman({
+    id: r.id, anggota_id: r.aid, no_pinjaman: r.np, nama_anggota: r.nm, no_anggota: r.na,
+    jumlah_pinjaman: r.pl, jumlah_formatted: fmtN(r.pl), lama_bulan: r.lb, bunga_persen: r.bp,
+    asuransi: r.as, asuransi_formatted: fmtN(r.as),
+    tanggal_pengajuan: r.tp, tanggal_pengajuan_ymd: r.tpy,
+    tanggal_pencairan: r.tc, tanggal_pencairan_ymd: r.tcy,
+    status: r.st, keterangan: r.kt
+  });
+};
+
 document.addEventListener('DOMContentLoaded', function() {
-  if (typeof initExcelTableFilter === 'function') {
+  if (typeof initExcelTableFilter === 'function' && PINJ_TABLE_DATA.length) {
+    const escH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');
     initExcelTableFilter({
       tableId: 'tablePinjaman',
-      rowSelector: 'tr[data-excel-row]',
+      data: PINJ_TABLE_DATA,
+      chunkSize: 100,
       emptyRowId: 'pinjamanFilterEmptyRow',
       quickSearchId: 'pinjamanQuickSearch',
       visibleCountId: 'pinjamanVisibleCount',
@@ -1375,6 +1420,20 @@ document.addEventListener('DOMContentLoaded', function() {
         plafon: { label: 'Plafon Pinjaman', type: 'number' },
         sisa: { label: 'Sisa Pinjaman', type: 'number' },
         status: { label: 'Status', type: 'text' }
+      },
+      getColVal: (r, col) => col === 'no_pinjaman' ? r.np : (col === 'nama' ? r.nm : (col === 'tgl_cair' ? r.tc : (col === 'plafon' ? String(r.pl) : (col === 'sisa' ? String(r.ss) : r.sl)))),
+      getDateYmd: (r) => r.tcy,
+      getSearchText: (r) => `${r.np} ${r.nm} ${r.na} ${r.tc} ${r.pl} ${r.ss} ${r.sl} ${r.kt}`,
+      renderRow: (r) => {
+        const asurHtml = r.as > 0 ? `<div style="font-size:0.68rem;color:#15803d;font-weight:600;">Asur: ${fmtN(r.as)}</div>` : '';
+        const sisaCls = r.ss < 0 ? 'text-red' : (r.ln ? 'text-green' : 'text-red');
+        const stBadge = r.ln ? '<span class="badge badge-success" style="font-size:0.7rem;padding:2px 6px;">Lunas</span>' : '<span class="badge badge-warning" style="font-size:0.7rem;padding:2px 6px;">Berjalan</span>';
+        let actTd = '';
+        if (PINJ_CAN_EDIT) {
+          const bayarBtn = !r.ln ? `<a href="angsuran.php?pinjaman_id=${r.id}" class="btn btn-secondary btn-sm" style="padding:3px 6px;font-size:0.72rem;" title="Catat Angsuran" onclick="event.stopPropagation();">Bayar</a>` : '';
+          actTd = `<td class="no-print" style="white-space:nowrap;text-align:center;"><div style="display:inline-flex;gap:3px;align-items:center;justify-content:center;">${bayarBtn}<button type="button" class="btn btn-outline btn-sm btn-act-edit" onclick="event.stopPropagation();openEditPinjamanById(${r.id})" title="Edit Pinjaman"><svg class="ico"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-outline btn-sm btn-act-del" onclick="event.stopPropagation();openHapusPinjaman(${r.id},'${escH(r.np).replace(/'/g,"\\'")}','${escH(r.nm).replace(/'/g,"\\'")}')" title="Hapus Pinjaman"><svg class="ico"><use href="#i-del"/></svg></button></div></td>`;
+        }
+        return `<tr class="loan-row-clickable" data-excel-row onclick="openDetailPinjaman(${r.id})" style="cursor:pointer;" title="Klik baris untuk melihat detail rincian pembayaran pinjaman ${escH(r.np)}"><td style="white-space:nowrap;"><span class="badge badge-info" style="font-weight:700;font-size:0.72rem;padding:2px 5px;cursor:pointer;">${escH(r.np)}</span></td><td class="col-nama-pinj" style="font-weight:600;color:var(--secondary);" title="${escH(r.nm)}">${escH(r.nm)}</td><td style="white-space:nowrap;">${r.tc}</td><td class="table-amount" style="white-space:nowrap;">${fmtN(r.pl)}</td><td style="white-space:nowrap;"><div><strong>${r.lb} Bln</strong> <small style="color:var(--text-muted);">(${r.bp}%)</small></div>${asurHtml}</td><td class="table-amount" style="white-space:nowrap;"><div class="text-blue" style="font-weight:700;">${fmtN(r.cc)}</div><small style="color:var(--text-muted);font-size:0.68rem;display:block;line-height:1.25;text-align:right;">P: ${fmtN(r.ap)} | B: ${fmtN(r.ab)}</small></td><td class="table-amount ${sisaCls}" style="white-space:nowrap;font-weight:700;">${fmtN(r.ss)}</td><td style="text-align:center;">${stBadge}</td>${actTd}</tr>`;
       }
     });
   }
