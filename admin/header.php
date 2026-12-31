@@ -39,7 +39,12 @@ $activePage = $activePage ?? 'dashboard';
   }
   </script>
 </head>
-<body<?= !empty($autoHideSidebar) ? ' class="sidebar-autohide"' : '' ?>>
+<?php
+$bodyClasses = [];
+if (!empty($autoHideSidebar)) $bodyClasses[] = 'sidebar-autohide';
+if (stripos($_SERVER['HTTP_USER_AGENT'] ?? '', 'GatraAdminApp') !== false) $bodyClasses[] = 'android-admin-app';
+?>
+<body<?= !empty($bodyClasses) ? ' class="' . implode(' ', $bodyClasses) . '"' : '' ?>>
 
 <!-- Shared SVG Icon Sprite (menghindari ribuan duplikasi path SVG di tabel besar) -->
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none;" aria-hidden="true">
@@ -158,7 +163,7 @@ $activePage = $activePage ?? 'dashboard';
 
       <a href="laporan.php?tab=pembagian_shu" class="nav-link <?= ($activePage === 'laporan' && ($activeTab ?? ($tab ?? '')) === 'pembagian_shu') ? 'active' : '' ?>">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z"/></svg>
-        <span>Pembagian SHU</span>
+        <span>Perubahan Ekuitas</span>
       </a>
 
       <div class="nav-section-title">Konfigurasi</div>

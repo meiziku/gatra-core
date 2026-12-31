@@ -19,7 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $nik = trim($_POST['nik'] ?? '');
     $no_telp = trim($_POST['no_telp'] ?? '');
     $alamat = trim($_POST['alamat'] ?? '');
-    $pekerjaan = in_array($_POST['pekerjaan'] ?? '', ['ASN', 'NON ASN']) ? $_POST['pekerjaan'] : 'NON ASN';
+    $pekerjaan = normalize_pekerjaan($_POST['pekerjaan'] ?? '');
     $tanggal_bergabung = !empty($_POST['tanggal_bergabung']) ? $_POST['tanggal_bergabung'] : date('Y-m-d');
     $tanggal_lahir = !empty($_POST['tanggal_lahir']) ? trim($_POST['tanggal_lahir']) : null;
     
@@ -66,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $nik = trim($_POST['nik'] ?? '');
     $no_telp = trim($_POST['no_telp'] ?? '');
     $alamat = trim($_POST['alamat'] ?? '');
-    $pekerjaan = in_array($_POST['pekerjaan'] ?? '', ['ASN', 'NON ASN']) ? $_POST['pekerjaan'] : 'NON ASN';
+    $pekerjaan = normalize_pekerjaan($_POST['pekerjaan'] ?? '');
     $tanggal_bergabung = !empty($_POST['tanggal_bergabung']) ? $_POST['tanggal_bergabung'] : date('Y-m-d');
     $tanggal_lahir = !empty($_POST['tanggal_lahir']) ? trim($_POST['tanggal_lahir']) : null;
     $status = ($_POST['status'] ?? 'aktif') === 'nonaktif' ? 'nonaktif' : 'aktif';
@@ -302,7 +302,7 @@ require_once __DIR__ . '/header.php';
         <?php else: ?>
           <?php foreach ($listAnggota as $ag):
             $stLabel = ($ag['status'] === 'aktif') ? 'Aktif' : 'Tidak Aktif';
-            $pkLabel = ($ag['pekerjaan'] ?: 'NON ASN');
+            $pkLabel = normalize_pekerjaan($ag['pekerjaan'] ?? '');
             $tglDmy = date('d/m/Y', strtotime($ag['tanggal_bergabung']));
           ?>
             <tr data-excel-row data-id="<?= (int)$ag['id'] ?>"
@@ -316,7 +316,7 @@ require_once __DIR__ . '/header.php';
               <td class="fw-7 c-sec nw"><?= htmlspecialchars($ag['nama']) ?></td>
               <td class="nw" style="font-family:monospace;font-size:.76rem"><?= htmlspecialchars($ag['nik'] ?: '-') ?></td>
               <td class="nw" style="font-size:.76rem"><?= !empty($ag['tanggal_lahir']) ? date('d/m/Y', strtotime($ag['tanggal_lahir'])) : '<span style="color:var(--text-subtle)">-</span>' ?></td>
-              <td class="nw"><span class="badge <?= ($pkLabel === 'ASN') ? 'badge-primary' : 'badge-neutral' ?>"<?= ($pkLabel === 'ASN') ? ' style="background:#dbeafe;color:#1e40af"' : '' ?>><?= htmlspecialchars($pkLabel) ?></span></td>
+              <td class="nw"><span class="badge <?= badge_pekerjaan_class($pkLabel) ?>"><?= htmlspecialchars($pkLabel) ?></span></td>
               <td class="nw"><?= htmlspecialchars($ag['no_telp'] ?: '-') ?></td>
               <td class="nw c-mut" style="font-size:.75rem;max-width:180px;overflow:hidden;text-overflow:ellipsis" title="<?= htmlspecialchars($ag['alamat'] ?: '-') ?>"><?= htmlspecialchars($ag['alamat'] ?: '-') ?></td>
               <td class="nw"><?= $tglDmy ?></td>
@@ -383,11 +383,12 @@ require_once __DIR__ . '/header.php';
             <input type="text" name="no_telp" class="form-control" placeholder="Contoh: 08123456789">
           </div>
           <div class="form-col form-group">
-            <!-- Kolom pekerjaan berbentuk dropdown (ASN atau NON ASN) -->
+            <!-- Kolom pekerjaan berbentuk dropdown (ASN, PW, atau NON) -->
             <label class="form-label">Pekerjaan *</label>
             <select name="pekerjaan" class="form-control" required>
               <option value="ASN">ASN</option>
-              <option value="NON ASN" selected>NON ASN</option>
+              <option value="PW">PW</option>
+              <option value="NON" selected>NON</option>
             </select>
           </div>
         </div>
@@ -457,7 +458,8 @@ require_once __DIR__ . '/header.php';
             <label class="form-label">Pekerjaan *</label>
             <select name="pekerjaan" id="edit_pekerjaan" class="form-control" required>
               <option value="ASN">ASN</option>
-              <option value="NON ASN">NON ASN</option>
+              <option value="PW">PW</option>
+              <option value="NON">NON</option>
             </select>
           </div>
         </div>
@@ -657,13 +659,10 @@ function openEditModal(ag) {
   document.getElementById('edit_nik').value = ag.nik || '';
   document.getElementById('edit_no_telp').value = ag.no_telp || '';
   
-  // Pekerjaan ASN / NON ASN
+  // Pekerjaan ASN / PW / NON
   const selPekerjaan = document.getElementById('edit_pekerjaan');
-  if (ag.pekerjaan === 'ASN') {
-    selPekerjaan.value = 'ASN';
-  } else {
-    selPekerjaan.value = 'NON ASN';
-  }
+  const pkNorm = (ag.pekerjaan || '').toUpperCase().trim();
+  selPekerjaan.value = (pkNorm === 'ASN' || pkNorm === 'PW') ? pkNorm : 'NON';
   
   document.getElementById('edit_alamat').value = ag.alamat || '';
   document.getElementById('edit_tanggal_lahir').value = ag.tanggal_lahir || '';

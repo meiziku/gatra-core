@@ -27,7 +27,7 @@ $validTabs = [
     'laporan_hasil_usaha' => 'Laporan Hasil Usaha',
     'neraca'              => 'Neraca',
     'rekap_shu'           => 'Rekap SHU',
-    'pembagian_shu'       => 'Laporan Pembagian SHU'
+    'pembagian_shu'       => 'Perubahan Ekuitas'
 ];
 
 $rawTab = $_GET['tab'] ?? 'simpanan_wajib';
@@ -541,9 +541,10 @@ foreach ($stmtNerBkTipe->fetchAll(PDO::FETCH_ASSOC) as $nb) {
 
 $stmtBkKatNet = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal <= ?");
 $stmtBkKatNetTahun = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal BETWEEN ? AND ?");
-$stmtBkKatKontra = $db->prepare("SELECT COALESCE(SUM(ABS(kas_masuk - kas_keluar)), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+$stmtBkKatKontra = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
 $stmtBkKatAT = $db->prepare("SELECT COALESCE(SUM(kas_keluar - kas_masuk), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
 $shuPindahanSebelum = get_shu_pindahan_sebelum($tahunBuku);
+$penyusutanPindahanSebelum = get_penyusutan_pindahan_sebelum($tahunBuku);
 
 foreach ($neracaConfig as $grpKey => $grp) {
     $grpItems = [];
@@ -578,10 +579,10 @@ foreach ($neracaConfig as $grpKey => $grp) {
         } elseif ($grpKey === 'A2') {
             if ($isKontra) {
                 $stmtBkKatKontra->execute([$likeKode, $nama, $tglSelesai]);
-                $saldoReal = abs($saldoAwal) + (float)$stmtBkKatKontra->fetchColumn();
+                $saldoReal = abs($saldoAwal) + (float)$stmtBkKatKontra->fetchColumn() - $penyusutanPindahanSebelum;
             } else {
                 $stmtBkKatAT->execute([$likeKode, $nama, $tglSelesai]);
-                $saldoReal = $saldoAwal + (float)$stmtBkKatAT->fetchColumn();
+                $saldoReal = $saldoAwal + (float)$stmtBkKatAT->fetchColumn() - $penyusutanPindahanSebelum;
             }
         } elseif ($grpKey === 'B1') {
             if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
@@ -632,8 +633,8 @@ foreach ($neracaConfig as $grpKey => $grp) {
             $grpSubtotal += $saldoReal;
         } elseif ($grpKey === 'A2') {
             if ($isKontra) {
-                $totalAktivaNeraca -= abs($saldoReal);
-                $grpSubtotal -= abs($saldoReal);
+                $totalAktivaNeraca -= $saldoReal;
+                $grpSubtotal -= $saldoReal;
             } else {
                 $totalAktivaNeraca += $saldoReal;
                 $grpSubtotal += $saldoReal;
@@ -696,6 +697,367 @@ foreach ($shuListConfig as $pos) {
 }
 } // End if tab needs pembagian_shu
 
+// E2. PERUBAHAN EKUITAS / MUTASI POS NERACA (SELURUH AKTIVA & PASIVA)
+$ekuitasGroups = [];
+$totEkAktiva = ['awal' => 0.0, 'tambah' => 0.0, 'kurang' => 0.0, 'akhir' => 0.0];
+$totEkPasiva = ['awal' => 0.0, 'tambah' => 0.0, 'kurang' => 0.0, 'akhir' => 0.0];
+
+if ($tab === 'pembagian_shu') {
+    $tglAwalEk = sprintf('%04d-01-01', $tahunBuku);
+    $rawNerEk = get_setting('neraca_saldo');
+    $nerEkCfg = $rawNerEk ? json_decode($rawNerEk, true) : [];
+    if (!is_array($nerEkCfg) || empty($nerEkCfg)) {
+        $nerEkCfg = [
+            'A1' => [
+                'nama_kategori' => 'A.1. Aset Lancar',
+                'items' => [
+                    ['kode' => 'A.1.1', 'nama' => 'Kas Simpan Pinjam', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'A.1.2', 'nama' => 'Kas Pusat', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'A.1.3', 'nama' => 'Kas Bank', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'A.1.4', 'nama' => 'Kas Toko', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'A.1.5', 'nama' => 'Piutang Pinjaman Anggota', 'saldo' => 0, 'is_kontra' => false],
+                ]
+            ],
+            'A2' => [
+                'nama_kategori' => 'A.2. Aset Tetap',
+                'items' => [
+                    ['kode' => 'A.2.1', 'nama' => 'Inventaris', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'A.2.2', 'nama' => 'Akumulasi Penyusutan Inventaris', 'saldo' => 0, 'is_kontra' => true],
+                ]
+            ],
+            'B1' => [
+                'nama_kategori' => 'B.1. Kewajiban Lancar',
+                'items' => [
+                    ['kode' => 'B.1.1', 'nama' => 'Beban yang akan dibayar', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.1.2', 'nama' => 'Manasuka', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.1.3', 'nama' => 'Simpanan Pendidikan', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.1.4', 'nama' => 'Jasa Simpanan Pendidikan', 'saldo' => 0, 'is_kontra' => false],
+                ]
+            ],
+            'B2' => [
+                'nama_kategori' => 'B.2. Dana',
+                'items' => [
+                    ['kode' => 'B.2.1', 'nama' => 'Pendidikan', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.2.2', 'nama' => 'Pengurus', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.2.3', 'nama' => 'Kesejahteraan Pegawai', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.2.4', 'nama' => 'Sosial', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.2.5', 'nama' => 'Pemdaker', 'saldo' => 0, 'is_kontra' => false],
+                ]
+            ],
+            'B3' => [
+                'nama_kategori' => 'B.3. Ekuitas/Modal',
+                'items' => [
+                    ['kode' => 'B.3.1', 'nama' => 'Simpanan Pokok', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.3.2', 'nama' => 'Simpanan Wajib', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.3.3', 'nama' => 'Cadangan Modal', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.3.4', 'nama' => 'Dana Asuransi', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.3.5', 'nama' => 'Seragam', 'saldo' => 0, 'is_kontra' => false],
+                ]
+            ],
+            'B4' => [
+                'nama_kategori' => 'B.4. SHU',
+                'items' => [
+                    ['kode' => 'B.4.1', 'nama' => 'SHU Tahun Sebelumnya', 'saldo' => 0, 'is_kontra' => false],
+                    ['kode' => 'B.4.2', 'nama' => 'SHU Tahun Berjalan', 'saldo' => 0, 'is_kontra' => false],
+                ]
+            ]
+        ];
+    }
+
+    // 1. Simpanan (Pokok, Wajib, Manasuka): Awal, Tambah (setor), Kurang (tarik)
+    $stEkSimp = $db->prepare("
+        SELECT jenis_simpanan,
+               COALESCE(SUM(CASE WHEN tanggal < ? THEN (CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) ELSE 0 END), 0) AS awal_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? AND tipe_transaksi='setor' THEN nominal ELSE 0 END), 0) AS tambah_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? AND tipe_transaksi='tarik' THEN nominal ELSE 0 END), 0) AS kurang_val
+        FROM simpanan
+        WHERE tanggal <= ?
+        GROUP BY jenis_simpanan
+    ");
+    $stEkSimp->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $tglSelesai]);
+    $ekSimp = [
+        'pokok'    => ['a'=>0.0,'t'=>0.0,'k'=>0.0],
+        'wajib'    => ['a'=>0.0,'t'=>0.0,'k'=>0.0],
+        'manasuka' => ['a'=>0.0,'t'=>0.0,'k'=>0.0],
+        'all'      => ['a'=>0.0,'t'=>0.0,'k'=>0.0]
+    ];
+    foreach ($stEkSimp->fetchAll(PDO::FETCH_ASSOC) as $es) {
+        $a = (float)$es['awal_val']; $t = (float)$es['tambah_val']; $k = (float)$es['kurang_val'];
+        $ekSimp['all']['a'] += $a; $ekSimp['all']['t'] += $t; $ekSimp['all']['k'] += $k;
+        $j = $es['jenis_simpanan'];
+        if ($j === 'pokok' || $j === 'wajib') {
+            $ekSimp[$j]['a'] += $a; $ekSimp[$j]['t'] += $t; $ekSimp[$j]['k'] += $k;
+        } elseif (in_array($j, ['sukarela', 'manasuka'], true)) {
+            $ekSimp['manasuka']['a'] += $a; $ekSimp['manasuka']['t'] += $t; $ekSimp['manasuka']['k'] += $k;
+        }
+    }
+
+    // 2. Simpanan Pendidikan (dipisah pokok vs porsi jasa, serta arus kas SP)
+    $stEkSpAll = $db->prepare("
+        SELECT simpanan_pendidikan_id,
+               COALESCE(SUM(CASE WHEN tanggal_bayar < ? AND nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_awal,
+               COALESCE(SUM(CASE WHEN tanggal_bayar < ? AND nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_awal,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND nominal > 0 THEN nominal ELSE 0 END), 0) AS pos_thn,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND nominal < 0 THEN ABS(nominal) ELSE 0 END), 0) AS neg_thn
+        FROM simpanan_pendidikan_setoran
+        WHERE tanggal_bayar <= ?
+        GROUP BY simpanan_pendidikan_id
+    ");
+    $stEkSpAll->execute([$tglAwalEk, $tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $tglSelesai]);
+    $ekSpKas = ['a' => 0.0, 't' => 0.0, 'k' => 0.0];
+    $ekSpPokok = ['a' => 0.0, 't' => 0.0, 'k' => 0.0];
+    $ekSpJasaOut = ['a' => 0.0, 'k' => 0.0];
+    foreach ($stEkSpAll->fetchAll(PDO::FETCH_ASSOC) as $spd) {
+        $pa = (float)$spd['pos_awal']; $na = (float)$spd['neg_awal'];
+        $pt = (float)$spd['pos_thn'];  $nt = (float)$spd['neg_thn'];
+        $ekSpKas['a'] += ($pa - $na);
+        $ekSpKas['t'] += $pt;
+        $ekSpKas['k'] += $nt;
+
+        $pokokAwalRec = max(0.0, $pa - $na);
+        $jasaOutAwalRec = max(0.0, $na - $pa);
+        $pokokAkhirRec = max(0.0, ($pa + $pt) - ($na + $nt));
+        $jasaOutAkhirRec = max(0.0, ($na + $nt) - ($pa + $pt));
+
+        $ekSpPokok['a'] += $pokokAwalRec;
+        $ekSpPokok['t'] += $pt;
+        $ekSpPokok['k'] += max(0.0, ($pokokAwalRec + $pt) - $pokokAkhirRec);
+        $ekSpJasaOut['a'] += $jasaOutAwalRec;
+        $ekSpJasaOut['k'] += max(0.0, $jasaOutAkhirRec - $jasaOutAwalRec);
+    }
+
+    // 3. Pinjaman & Asuransi
+    $stEkPinj = $db->prepare("
+        SELECT COALESCE(SUM(CASE WHEN tanggal_pencairan < ? THEN jumlah_pinjaman ELSE 0 END), 0) AS cair_awal,
+               COALESCE(SUM(CASE WHEN tanggal_pencairan BETWEEN ? AND ? THEN jumlah_pinjaman ELSE 0 END), 0) AS cair_thn,
+               COALESCE(SUM(CASE WHEN tanggal_pencairan < ? THEN asuransi ELSE 0 END), 0) AS asur_awal,
+               COALESCE(SUM(CASE WHEN tanggal_pencairan BETWEEN ? AND ? THEN asuransi ELSE 0 END), 0) AS asur_thn
+        FROM pinjaman
+        WHERE tanggal_pencairan <= ? AND status IN ('berjalan', 'lunas')
+    ");
+    $stEkPinj->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglAwalEk, $tglSelesai, $tglSelesai]);
+    $ekPinjRow = $stEkPinj->fetch(PDO::FETCH_ASSOC);
+    $ekCairAwal = (float)($ekPinjRow['cair_awal'] ?? 0);
+    $ekCairThn  = (float)($ekPinjRow['cair_thn'] ?? 0);
+    $ekAsurAwal = (float)($ekPinjRow['asur_awal'] ?? 0);
+    $ekAsurThn  = (float)($ekPinjRow['asur_thn'] ?? 0);
+
+    // 4. Angsuran (total bayar untuk Kas SP, pokok untuk Piutang)
+    $stEkAngs = $db->prepare("
+        SELECT COALESCE(SUM(CASE WHEN tanggal_bayar < ? THEN jumlah_bayar ELSE 0 END), 0) AS bayar_awal,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND jumlah_bayar > 0 THEN jumlah_bayar ELSE 0 END), 0) AS bayar_in,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND jumlah_bayar < 0 THEN ABS(jumlah_bayar) ELSE 0 END), 0) AS bayar_out,
+               COALESCE(SUM(CASE WHEN tanggal_bayar < ? THEN angsuran_pokok ELSE 0 END), 0) AS pokok_awal,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND angsuran_pokok > 0 THEN angsuran_pokok ELSE 0 END), 0) AS pokok_in,
+               COALESCE(SUM(CASE WHEN tanggal_bayar BETWEEN ? AND ? AND angsuran_pokok < 0 THEN ABS(angsuran_pokok) ELSE 0 END), 0) AS pokok_out
+        FROM angsuran
+        WHERE tanggal_bayar <= ?
+    ");
+    $stEkAngs->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $tglSelesai]);
+    $ekAngsRow = $stEkAngs->fetch(PDO::FETCH_ASSOC);
+
+    // 5. Buku Kas per tipe_kas
+    $stEkBkTipe = $db->prepare("
+        SELECT tipe_kas,
+               COALESCE(SUM(CASE WHEN tanggal < ? THEN (kas_masuk - kas_keluar) ELSE 0 END), 0) AS awal_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_masuk ELSE 0 END), 0) AS masuk_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_keluar ELSE 0 END), 0) AS keluar_val
+        FROM buku_kas
+        WHERE tanggal <= ?
+        GROUP BY tipe_kas
+    ");
+    $stEkBkTipe->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $tglSelesai]);
+    $ekBkTipe = [];
+    foreach ($stEkBkTipe->fetchAll(PDO::FETCH_ASSOC) as $ebt) {
+        $ekBkTipe[$ebt['tipe_kas']] = [
+            'a' => (float)$ebt['awal_val'],
+            't' => (float)$ebt['masuk_val'],
+            'k' => (float)$ebt['keluar_val']
+        ];
+    }
+
+    // 6. Buku Kas per kategori
+    $stEkBk = $db->prepare("
+        SELECT COALESCE(SUM(CASE WHEN tanggal < ? THEN (kas_masuk - kas_keluar) ELSE 0 END), 0) AS awal_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_masuk ELSE 0 END), 0) AS masuk_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_keluar ELSE 0 END), 0) AS keluar_val
+        FROM buku_kas
+        WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal <= ?
+    ");
+    $stEkBkExact = $db->prepare("
+        SELECT COALESCE(SUM(CASE WHEN tanggal < ? THEN (kas_masuk - kas_keluar) ELSE 0 END), 0) AS awal_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_masuk ELSE 0 END), 0) AS masuk_val,
+               COALESCE(SUM(CASE WHEN tanggal BETWEEN ? AND ? THEN kas_keluar ELSE 0 END), 0) AS keluar_val
+        FROM buku_kas
+        WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?
+    ");
+    $shuPindahanEk = get_shu_pindahan_sebelum($tahunBuku);
+    $penyusutanPindahanEk = get_penyusutan_pindahan_sebelum($tahunBuku);
+
+    foreach (['A1', 'A2', 'B1', 'B2', 'B3', 'B4'] as $gk) {
+        if (empty($nerEkCfg[$gk]['items'])) continue;
+        $grpRows = [];
+        $grpSub = ['awal' => 0.0, 'tambah' => 0.0, 'kurang' => 0.0, 'akhir' => 0.0];
+
+        foreach ($nerEkCfg[$gk]['items'] as $it) {
+            $kode = trim($it['kode'] ?? '');
+            $nama = trim($it['nama'] ?? '');
+            $namaLow = strtolower($nama);
+            $sAwalCfg = (float)($it['saldo'] ?? 0);
+            $isKontra = !empty($it['is_kontra']);
+            $likeKode = "%[{$kode}]%";
+            $likeNama = "%{$nama}%";
+
+            $awal = $sAwalCfg;
+            $tambah = 0.0;
+            $kurang = 0.0;
+
+            if ($gk === 'A1') {
+                if ($kode === 'A.1.1' || strpos($namaLow, 'simpan pinjam') !== false || strpos($namaLow, 'kas sp') !== false) {
+                    $bkSp = $ekBkTipe['kas_sp'] ?? ['a'=>0.0,'t'=>0.0,'k'=>0.0];
+                    $awal += $ekSimp['all']['a'] + $ekSpKas['a'] - $ekCairAwal + (float)($ekAngsRow['bayar_awal'] ?? 0) + $ekAsurAwal + $bkSp['a'];
+                    $tambah += $ekSimp['all']['t'] + $ekSpKas['t'] + (float)($ekAngsRow['bayar_in'] ?? 0) + $ekAsurThn + $bkSp['t'];
+                    $kurang += $ekSimp['all']['k'] + $ekSpKas['k'] + $ekCairThn + (float)($ekAngsRow['bayar_out'] ?? 0) + $bkSp['k'];
+                } elseif ($kode === 'A.1.2' || strpos($namaLow, 'pusat') !== false || strpos($namaLow, 'kas umum') !== false) {
+                    $bk = $ekBkTipe['kas_umum'] ?? ['a'=>0.0,'t'=>0.0,'k'=>0.0];
+                    $awal += $bk['a']; $tambah += $bk['t']; $kurang += $bk['k'];
+                } elseif ($kode === 'A.1.3' || strpos($namaLow, 'bank') !== false) {
+                    $bk = $ekBkTipe['kas_bank'] ?? ['a'=>0.0,'t'=>0.0,'k'=>0.0];
+                    $awal += $bk['a']; $tambah += $bk['t']; $kurang += $bk['k'];
+                } elseif ($kode === 'A.1.4' || strpos($namaLow, 'toko') !== false) {
+                    $bk = $ekBkTipe['kas_toko'] ?? ['a'=>0.0,'t'=>0.0,'k'=>0.0];
+                    $awal += $bk['a']; $tambah += $bk['t']; $kurang += $bk['k'];
+                } elseif ($kode === 'A.1.5' || strpos($namaLow, 'piutang') !== false) {
+                    $awal += max(0.0, $ekCairAwal - (float)($ekAngsRow['pokok_awal'] ?? 0));
+                    $tambah += $ekCairThn + (float)($ekAngsRow['pokok_out'] ?? 0);
+                    $kurang += (float)($ekAngsRow['pokok_in'] ?? 0);
+                } else {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += (float)($bkr['awal_val'] ?? 0);
+                    $tambah += (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0);
+                }
+            } elseif ($gk === 'A2') {
+                $stEkBkExact->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $nama, $tglSelesai]);
+                $bkr = $stEkBkExact->fetch(PDO::FETCH_ASSOC);
+                if ($isKontra) {
+                    // A.2.2 Akumulasi Penyusutan: Kas Masuk = tambah penyusutan, Kas Keluar = kurangi penyusutan
+                    $awal = abs($sAwalCfg) + (float)($bkr['awal_val'] ?? 0) - $penyusutanPindahanEk;
+                    $tambah = (float)($bkr['masuk_val'] ?? 0);
+                    $kurang = (float)($bkr['keluar_val'] ?? 0);
+                } else {
+                    // A.2.1 Inventaris: Kas Keluar = beli/tambah aset, Kas Masuk = jual/kurangi aset
+                    $awal = $sAwalCfg - (float)($bkr['awal_val'] ?? 0) - $penyusutanPindahanEk;
+                    $tambah = (float)($bkr['keluar_val'] ?? 0);
+                    $kurang = (float)($bkr['masuk_val'] ?? 0);
+                }
+            } elseif ($gk === 'B1') {
+                if (strpos($namaLow, 'manasuka') !== false || strpos($namaLow, 'sukarela') !== false) {
+                    $awal += $ekSimp['manasuka']['a'];
+                    $tambah += $ekSimp['manasuka']['t'];
+                    $kurang += $ekSimp['manasuka']['k'];
+                } elseif ($kode === 'B.1.4' || strpos($namaLow, 'jasa simpanan pendidikan') !== false) {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += (float)($bkr['awal_val'] ?? 0) - $ekSpJasaOut['a'];
+                    $tambah += (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0) + $ekSpJasaOut['k'];
+                } elseif ($kode === 'B.1.3' || strpos($namaLow, 'pendidikan') !== false) {
+                    $awal += $ekSpPokok['a'];
+                    $tambah += $ekSpPokok['t'];
+                    $kurang += $ekSpPokok['k'];
+                } else {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += (float)($bkr['awal_val'] ?? 0);
+                    $tambah += (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0);
+                }
+            } elseif ($gk === 'B2') {
+                $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                $awal += (float)($bkr['awal_val'] ?? 0);
+                $tambah += (float)($bkr['masuk_val'] ?? 0);
+                $kurang += (float)($bkr['keluar_val'] ?? 0);
+            } elseif ($gk === 'B3') {
+                if (strpos($namaLow, 'simpanan pokok') !== false) {
+                    $awal += $ekSimp['pokok']['a'];
+                    $tambah += $ekSimp['pokok']['t'];
+                    $kurang += $ekSimp['pokok']['k'];
+                } elseif (strpos($namaLow, 'simpanan wajib') !== false) {
+                    $awal += $ekSimp['wajib']['a'];
+                    $tambah += $ekSimp['wajib']['t'];
+                    $kurang += $ekSimp['wajib']['k'];
+                } elseif ($kode === 'B.3.4' || strpos($namaLow, 'asuransi') !== false) {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += $ekAsurAwal + (float)($bkr['awal_val'] ?? 0);
+                    $tambah += $ekAsurThn + (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0);
+                } else {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, $likeKode, $likeNama, $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += (float)($bkr['awal_val'] ?? 0);
+                    $tambah += (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0);
+                }
+            } else { // B4
+                if ($kode === 'B.4.2' || strpos($namaLow, 'tahun berjalan') !== false) {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, '%[B.4.2]%', '%Tahun Berjalan%', $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal = $sAwalCfg;
+                    $tambah = max(0.0, $shuTahunBerjalan) + (float)($bkr['masuk_val'] ?? 0);
+                    $kurang = max(0.0, -$shuTahunBerjalan) + (float)($bkr['keluar_val'] ?? 0);
+                } else {
+                    $stEkBk->execute([$tglAwalEk, $tglAwalEk, $tglSelesai, $tglAwalEk, $tglSelesai, '%[B.4.1]%', '%Tahun Sebelumnya%', $tglSelesai]);
+                    $bkr = $stEkBk->fetch(PDO::FETCH_ASSOC);
+                    $awal += $shuPindahanEk + (float)($bkr['awal_val'] ?? 0);
+                    $tambah += (float)($bkr['masuk_val'] ?? 0);
+                    $kurang += (float)($bkr['keluar_val'] ?? 0);
+                }
+            }
+
+            $akhir = $awal + $tambah - $kurang;
+            $grpRows[] = [
+                'kode'      => $kode,
+                'nama'      => $nama,
+                'is_kontra' => $isKontra,
+                'awal'      => $awal,
+                'tambah'    => $tambah,
+                'kurang'    => $kurang,
+                'akhir'     => $akhir
+            ];
+
+            $sign = $isKontra ? -1.0 : 1.0;
+            $grpSub['awal']   += $sign * $awal;
+            $grpSub['tambah'] += $isKontra ? $kurang : $tambah;
+            $grpSub['kurang'] += $isKontra ? $tambah : $kurang;
+            $grpSub['akhir']  += $sign * $akhir;
+        }
+
+        $side = ($gk === 'A1' || $gk === 'A2') ? 'aktiva' : 'pasiva';
+        $ekuitasGroups[$gk] = [
+            'side'          => $side,
+            'nama_kategori' => $nerEkCfg[$gk]['nama_kategori'] ?? $gk,
+            'items'         => $grpRows,
+            'subtotal'      => $grpSub
+        ];
+
+        if ($side === 'aktiva') {
+            $totEkAktiva['awal']   += $grpSub['awal'];
+            $totEkAktiva['tambah'] += $grpSub['tambah'];
+            $totEkAktiva['kurang'] += $grpSub['kurang'];
+            $totEkAktiva['akhir']  += $grpSub['akhir'];
+        } else {
+            $totEkPasiva['awal']   += $grpSub['awal'];
+            $totEkPasiva['tambah'] += $grpSub['tambah'];
+            $totEkPasiva['kurang'] += $grpSub['kurang'];
+            $totEkPasiva['akhir']  += $grpSub['akhir'];
+        }
+    }
+}
+
 // F. REKAP SHU PER ANGGOTA (OPTIMASI BATCH QUERY - TANPA N+1 QUERY)
 $dataRekapShuAnggota = [];
 $totAllSP = 0; $totAllSHUSP = 0;
@@ -709,6 +1071,17 @@ $totAllBungaManasuka = 0;
 $totAllSHUAnggota = 0;
 
 if ($tab === 'rekap_shu') {
+    // 0. Preload daftar anggota + identifikasi anggota yang sudah keluar (tidak berhak SHU & bunga manasuka)
+    $anggotaList = $db->query("SELECT a.id, a.no_anggota, a.nama, a.pekerjaan, a.status, a.tanggal_keluar FROM anggota a ORDER BY " . get_anggota_order_sql($tahunBuku, 'a'))->fetchAll(PDO::FETCH_ASSOC);
+    $keluarIds = [];
+    foreach ($anggotaList as $agChk) {
+        $stAg = strtolower(trim((string)($agChk['status'] ?? 'aktif')));
+        $tglKel = trim((string)($agChk['tanggal_keluar'] ?? ''));
+        if ($stAg !== 'aktif' || ($tglKel !== '' && $tglKel <= $tglSelesai)) {
+            $keluarIds[(int)$agChk['id']] = true;
+        }
+    }
+
     // 1. Batch Simpanan per anggota (Pokok, Wajib, Manasuka) s/d $tglSelesai
     $stmtBatchSimp = $db->prepare("
         SELECT anggota_id, jenis_simpanan,
@@ -723,12 +1096,13 @@ if ($tab === 'rekap_shu') {
     foreach ($stmtBatchSimp->fetchAll(PDO::FETCH_ASSOC) as $bs) {
         $aid = (int)$bs['anggota_id'];
         $val = (float)$bs['net_val'];
+        $isKel = !empty($keluarIds[$aid]);
         if ($bs['jenis_simpanan'] === 'pokok') {
             $spByAg[$aid] = ($spByAg[$aid] ?? 0.0) + $val;
-            $totPokokAll += $val;
+            if (!$isKel) $totPokokAll += $val;
         } elseif ($bs['jenis_simpanan'] === 'wajib') {
             $swByAg[$aid] = ($swByAg[$aid] ?? 0.0) + $val;
-            $totWajibAll += $val;
+            if (!$isKel) $totWajibAll += $val;
         } elseif (in_array($bs['jenis_simpanan'], ['sukarela', 'manasuka'], true)) {
             $smByAg[$aid] = ($smByAg[$aid] ?? 0.0) + $val;
         }
@@ -780,7 +1154,9 @@ if ($tab === 'rekap_shu') {
         $angsPokokByAg[$aid] = (float)$ba['tot_pokok'];
         $bungaVal = (float)$ba['tot_bunga'];
         $jpByAg[$aid] = $bungaVal;
-        $totBungaPinjamanAll += $bungaVal;
+        if (empty($keluarIds[$aid])) {
+            $totBungaPinjamanAll += $bungaVal;
+        }
     }
 
     // 5. Batch Preload Saldo Awal & Mutasi Manasuka (untuk hitung bunga harian 3%/thn di memori)
@@ -815,11 +1191,10 @@ if ($tab === 'rekap_shu') {
     $tsStartBunga = new DateTime($startBunga);
     $tsEndBunga = new DateTime($endBunga);
 
-    // 6. Query daftar anggota & rakit hasil di memori (0 query di dalam loop!)
-    $anggotaList = $db->query("SELECT a.id, a.no_anggota, a.nama, a.pekerjaan FROM anggota a ORDER BY " . get_anggota_order_sql($tahunBuku, 'a'))->fetchAll(PDO::FETCH_ASSOC);
-
+    // 6. Rakit hasil di memori (0 query di dalam loop!)
     foreach ($anggotaList as $a) {
         $aid = (int)$a['id'];
+        $isKeluar = !empty($keluarIds[$aid]);
         $sp = $spByAg[$aid] ?? 0.0;
         $sw = $swByAg[$aid] ?? 0.0;
         $sm = $smByAg[$aid] ?? 0.0;
@@ -829,34 +1204,42 @@ if ($tab === 'rekap_shu') {
         $sisaPinjaman = $totCairAnggota - $totAngsuranPokok;
         $jp = $jpByAg[$aid] ?? 0.0;
 
-        // SHU Simpanan Pokok, Wajib & Jasa Pinjaman
-        $shuSP = ($totPokokWajibAll > 0) ? ($sp * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
-        $shuSW = ($totPokokWajibAll > 0) ? ($sw * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
-        $shuJP = ($totBungaPinjamanAll > 0) ? ($jp * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0;
+        if ($isKeluar) {
+            // Anggota yang sudah keluar tidak dihitung SHU Pokok, SHU Wajib, SHU Pinjaman, maupun Bunga Manasuka
+            $shuSP = 0.0;
+            $shuSW = 0.0;
+            $shuJP = 0.0;
+            $bungaManasuka = 0.0;
+        } else {
+            // SHU Simpanan Pokok, Wajib & Jasa Pinjaman
+            $shuSP = ($totPokokWajibAll > 0) ? ($sp * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
+            $shuSW = ($totPokokWajibAll > 0) ? ($sw * $alokasiJasaModalRp / $totPokokWajibAll) : 0;
+            $shuJP = ($totBungaPinjamanAll > 0) ? ($jp * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0;
 
-        // Bunga Manasuka = 3%/tahun dihitung harian (in-memory, identik dengan rumus sebelumnya)
-        $currentBalance = $manAwalByAg[$aid] ?? 0.0;
-        $tglCurrent = clone $tsStartBunga;
-        $bungaManasuka = 0.0;
-        foreach ($manMutByAg[$aid] ?? [] as $mut) {
-            $tglMut = new DateTime($mut['tanggal']);
-            if ($tglMut > $tglCurrent) {
-                $diffDays = $tglCurrent->diff($tglMut)->days;
+            // Bunga Manasuka = 3%/tahun dihitung harian (in-memory, identik dengan rumus sebelumnya)
+            $currentBalance = $manAwalByAg[$aid] ?? 0.0;
+            $tglCurrent = clone $tsStartBunga;
+            $bungaManasuka = 0.0;
+            foreach ($manMutByAg[$aid] ?? [] as $mut) {
+                $tglMut = new DateTime($mut['tanggal']);
+                if ($tglMut > $tglCurrent) {
+                    $diffDays = $tglCurrent->diff($tglMut)->days;
+                    if ($currentBalance > 0 && $diffDays > 0) {
+                        $bungaManasuka += $currentBalance * $dailyRate * $diffDays;
+                    }
+                    $tglCurrent = clone $tglMut;
+                }
+                if ($mut['tipe_transaksi'] === 'setor') {
+                    $currentBalance += (float)$mut['nominal'];
+                } else {
+                    $currentBalance -= (float)$mut['nominal'];
+                }
+            }
+            if ($tsEndBunga >= $tglCurrent) {
+                $diffDays = $tglCurrent->diff($tsEndBunga)->days + 1;
                 if ($currentBalance > 0 && $diffDays > 0) {
                     $bungaManasuka += $currentBalance * $dailyRate * $diffDays;
                 }
-                $tglCurrent = clone $tglMut;
-            }
-            if ($mut['tipe_transaksi'] === 'setor') {
-                $currentBalance += (float)$mut['nominal'];
-            } else {
-                $currentBalance -= (float)$mut['nominal'];
-            }
-        }
-        if ($tsEndBunga >= $tglCurrent) {
-            $diffDays = $tglCurrent->diff($tsEndBunga)->days + 1;
-            if ($currentBalance > 0 && $diffDays > 0) {
-                $bungaManasuka += $currentBalance * $dailyRate * $diffDays;
             }
         }
 
@@ -918,7 +1301,7 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
         $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataSimpananWajib as $r) {
-            $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
+            $stSingkat = normalize_pekerjaan($r['pekerjaan'] ?? '');
             $rowX = [$no++, $stSingkat, $r['nama'], (float)$r['saldo_awal']];
             for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$r['bln'][$m];
             $rowX[] = (float)$r['setor_periode'];
@@ -938,7 +1321,7 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
         $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataSimpananManasuka as $r) {
-            $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
+            $stSingkat = normalize_pekerjaan($r['pekerjaan'] ?? '');
             $rowX = [$no++, $stSingkat, $r['nama'], (float)$r['saldo_awal']];
             for ($m = 1; $m <= 12; $m++) $rowX[] = (float)$r['bln'][$m];
             $rowX[] = (float)$r['setor_periode'];
@@ -1002,7 +1385,7 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
         $opts['centerCols'] = [0, 1];
         $no = 1;
         foreach ($dataRekapShuAnggota as $r) {
-            $stSingkat = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN') ? 'ASN' : 'NON';
+            $stSingkat = normalize_pekerjaan($r['pekerjaan'] ?? '');
             $rows[] = [
                 $no++,
                 $stSingkat,
@@ -1037,14 +1420,35 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
             (float)round($totAllSHUAnggota)
         ]];
     } elseif ($tab === 'pembagian_shu') {
-        $headers = ['No', 'Pos Alokasi SHU', 'Persentase (%)', 'Alokasi Dana (Rp)'];
-        $opts['orientation'] = 'portrait';
-        $opts['centerCols'] = [0, 2];
+        $headers = ['Kode', 'Rekening Aktiva / Pasiva / Pos SHU', 'Saldo Awal', 'Penambahan', 'Pengurangan', 'Saldo Akhir'];
+        $opts['orientation'] = 'landscape';
+        $opts['centerCols'] = [0];
+        $rows[] = ['_type' => 'section', 'label' => 'LAPORAN PERUBAHAN EKUITAS (AKTIVA) - TAHUN BUKU ' . $tahunBuku];
+        foreach (['A1', 'A2'] as $gk) {
+            if (empty($ekuitasGroups[$gk])) continue;
+            $rows[] = ['_type' => 'subtotal', 'cells' => ['', strtoupper($ekuitasGroups[$gk]['nama_kategori']), (float)round($ekuitasGroups[$gk]['subtotal']['awal']), (float)round($ekuitasGroups[$gk]['subtotal']['tambah']), (float)round($ekuitasGroups[$gk]['subtotal']['kurang']), (float)round($ekuitasGroups[$gk]['subtotal']['akhir'])]];
+            foreach ($ekuitasGroups[$gk]['items'] as $ek) {
+                $rows[] = [$ek['kode'], '  ' . $ek['nama'] . ($ek['is_kontra'] ? ' (Kontra)' : ''), (float)round($ek['awal']), (float)round($ek['tambah']), (float)round($ek['kurang']), (float)round($ek['akhir'])];
+            }
+        }
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL AKTIVA', (float)round($totEkAktiva['awal']), (float)round($totEkAktiva['tambah']), (float)round($totEkAktiva['kurang']), (float)round($totEkAktiva['akhir'])]];
+        $rows[] = ['_type' => 'blank'];
+        $rows[] = ['_type' => 'section', 'label' => 'LAPORAN PERUBAHAN EKUITAS (PASIVA) - TAHUN BUKU ' . $tahunBuku];
+        foreach (['B1', 'B2', 'B3', 'B4'] as $gk) {
+            if (empty($ekuitasGroups[$gk])) continue;
+            $rows[] = ['_type' => 'subtotal', 'cells' => ['', strtoupper($ekuitasGroups[$gk]['nama_kategori']), (float)round($ekuitasGroups[$gk]['subtotal']['awal']), (float)round($ekuitasGroups[$gk]['subtotal']['tambah']), (float)round($ekuitasGroups[$gk]['subtotal']['kurang']), (float)round($ekuitasGroups[$gk]['subtotal']['akhir'])]];
+            foreach ($ekuitasGroups[$gk]['items'] as $ek) {
+                $rows[] = [$ek['kode'], '  ' . $ek['nama'], (float)round($ek['awal']), (float)round($ek['tambah']), (float)round($ek['kurang']), (float)round($ek['akhir'])];
+            }
+        }
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL PASIVA', (float)round($totEkPasiva['awal']), (float)round($totEkPasiva['tambah']), (float)round($totEkPasiva['kurang']), (float)round($totEkPasiva['akhir'])]];
+        $rows[] = ['_type' => 'blank'];
+        $rows[] = ['_type' => 'section', 'label' => 'ALOKASI POS PEMBAGIAN SHU RESMI (SESUAI AD/ART)'];
         $no = 1;
         foreach ($shuPembagianCalculated as $pos) {
-            $rows[] = [$no++, $pos['nama'], $pos['persen'] . '%', (float)round($pos['nominal'])];
+            $rows[] = [$no++, $pos['nama'], '', number_format($pos['persen'], 2, ',', '.') . '%', '', (float)round($pos['nominal'])];
         }
-        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL PEMBAGIAN SHU', '100%', (float)round($totalAlokasiShuRp)]];
+        $rows[] = ['_type' => 'total', 'cells' => ['', 'TOTAL PEMBAGIAN SHU', '', number_format($totalPersenShu, 2, ',', '.') . '%', '', (float)round($totalAlokasiShuRp)]];
     }
 
     xlsx_send_download('Laporan_' . ucfirst($tab) . '_' . date('Ymd_His') . '.xlsx', $metaLines, $headers, $rows, $opts);
@@ -1390,8 +1794,8 @@ include __DIR__ . '/header.php';
             <tr><td colspan="18" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data simpanan wajib anggota.</td></tr>
           <?php else: ?>
             <?php $no = 1; foreach ($dataSimpananWajib as $sw):
-              $isAsnSw = (strtoupper(trim($sw['pekerjaan'] ?? '')) === 'ASN');
-              $stBadgeSw = $isAsnSw ? 'ASN' : 'NON';
+              $stBadgeSw = normalize_pekerjaan($sw['pekerjaan'] ?? '');
+              $stClsSw = badge_pekerjaan_class($stBadgeSw);
               $rowNo = $no++;
             ?>
               <tr class="simpanan-row-clickable" data-excel-row
@@ -1405,7 +1809,7 @@ include __DIR__ . '/header.php';
                   onclick="openDetailSimpanan('wajib_<?= $sw['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan wajib <?= htmlspecialchars($sw['nama']) ?> tahun <?= $tahunBuku ?>">
                 <td style="text-align: center;"><?= $rowNo ?></td>
                 <td style="text-align: center;">
-                  <span class="badge <?= $isAsnSw ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSw ?></span>
+                  <span class="badge <?= $stClsSw ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSw ?></span>
                 </td>
                 <td class="col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($sw['nama']) ?>"><?= htmlspecialchars($sw['nama']) ?></td>
                 <td class="table-amount"><?= nominal($sw['saldo_awal']) ?></td>
@@ -1531,8 +1935,8 @@ include __DIR__ . '/header.php';
             <tr><td colspan="18" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data simpanan manasuka anggota.</td></tr>
           <?php else: ?>
             <?php $no = 1; foreach ($dataSimpananManasuka as $sm):
-              $isAsnSm = (strtoupper(trim($sm['pekerjaan'] ?? '')) === 'ASN');
-              $stBadgeSm = $isAsnSm ? 'ASN' : 'NON';
+              $stBadgeSm = normalize_pekerjaan($sm['pekerjaan'] ?? '');
+              $stClsSm = badge_pekerjaan_class($stBadgeSm);
               $rowNoSm = $no++;
             ?>
               <tr class="simpanan-row-clickable" data-excel-row
@@ -1546,7 +1950,7 @@ include __DIR__ . '/header.php';
                   onclick="openDetailSimpanan('manasuka_<?= $sm['id'] ?>')" style="cursor: pointer;" title="Klik untuk melihat detail pembayaran simpanan manasuka <?= htmlspecialchars($sm['nama']) ?> tahun <?= $tahunBuku ?>">
                 <td style="text-align: center;"><?= $rowNoSm ?></td>
                 <td style="text-align: center;">
-                  <span class="badge <?= $isAsnSm ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSm ?></span>
+                  <span class="badge <?= $stClsSm ?>" style="font-size: 0.66rem; padding: 2px 5px; font-weight: 700;"><?= $stBadgeSm ?></span>
                 </td>
                 <td class="col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($sm['nama']) ?>"><?= htmlspecialchars($sm['nama']) ?></td>
                 <td class="table-amount"><?= nominal($sm['saldo_awal']) ?></td>
@@ -2188,8 +2592,8 @@ include __DIR__ . '/header.php';
             <tr><td colspan="15" style="text-align:center; padding: 36px; color: var(--text-subtle);">Belum ada data transaksi anggota.</td></tr>
           <?php else: ?>
             <?php $no = 1; foreach ($dataRekapShuAnggota as $r):
-              $isAsn = (strtoupper(trim($r['pekerjaan'] ?? '')) === 'ASN');
-              $stBadge = $isAsn ? 'ASN' : 'NON';
+              $stBadge = normalize_pekerjaan($r['pekerjaan'] ?? '');
+              $stCls = badge_pekerjaan_class($stBadge);
               $rowNoShu = $no++;
             ?>
               <tr data-excel-row
@@ -2210,7 +2614,7 @@ include __DIR__ . '/header.php';
                   data-c14="<?= round((float)$r['total_diterima']) ?>">
                 <td style="text-align: center;"><?= $rowNoShu ?></td>
                 <td style="text-align: center;">
-                  <span class="badge <?= $isAsn ? 'badge-info' : 'badge-neutral' ?>" style="font-size: 0.7rem; padding: 2px 6px; font-weight: 700;"><?= $stBadge ?></span>
+                  <span class="badge <?= $stCls ?>" style="font-size: 0.7rem; padding: 2px 6px; font-weight: 700;"><?= $stBadge ?></span>
                 </td>
                 <td class="col-nama-rekap col-freeze-nama" style="font-weight: 600; color: var(--text-main);" title="<?= htmlspecialchars($r['nama']) ?>"><?= htmlspecialchars($r['nama']) ?></td>
                 <td class="table-amount"><?= nominal($r['sp']) ?></td>
@@ -2256,59 +2660,51 @@ include __DIR__ . '/header.php';
   </div>
 
 <!-- ========================================================================= -->
-<!-- TAB 6: LAPORAN PEMBAGIAN SHU (SESUAI AD/ART)                              -->
+<!-- TAB 6: PERUBAHAN EKUITAS & ALOKASI POS PEMBAGIAN SHU (SESUAI AD/ART)      -->
 <!-- ========================================================================= -->
 <?php elseif ($tab === 'pembagian_shu'): ?>
   <style>
-  .pembagian-shu-compact .stat-card { padding: 10px 14px !important; }
-  .pembagian-shu-compact .stat-value { font-size: 1.25rem !important; }
+  .pembagian-shu-compact .card-header { padding: 10px 14px !important; }
   .pembagian-shu-compact .table th,
-  .pembagian-shu-compact .table td { padding: 5px 10px !important; font-size: 0.82rem !important; }
-  .pembagian-shu-compact .card-header { padding: 10px 16px !important; }
+  .pembagian-shu-compact .table td { padding: 5px 8px !important; font-size: 0.8rem !important; }
+  .ekuitas-grid-table th,
+  .ekuitas-grid-table td {
+    padding: 5px 5px !important;
+    font-size: 0.74rem !important;
+    line-height: 1.25 !important;
+    vertical-align: middle !important;
+  }
+  .ekuitas-grid-table th {
+    font-size: 0.68rem !important;
+    white-space: nowrap !important;
+  }
+  .ekuitas-grid-table td.table-amount {
+    font-size: 0.73rem !important;
+    white-space: nowrap !important;
+  }
+  .ekuitas-grid-table tfoot td {
+    padding: 8px 6px !important;
+    font-size: 0.76rem !important;
+  }
+  @media (max-width: 1450px) {
+    .ekuitas-grid-table th,
+    .ekuitas-grid-table td,
+    .ekuitas-grid-table td.table-amount {
+      padding: 4px 4px !important;
+      font-size: 0.69rem !important;
+    }
+    .ekuitas-grid-table th { font-size: 0.63rem !important; }
+  }
   </style>
   <div class="pembagian-shu-compact">
-  <div class="stats-row-3">
-    <div class="stat-card">
-      <div>
-        <div class="stat-title">SHU Bersih yang Dibagikan</div>
-        <div class="stat-value text-green" style="font-size: 1.6rem;"><?= rupiah($dasarShuBagi) ?></div>
-        <div class="stat-hint">Berdasarkan hasil pembukuan tahun berjalan</div>
-      </div>
-      <div class="stat-icon green">
-        <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-      </div>
-    </div>
 
-    <div class="stat-card">
-      <div>
-        <div class="stat-title">Alokasi Jasa Modal (Simpanan)</div>
-        <div class="stat-value text-blue"><?= rupiah($alokasiJasaModalRp) ?></div>
-        <div class="stat-hint">Dibagikan proporsional simpanan anggota</div>
-      </div>
-      <div class="stat-icon blue">
-        <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-      </div>
-    </div>
-
-    <div class="stat-card">
-      <div>
-        <div class="stat-title">Alokasi Jasa Usaha (Pinjaman SP)</div>
-        <div class="stat-value text-blue"><?= rupiah($alokasiJasaUsahaRp) ?></div>
-        <div class="stat-hint">Dibagikan proporsional partisipasi pinjaman</div>
-      </div>
-      <div class="stat-icon blue">
-        <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
-      </div>
-    </div>
-  </div>
-
-  <!-- Tabel Alokasi Pos Pembagian SHU Resmi (AD/ART) -->
-  <div class="card" style="margin-bottom: 0;">
+  <!-- Header Bar Perubahan Ekuitas -->
+  <div class="card" style="margin-bottom: 12px;">
     <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
       <div>
-        <h3 style="margin: 0; font-weight: 800;">Alokasi Pos Pembagian SHU Resmi (Sesuai AD/ART)</h3>
-        <p style="margin: 2px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
-          Persentase disinkronkan langsung dari <a href="pengaturan.php?tab=shu" target="_blank" style="color:var(--primary); text-decoration:underline;">Pengaturan Pembagian SHU</a>.
+        <h3 style="margin: 0; font-weight: 800;">Laporan Perubahan Ekuitas (Tahun Buku <?= $tahunBuku ?>)</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: var(--text-muted);">
+          Rincian saldo awal, penambahan, pengurangan, dan saldo akhir seluruh rekening Aktiva &amp; Pasiva (sinkron dengan Neraca).
         </p>
       </div>
       <div class="no-print" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -2321,6 +2717,132 @@ include __DIR__ . '/header.php';
           <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
           Cetak
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Grid 2 Kolom seperti Neraca: Kiri AKTIVA, Kanan PASIVA (Split: Atas-Bawah) -->
+  <div class="row neraca-grid-2" style="margin-bottom: 16px;">
+
+    <!-- SISI KIRI: AKTIVA / ASET -->
+    <div class="card" style="margin-bottom: 0;">
+      <div class="card-header" style="background: #f8fafc;">
+        <h3 style="margin: 0; font-weight: 800; color: var(--secondary); font-size: 0.92rem;">AKTIVA (ASET KOPERASI)</h3>
+        <span class="badge badge-info" style="font-size: 0.8rem; font-weight: 700;"><?= rupiah($totEkAktiva['akhir']) ?></span>
+      </div>
+      <div class="table-responsive">
+        <table class="table ekuitas-grid-table">
+          <thead>
+            <tr style="background: #f8fafc;">
+              <th style="width: 44px; text-align: center;">Kode</th>
+              <th>Nama Rekening</th>
+              <th style="text-align: right;">Awal</th>
+              <th style="text-align: right;">Tambah</th>
+              <th style="text-align: right;">Kurang</th>
+              <th style="text-align: right;">Akhir</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach (['A1', 'A2'] as $gk): if (empty($ekuitasGroups[$gk])) continue; $grp = $ekuitasGroups[$gk]; ?>
+              <tr style="background: #f1f5f9; font-weight: 800;">
+                <td colspan="2" style="color: var(--secondary);"><?= htmlspecialchars($grp['nama_kategori']) ?></td>
+                <td class="table-amount" style="color: var(--secondary);"><?= nominal($grp['subtotal']['awal']) ?></td>
+                <td class="table-amount text-green"><?= nominal($grp['subtotal']['tambah']) ?></td>
+                <td class="table-amount text-red"><?= nominal($grp['subtotal']['kurang']) ?></td>
+                <td class="table-amount text-blue" style="font-weight: 800;"><?= nominal($grp['subtotal']['akhir']) ?></td>
+              </tr>
+              <?php foreach ($grp['items'] as $ek): ?>
+                <tr>
+                  <td style="text-align: center;"><span class="badge badge-neutral" style="font-size: 0.64rem; padding: 1px 4px;"><?= htmlspecialchars($ek['kode']) ?></span></td>
+                  <td style="color: var(--text-main);">
+                    <?= htmlspecialchars($ek['nama']) ?>
+                    <?php if ($ek['is_kontra']): ?>
+                      <span class="badge badge-danger" style="font-size: 0.6rem; padding: 1px 4px; margin-left: 2px;">Kontra</span>
+                    <?php endif; ?>
+                  </td>
+                  <td class="table-amount <?= $ek['is_kontra'] ? 'text-red' : '' ?>"><?= $ek['is_kontra'] ? '(' . nominal(abs($ek['awal'])) . ')' : nominal($ek['awal']) ?></td>
+                  <td class="table-amount <?= $ek['tambah'] > 0 ? ($ek['is_kontra'] ? 'text-red' : 'text-green') : '' ?>"><?= nominal($ek['tambah']) ?></td>
+                  <td class="table-amount <?= $ek['kurang'] > 0 ? ($ek['is_kontra'] ? 'text-green' : 'text-red') : '' ?>"><?= nominal($ek['kurang']) ?></td>
+                  <td class="table-amount <?= $ek['is_kontra'] ? 'text-red' : '' ?>" style="font-weight: 700;"><?= $ek['is_kontra'] ? '(' . nominal(abs($ek['akhir'])) . ')' : nominal($ek['akhir']) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            <?php endforeach; ?>
+          </tbody>
+          <tfoot>
+            <tr style="background: #eff6ff; font-weight: 900; border-top: 2px solid #93c5fd;">
+              <td colspan="2" style="color: #1e40af;">TOTAL AKTIVA</td>
+              <td class="table-amount" style="color: #1e40af;"><?= nominal($totEkAktiva['awal']) ?></td>
+              <td class="table-amount text-green"><?= nominal($totEkAktiva['tambah']) ?></td>
+              <td class="table-amount text-red"><?= nominal($totEkAktiva['kurang']) ?></td>
+              <td class="table-amount text-blue" style="font-weight: 900;"><?= nominal($totEkAktiva['akhir']) ?></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+
+    <!-- SISI KANAN: PASIVA (KEWAJIBAN, DANA, EKUITAS, SHU) -->
+    <div class="card" style="margin-bottom: 0;">
+      <div class="card-header" style="background: #f8fafc;">
+        <h3 style="margin: 0; font-weight: 800; color: var(--secondary); font-size: 0.92rem;">PASIVA (KEWAJIBAN &amp; EKUITAS)</h3>
+        <span class="badge badge-info" style="font-size: 0.8rem; font-weight: 700;"><?= rupiah($totEkPasiva['akhir']) ?></span>
+      </div>
+      <div class="table-responsive">
+        <table class="table ekuitas-grid-table">
+          <thead>
+            <tr style="background: #f8fafc;">
+              <th style="width: 44px; text-align: center;">Kode</th>
+              <th>Nama Rekening</th>
+              <th style="text-align: right;">Awal</th>
+              <th style="text-align: right;">Tambah</th>
+              <th style="text-align: right;">Kurang</th>
+              <th style="text-align: right;">Akhir</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach (['B1', 'B2', 'B3', 'B4'] as $gk): if (empty($ekuitasGroups[$gk])) continue; $grp = $ekuitasGroups[$gk]; ?>
+              <tr style="background: #f1f5f9; font-weight: 800;">
+                <td colspan="2" style="color: var(--secondary);"><?= htmlspecialchars($grp['nama_kategori']) ?></td>
+                <td class="table-amount" style="color: var(--secondary);"><?= nominal($grp['subtotal']['awal']) ?></td>
+                <td class="table-amount text-green"><?= nominal($grp['subtotal']['tambah']) ?></td>
+                <td class="table-amount text-red"><?= nominal($grp['subtotal']['kurang']) ?></td>
+                <td class="table-amount text-blue" style="font-weight: 800;"><?= nominal($grp['subtotal']['akhir']) ?></td>
+              </tr>
+              <?php foreach ($grp['items'] as $ek): ?>
+                <tr>
+                  <td style="text-align: center;"><span class="badge badge-neutral" style="font-size: 0.64rem; padding: 1px 4px;"><?= htmlspecialchars($ek['kode']) ?></span></td>
+                  <td style="color: var(--text-main);"><?= htmlspecialchars($ek['nama']) ?></td>
+                  <td class="table-amount"><?= nominal($ek['awal']) ?></td>
+                  <td class="table-amount <?= $ek['tambah'] > 0 ? 'text-green' : '' ?>"><?= nominal($ek['tambah']) ?></td>
+                  <td class="table-amount <?= $ek['kurang'] > 0 ? 'text-red' : '' ?>"><?= nominal($ek['kurang']) ?></td>
+                  <td class="table-amount" style="font-weight: 700;"><?= nominal($ek['akhir']) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            <?php endforeach; ?>
+          </tbody>
+          <tfoot>
+            <tr style="background: #eff6ff; font-weight: 900; border-top: 2px solid #93c5fd;">
+              <td colspan="2" style="color: #1e40af;">TOTAL PASIVA</td>
+              <td class="table-amount" style="color: #1e40af;"><?= nominal($totEkPasiva['awal']) ?></td>
+              <td class="table-amount text-green"><?= nominal($totEkPasiva['tambah']) ?></td>
+              <td class="table-amount text-red"><?= nominal($totEkPasiva['kurang']) ?></td>
+              <td class="table-amount text-blue" style="font-weight: 900;"><?= nominal($totEkPasiva['akhir']) ?></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Tabel 2: Alokasi Pos Pembagian SHU Resmi (AD/ART) -->
+  <div class="card" style="margin-bottom: 0;">
+    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+      <div>
+        <h3 style="margin: 0; font-weight: 800;">Alokasi Pos Pembagian SHU Resmi (Sesuai AD/ART)</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.83rem; color: var(--text-muted);">
+          Persentase disinkronkan langsung dari <a href="pengaturan.php?tab=shu" target="_blank" style="color:var(--primary); text-decoration:underline;">Pengaturan Pembagian SHU</a>.
+        </p>
       </div>
     </div>
 

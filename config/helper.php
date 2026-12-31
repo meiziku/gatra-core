@@ -71,6 +71,23 @@ function rupiah($angka) {
 }
 
 /**
+ * Normalisasi status/pekerjaan anggota menjadi 3 nilai baku: ASN, PW, atau NON
+ */
+function normalize_pekerjaan($raw) {
+    $v = strtoupper(trim((string)($raw ?? '')));
+    if ($v === 'ASN') return 'ASN';
+    if ($v === 'PW') return 'PW';
+    return 'NON';
+}
+
+function badge_pekerjaan_class($raw) {
+    $pk = normalize_pekerjaan($raw);
+    if ($pk === 'ASN') return 'badge-info';
+    if ($pk === 'PW') return 'badge-warning';
+    return 'badge-neutral';
+}
+
+/**
  * Label resmi jenis simpanan (selalu gunakan "Manasuka" untuk sukarela)
  */
 function label_jenis_simpanan($jenis) {
@@ -748,6 +765,20 @@ function get_shu_pindahan_sebelum($tahunBuku) {
 }
 
 /**
+ * Total Akumulasi Penyusutan Inventaris (A.2.2) yang telah di-netting ke Inventaris (A.2.1) pada tutup buku tahun < $tahunBuku
+ */
+function get_penyusutan_pindahan_sebelum($tahunBuku) {
+    $records = get_tutup_buku_records();
+    $total = 0.0;
+    foreach ($records as $thn => $r) {
+        if ((int)$thn < (int)$tahunBuku) {
+            $total += (float)($r['penyusutan_dipindahkan'] ?? 0);
+        }
+    }
+    return $total;
+}
+
+/**
  * Hitung ringkasan LHU, SHU Tahun Berjalan, Neraca (Aktiva/Pasiva/Selisih), dan status kontrak pinjaman untuk 1 tahun buku
  * Digunakan oleh fitur Tutup Buku Tahunan agar 100% konsisten dengan admin/laporan.php
  */
@@ -889,12 +920,15 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
 
     $stBkKatNet = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal <= ?");
     $stBkKatNetTahun = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori LIKE ?) AND tanggal BETWEEN ? AND ?");
-    $stBkKatKontra = $db->prepare("SELECT COALESCE(SUM(ABS(kas_masuk - kas_keluar)), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
+    $stBkKatKontra = $db->prepare("SELECT COALESCE(SUM(kas_masuk - kas_keluar), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
     $stBkKatAT = $db->prepare("SELECT COALESCE(SUM(kas_keluar - kas_masuk), 0) FROM buku_kas WHERE (kategori LIKE ? OR kategori = ?) AND tanggal <= ?");
 
     $shuPindahanSebelum = get_shu_pindahan_sebelum($tahun);
+    $penyusutanPindahanSebelum = get_penyusutan_pindahan_sebelum($tahun);
     $totalAktiva = 0.0;
     $totalPasiva = 0.0;
+    $saldoA21 = 0.0;
+    $saldoA22 = 0.0;
     $saldoB41 = 0.0;
     $saldoB42 = 0.0;
     $groupTotals = ['A1' => 0.0, 'A2' => 0.0, 'B1' => 0.0, 'B2' => 0.0, 'B3' => 0.0, 'B4' => 0.0];
@@ -928,10 +962,12 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
             } elseif ($grpKey === 'A2') {
                 if ($isKontra) {
                     $stBkKatKontra->execute([$likeKode, $nama, $tglSelesai]);
-                    $saldoReal = abs($saldoAwal) + (float)$stBkKatKontra->fetchColumn();
+                    $saldoReal = abs($saldoAwal) + (float)$stBkKatKontra->fetchColumn() - $penyusutanPindahanSebelum;
+                    $saldoA22 += $saldoReal;
                 } else {
                     $stBkKatAT->execute([$likeKode, $nama, $tglSelesai]);
-                    $saldoReal = $saldoAwal + (float)$stBkKatAT->fetchColumn();
+                    $saldoReal = $saldoAwal + (float)$stBkKatAT->fetchColumn() - $penyusutanPindahanSebelum;
+                    $saldoA21 += $saldoReal;
                 }
             } elseif ($grpKey === 'B1') {
                 if (strpos($namaLower, 'manasuka') !== false || strpos($namaLower, 'sukarela') !== false) {
@@ -976,7 +1012,7 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
                 $totalAktiva += $saldoReal;
                 $groupTotals['A1'] += $saldoReal;
             } elseif ($grpKey === 'A2') {
-                $valA2 = $isKontra ? -abs($saldoReal) : $saldoReal;
+                $valA2 = $isKontra ? -$saldoReal : $saldoReal;
                 $totalAktiva += $valA2;
                 $groupTotals['A2'] += $valA2;
             } else {
@@ -1006,6 +1042,9 @@ function hitung_ringkasan_tutup_buku($db, $tahun) {
         'total_pengeluaran'=> $totalPengeluaran,
         'shu_tahun_berjalan' => $shuTahunBerjalan,
         'shu_pindahan_sebelum' => $shuPindahanSebelum,
+        'penyusutan_pindahan_sebelum' => $penyusutanPindahanSebelum,
+        'saldo_a21'        => $saldoA21,
+        'saldo_a22'        => $saldoA22,
         'saldo_b41'        => $saldoB41,
         'saldo_b42'        => $saldoB42,
         'total_aktiva'     => $totalAktiva,

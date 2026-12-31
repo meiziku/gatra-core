@@ -105,7 +105,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $angsuran_bunga = parse_nominal($_POST['angsuran_bunga'] ?? '0');
     $jumlah_bayar = $angsuran_pokok + $angsuran_bunga;
     $tanggal_bayar = parse_dmy_to_ymd($_POST['tanggal_bayar'] ?? '');
-    $keterangan = trim($_POST['keterangan'] ?? '');
+    if (($_POST['is_potongan_mode'] ?? '0') === '1') {
+        $potMetode = (strtoupper(trim($_POST['pot_metode'] ?? '')) === 'TPP') ? 'TPP' : 'Gaji';
+        $potBulan = max(1, min(12, (int)($_POST['pot_bulan'] ?? date('n'))));
+        $potTahun = (int)($_POST['pot_tahun'] ?? date('Y'));
+        if ($potTahun < 1900 || $potTahun > 2100) $potTahun = (int)date('Y');
+        $keterangan = $potMetode . ' - ' . nama_bulan($potBulan) . ' ' . $potTahun;
+    } else {
+        $keterangan = trim($_POST['keterangan'] ?? '');
+    }
 
     if ($angsuran_id > 0 && $new_pinjaman_id > 0) {
         $stmtOld = $db->prepare("SELECT pinjaman_id, tanggal_bayar FROM angsuran WHERE id = ?");
@@ -576,15 +584,15 @@ require_once __DIR__ . '/header.php';
   </div>
 </div>
 
-<!-- Modal Edit Angsuran Inline (langsung di halaman Pinjaman) -->
+<!-- Modal Edit Angsuran Inline (Dinamis: Form Potongan vs Form Kas SP) -->
 <div class="modal-overlay" id="modalEditAngsuranDetail" style="z-index: 1100;">
-  <div class="modal-card" style="max-width: 520px;">
+  <div class="modal-card" style="max-width: 540px;">
     <div class="modal-header">
       <div style="display: flex; align-items: center; gap: 8px;">
         <span style="display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: #ecfdf5; color: var(--primary);">
           <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
         </span>
-        <h3 style="margin: 0;">Edit Pembayaran Angsuran</h3>
+        <h3 id="ead_modal_title" style="margin: 0;">Edit Pembayaran Angsuran</h3>
       </div>
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditAngsuranDetail')">&times;</button>
     </div>
@@ -593,6 +601,7 @@ require_once __DIR__ . '/header.php';
       <input type="hidden" name="action" value="edit_angsuran_detail">
       <input type="hidden" name="angsuran_id" id="ead_id">
       <input type="hidden" name="pinjaman_id" id="ead_pinjaman_id" required>
+      <input type="hidden" name="is_potongan_mode" id="ead_is_potongan" value="0">
       <div class="modal-body" style="padding: 16px 20px;">
         <div class="form-group" style="position: relative; margin-bottom: 10px;">
           <label class="form-label" style="margin-bottom: 4px;">Pilih / Ubah Data Pinjaman & Anggota *</label>
@@ -607,22 +616,21 @@ require_once __DIR__ . '/header.php';
             <div id="eadPinjList" style="max-height: 220px; overflow-y: auto;"></div>
           </div>
         </div>
+
+        <!-- Baris 2: Angsuran Ke + (Tanggal Bayar jika Potongan | Keterangan jika Kas SP) -->
         <div class="form-row">
           <div class="form-col form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Angsuran Ke- *</label>
             <input type="number" name="angsuran_ke" id="ead_ke" class="form-control" min="1" required style="font-weight: 700;">
           </div>
-          <div class="form-col form-group" style="margin-bottom: 10px;">
-            <label class="form-label" style="margin-bottom: 4px;">Tanggal Bayar *</label>
-            <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
-              <input type="text" name="tanggal_bayar" id="ead_tgl" class="form-control date-dmy-input" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
-              <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
-                <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-              </button>
-              <input type="date" id="ead_tgl_native" class="native-date-hidden" tabindex="-1" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
-            </div>
+          <div class="form-col form-group" id="ead_col_ket_sp" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
+            <input type="text" name="keterangan" id="ead_ket" class="form-control" placeholder="Masukkan keterangan...">
           </div>
+          <div class="form-col form-group" id="ead_col_tgl_pot_slot" style="margin-bottom: 10px; display: none;"></div>
         </div>
+
+        <!-- Baris 3: Angsuran Pokok + Angsuran Bunga -->
         <div class="form-row">
           <div class="form-col form-group" style="margin-bottom: 10px;">
             <label class="form-label" style="margin-bottom: 4px;">Angsuran Pokok (Rp) *</label>
@@ -633,14 +641,51 @@ require_once __DIR__ . '/header.php';
             <input type="text" name="angsuran_bunga" id="ead_bunga" class="form-control" oninput="formatRupiahInput(this); hitungTotalEad();" required style="font-weight: 700;">
           </div>
         </div>
-        <div class="form-row">
-          <div class="form-col form-group" style="margin-bottom: 6px;">
-            <label class="form-label" style="margin-bottom: 4px;">Total Pembayaran (Rp)</label>
-            <input type="text" id="ead_total" class="form-control" readonly style="font-weight: 700; color: var(--primary); background: #f8fafc;">
+
+        <!-- Baris 4: Total Pembayaran + (Tanggal Bayar jika Kas SP; full-width jika Potongan) -->
+        <div class="form-row" id="ead_row_total_tgl">
+          <div class="form-col form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 4px;">Total Pembayaran (Rp) *</label>
+            <input type="text" id="ead_total" class="form-control" readonly style="font-weight: 800; color: #059669; background: #ecfdf5; border-color: #a7f3d0;">
           </div>
-          <div class="form-col form-group" style="margin-bottom: 6px;">
-            <label class="form-label" style="margin-bottom: 4px;">Keterangan</label>
-            <input type="text" name="keterangan" id="ead_ket" class="form-control" placeholder="Isi keterangan (opsional)...">
+          <div class="form-col form-group" id="ead_col_tgl_sp_slot" style="margin-bottom: 10px;">
+            <div id="ead_tgl_field_wrap">
+              <label class="form-label" style="margin-bottom: 4px;">Tanggal Bayar *</label>
+              <div class="input-date-dmy" style="position: relative; display: flex; align-items: center;">
+                <input type="text" name="tanggal_bayar" id="ead_tgl" class="form-control date-dmy-input" placeholder="dd/mm/yyyy" maxlength="10" oninput="formatDmyInput(this)" required style="padding-right: 40px; font-weight: 600;">
+                <button type="button" class="btn-date-picker" tabindex="-1" onclick="triggerDatePicker(this)" style="position: absolute; right: 4px; background: none; border: none; padding: 6px 8px; cursor: pointer; color: var(--text-muted);" title="Buka Kalender">
+                  <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                </button>
+                <input type="date" id="ead_tgl_native" class="native-date-hidden" tabindex="-1" onchange="syncNativeToDmy(this)" style="position: absolute; right: 0; bottom: 0; width: 0; height: 0; opacity: 0; border: none; pointer-events: none;">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Blok Khusus Mode Potongan: Keterangan (Gaji/TPP) + Bulan & Tahun -->
+        <div id="ead_potongan_block" style="display: none;">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 6px;">Keterangan *</label>
+            <div class="radio-pill-group">
+              <label class="radio-pill-box">
+                <input type="radio" name="pot_metode" value="Gaji" id="ead_pot_gaji" checked>
+                <span class="radio-pill-text">Gaji</span>
+              </label>
+              <label class="radio-pill-box">
+                <input type="radio" name="pot_metode" value="TPP" id="ead_pot_tpp">
+                <span class="radio-pill-text">TPP</span>
+              </label>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-col form-group" style="margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 4px;">Bulan (1–12) *</label>
+              <input type="number" name="pot_bulan" id="ead_pot_bulan" class="form-control" min="1" max="12" value="<?= (int)date('n') ?>">
+            </div>
+            <div class="form-col form-group" style="margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 4px;">Tahun *</label>
+              <input type="number" name="pot_tahun" id="ead_pot_tahun" class="form-control" min="2000" max="2100" value="<?= (int)date('Y') ?>">
+            </div>
           </div>
         </div>
       </div>
@@ -1313,7 +1358,47 @@ function renderDetailPinjamanModal(d) {
     document.getElementById('ead_tgl_native').value = it.tanggal_ymd || '';
     document.getElementById('ead_pokok').value = 'Rp ' + Math.round(it.pokok_raw).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     document.getElementById('ead_bunga').value = 'Rp ' + Math.round(it.bunga_raw).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    document.getElementById('ead_ket').value = (it.keterangan_raw && it.keterangan_raw.toLowerCase() !== 'langsung') ? it.keterangan_raw : '';
+
+    // Deteksi apakah berasal dari Potongan (Gaji / TPP) atau dari Kas SP / Pinjaman
+    const ketRaw = String(it.keterangan_raw || '').trim();
+    const isPot = /\b(gaji|tpp)\b/i.test(ketRaw);
+    document.getElementById('ead_is_potongan').value = isPot ? '1' : '0';
+    document.getElementById('ead_modal_title').textContent = isPot ? 'Edit Potongan Angsuran Pinjaman' : 'Edit Pembayaran Angsuran';
+
+    const tglWrap = document.getElementById('ead_tgl_field_wrap');
+    const slotPot = document.getElementById('ead_col_tgl_pot_slot');
+    const slotSp  = document.getElementById('ead_col_tgl_sp_slot');
+    const colKetSp = document.getElementById('ead_col_ket_sp');
+    const potBlock = document.getElementById('ead_potongan_block');
+
+    if (isPot) {
+      if (slotPot && tglWrap) { slotPot.appendChild(tglWrap); slotPot.style.display = ''; }
+      if (slotSp) slotSp.style.display = 'none';
+      if (colKetSp) colKetSp.style.display = 'none';
+      if (potBlock) potBlock.style.display = '';
+
+      const metode = /tpp/i.test(ketRaw) ? 'TPP' : 'Gaji';
+      document.getElementById('ead_pot_gaji').checked = (metode !== 'TPP');
+      document.getElementById('ead_pot_tpp').checked = (metode === 'TPP');
+      const blnMap = {januari:1,februari:2,maret:3,april:4,mei:5,juni:6,juli:7,agustus:8,september:9,oktober:10,november:11,desember:12};
+      let bln = it.tanggal_ymd ? parseInt(it.tanggal_ymd.slice(5, 7), 10) : (new Date().getMonth() + 1);
+      let thn = it.tanggal_ymd ? parseInt(it.tanggal_ymd.slice(0, 4), 10) : new Date().getFullYear();
+      const m = ketRaw.match(/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(\d{4})/i);
+      if (m) { bln = blnMap[m[1].toLowerCase()] || bln; thn = parseInt(m[2], 10) || thn; }
+      document.getElementById('ead_pot_bulan').value = bln;
+      document.getElementById('ead_pot_tahun').value = thn;
+      document.getElementById('ead_pot_bulan').required = true;
+      document.getElementById('ead_pot_tahun').required = true;
+    } else {
+      if (slotSp && tglWrap) { slotSp.appendChild(tglWrap); slotSp.style.display = ''; }
+      if (slotPot) slotPot.style.display = 'none';
+      if (colKetSp) colKetSp.style.display = '';
+      if (potBlock) potBlock.style.display = 'none';
+      document.getElementById('ead_pot_bulan').required = false;
+      document.getElementById('ead_pot_tahun').required = false;
+      document.getElementById('ead_ket').value = (ketRaw && ketRaw.toLowerCase() !== 'langsung') ? ketRaw : '';
+    }
+
     hitungTotalEad();
     openModal('modalEditAngsuranDetail');
   };

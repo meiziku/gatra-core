@@ -4,7 +4,7 @@
  * Mendukung PostgreSQL (Supabase), MySQL, dan SQLite secara transparan
  */
 
-define('GATRA_SCHEMA_VERSION', '7');
+define('GATRA_SCHEMA_VERSION', '8');
 
 /**
  * Helper upsert tabel pengaturan lintas driver (PostgreSQL, MySQL, SQLite)
@@ -743,6 +743,7 @@ function ensure_tutup_buku_table($pdo) {
                 CREATE TABLE IF NOT EXISTS tutup_buku_tahunan (
                     tahun INTEGER PRIMARY KEY,
                     shu_dipindahkan DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    penyusutan_dipindahkan DECIMAL(15,2) NOT NULL DEFAULT 0,
                     total_aktiva DECIMAL(15,2) NOT NULL DEFAULT 0,
                     total_pasiva DECIMAL(15,2) NOT NULL DEFAULT 0,
                     is_locked INTEGER NOT NULL DEFAULT 1,
@@ -756,6 +757,7 @@ function ensure_tutup_buku_table($pdo) {
                 CREATE TABLE IF NOT EXISTS tutup_buku_tahunan (
                     tahun INT PRIMARY KEY,
                     shu_dipindahkan NUMERIC(15,2) NOT NULL DEFAULT 0,
+                    penyusutan_dipindahkan NUMERIC(15,2) NOT NULL DEFAULT 0,
                     total_aktiva NUMERIC(15,2) NOT NULL DEFAULT 0,
                     total_pasiva NUMERIC(15,2) NOT NULL DEFAULT 0,
                     is_locked SMALLINT NOT NULL DEFAULT 1,
@@ -769,6 +771,7 @@ function ensure_tutup_buku_table($pdo) {
                 CREATE TABLE IF NOT EXISTS `tutup_buku_tahunan` (
                     `tahun` INT PRIMARY KEY,
                     `shu_dipindahkan` DECIMAL(15,2) NOT NULL DEFAULT 0,
+                    `penyusutan_dipindahkan` DECIMAL(15,2) NOT NULL DEFAULT 0,
                     `total_aktiva` DECIMAL(15,2) NOT NULL DEFAULT 0,
                     `total_pasiva` DECIMAL(15,2) NOT NULL DEFAULT 0,
                     `is_locked` TINYINT(1) NOT NULL DEFAULT 1,
@@ -778,6 +781,14 @@ function ensure_tutup_buku_table($pdo) {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
         }
+        // Migrasi kolom penyusutan_dipindahkan untuk database lama
+        try {
+            if ($driver === 'pgsql') {
+                $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN IF NOT EXISTS penyusutan_dipindahkan NUMERIC(15,2) NOT NULL DEFAULT 0");
+            } else {
+                $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN penyusutan_dipindahkan DECIMAL(15,2) NOT NULL DEFAULT 0");
+            }
+        } catch (Exception $e2) {}
     } catch (Exception $e) {}
 }
 

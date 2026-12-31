@@ -144,7 +144,7 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
     $anggotaAktifTpl = $db->query("SELECT nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
     if (!empty($anggotaAktifTpl)) {
         foreach ($anggotaAktifTpl as $ag) {
-            $pkVal = (strtoupper(trim((string)($ag['pekerjaan'] ?? ''))) === 'ASN') ? 'ASN' : 'NON ASN';
+            $pkVal = normalize_pekerjaan($ag['pekerjaan'] ?? '');
             $rowsTemplate[] = [
                 $tglHariIni,
                 $ag['nama'],
@@ -162,7 +162,8 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
         }
     } else {
         $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 1', 'ASN', 0, 100000, 500000, 0, 500000, 40000, 'Gaji', $bulanDefault, $tahunBukuDefault];
-        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 2', 'NON ASN', 0, 100000, 0, 248700, 0, 0, 'TPP', $bulanDefault, $tahunBukuDefault];
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 2', 'PW', 0, 100000, 0, 248700, 0, 0, 'Gaji', $bulanDefault, $tahunBukuDefault];
+        $rowsTemplate[] = [$tglHariIni, 'CONTOH ANGGOTA 3', 'NON', 0, 100000, 0, 0, 0, 0, 'Gaji', $bulanDefault, $tahunBukuDefault];
     }
 
     $colWidths = [14, 34, 14, 18, 18, 20, 22, 18, 18, 14, 10, 10];
@@ -645,7 +646,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $rowHasPk = $hasPekerjaanCol;
                 if (!$rowHasPk) {
                     $c2Val = strtoupper(trim((string)($cols[2] ?? '')));
-                    if ($c2Val === 'ASN' || $c2Val === 'NON ASN' || $c2Val === 'NON') {
+                    if ($c2Val === 'ASN' || $c2Val === 'PW' || $c2Val === 'NON ASN' || $c2Val === 'NON') {
                         $rowHasPk = true;
                     }
                 }
@@ -914,10 +915,13 @@ if (!in_array($filterMetode, ['semua', 'Gaji', 'TPP'])) {
     $filterMetode = 'semua';
 }
 $filterStatusPeg = $_GET['filter_status'] ?? 'semua';
-if (!in_array($filterStatusPeg, ['semua', 'ASN', 'Non'])) {
+if (strcasecmp($filterStatusPeg, 'Non') === 0 || strcasecmp($filterStatusPeg, 'NON ASN') === 0) {
+    $filterStatusPeg = 'NON';
+}
+if (!in_array($filterStatusPeg, ['semua', 'ASN', 'PW', 'NON'], true)) {
     $filterStatusPeg = 'semua';
 }
-if ($filterMetode === 'TPP' && $filterStatusPeg === 'Non') {
+if ($filterMetode === 'TPP' && $filterStatusPeg === 'NON') {
     $filterStatusPeg = 'ASN';
 }
 
@@ -1032,7 +1036,7 @@ foreach ($rowsSimpanan as $s) {
         'jenis_simpanan' => $s['jenis_simpanan'],
         'nama_anggota'   => $s['nama_anggota'],
         'no_anggota'     => $s['no_anggota'],
-        'status_pegawai' => (strtoupper(trim($s['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
+        'status_pegawai' => normalize_pekerjaan($s['pekerjaan_anggota'] ?? ''),
         'nominal'        => $nominalVal,
         'pokok'          => 0,
         'jasa'           => 0,
@@ -1062,7 +1066,7 @@ foreach ($rowsPendidikan as $sp) {
         'tenor_bulan'    => (int)$sp['tenor_bulan'],
         'nama_anggota'   => $sp['nama_anggota'],
         'no_anggota'     => $sp['no_anggota'],
-        'status_pegawai' => (strtoupper(trim($sp['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
+        'status_pegawai' => normalize_pekerjaan($sp['pekerjaan_anggota'] ?? ''),
         'nominal'        => $nominalVal,
         'pokok'          => 0,
         'jasa'           => 0,
@@ -1092,7 +1096,7 @@ foreach ($rowsAngsuran as $ag) {
         'lama_bulan'     => (int)$ag['lama_bulan'],
         'nama_anggota'   => $ag['nama_anggota'],
         'no_anggota'     => $ag['no_anggota'],
-        'status_pegawai' => (strtoupper(trim($ag['pekerjaan_anggota'] ?? '')) === 'ASN') ? 'ASN' : 'Non',
+        'status_pegawai' => normalize_pekerjaan($ag['pekerjaan_anggota'] ?? ''),
         'nominal'        => $nominalVal,
         'pokok'          => (float)$ag['angsuran_pokok'],
         'jasa'           => (float)$ag['angsuran_bunga'],
@@ -1141,7 +1145,7 @@ $totalPotAngsuranJasa = 0;
 $noUrutInput = 1;
 foreach ($allPotongan as $row) {
     if ($filterMetode !== 'semua' && $row['metode'] !== $filterMetode) continue;
-    if ($filterStatusPeg !== 'semua' && ($row['status_pegawai'] ?? 'Non') !== $filterStatusPeg) continue;
+    if ($filterStatusPeg !== 'semua' && ($row['status_pegawai'] ?? 'NON') !== $filterStatusPeg) continue;
     if (!empty($filterBulanArr) && !in_array((int)$row['bulan'], $filterBulanArr, true)) continue;
     if ($filterTahun !== 'semua' && (int)$row['tahun'] !== $filterTahun) continue;
 
@@ -1373,12 +1377,13 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Status: ASN / Non -->
+        <!-- Status: ASN / PW / NON -->
         <div>
           <div class="pot-filter-group-title">Status</div>
-          <div class="pot-pill-col">
+          <div style="display: grid; grid-template-columns: repeat(2, auto); gap: 4px;">
             <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'ASN' ? 'active' : '' ?>" id="btnStatusASN" onclick="togglePotStatus('ASN')">ASN</button>
-            <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'Non' ? 'active' : '' ?>" id="btnStatusNon" onclick="togglePotStatus('Non')">Non</button>
+            <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'PW' ? 'active' : '' ?>" id="btnStatusPW" onclick="togglePotStatus('PW')">PW</button>
+            <button type="button" class="pot-pill-btn <?= $filterStatusPeg === 'NON' ? 'active' : '' ?>" id="btnStatusNON" onclick="togglePotStatus('NON')" style="grid-column: 1 / -1;">NON</button>
           </div>
         </div>
 
@@ -1421,17 +1426,17 @@ require_once __DIR__ . '/header.php';
     const hidStatus = document.getElementById('hidFilterStatus');
     const hidBulan = document.getElementById('hidFilterBulan');
     const btnTPP = document.getElementById('btnMetodeTPP');
-    const btnNon = document.getElementById('btnStatusNon');
+    const btnNon = document.getElementById('btnStatusNON');
 
     function syncConstraints() {
       if (!hidMetode || !hidStatus) return;
       if (hidMetode.value === 'TPP') {
         if (btnNon) btnNon.disabled = true;
-        if (hidStatus.value === 'Non') hidStatus.value = 'ASN';
+        if (hidStatus.value === 'NON') hidStatus.value = 'ASN';
       } else if (btnNon) {
         btnNon.disabled = false;
       }
-      if (hidStatus.value === 'Non') {
+      if (hidStatus.value === 'NON') {
         if (btnTPP) btnTPP.disabled = true;
         if (hidMetode.value === 'TPP') hidMetode.value = 'Gaji';
       } else if (btnTPP) {
@@ -1446,11 +1451,14 @@ require_once __DIR__ . '/header.php';
       const bGaji = document.getElementById('btnMetodeGaji');
       const bTpp = document.getElementById('btnMetodeTPP');
       const bAsn = document.getElementById('btnStatusASN');
-      const bNon = document.getElementById('btnStatusNon');
+      const bPw = document.getElementById('btnStatusPW');
+      const bNon = document.getElementById('btnStatusNON');
       if (bGaji) bGaji.classList.toggle('active', m === 'Gaji');
       if (bTpp) bTpp.classList.toggle('active', m === 'TPP');
       if (bAsn) bAsn.classList.toggle('active', s === 'ASN');
-      if (bNon) bNon.classList.toggle('active', s === 'Non');
+      if (bPw) bPw.classList.toggle('active', s === 'PW');
+      if (bNon) bNon.classList.toggle('active', s === 'NON');
+      syncConstraints();
     }
 
     window.togglePotMetode = function(val) {
@@ -1458,7 +1466,7 @@ require_once __DIR__ . '/header.php';
         hidMetode.value = 'semua';
       } else {
         hidMetode.value = val;
-        if (val === 'TPP') {
+        if (val === 'TPP' && hidStatus.value === 'NON') {
           hidStatus.value = 'ASN';
         }
       }
@@ -1470,7 +1478,7 @@ require_once __DIR__ . '/header.php';
         hidStatus.value = 'semua';
       } else {
         hidStatus.value = val;
-        if (val === 'Non') {
+        if (val === 'NON') {
           hidMetode.value = 'Gaji';
         }
       }

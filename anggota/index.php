@@ -67,59 +67,85 @@ foreach ($shuCfgList as $pos) {
     if (($pos['id'] ?? 0) == 2) $alokasiJasaUsahaRp = ($persen / 100) * $dasarShuBagi;
 }
 
-// Total Pokok & Wajib seluruh anggota s/d $endY dan milik anggota ini
-$stTotPW = $db->prepare("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE jenis_simpanan IN ('pokok','wajib') AND tanggal <= ?");
-$stTotPW->execute([$endY]);
-$totPokokWajibAll = (float)$stTotPW->fetchColumn();
+$isMemberKeluar = (strtolower(trim((string)($memberProfile['status'] ?? 'aktif'))) !== 'aktif')
+    || (!empty($memberProfile['tanggal_keluar']) && $memberProfile['tanggal_keluar'] <= $endY);
 
-$stMySimpEnd = $db->prepare("SELECT jenis_simpanan, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_v FROM simpanan WHERE anggota_id = ? AND tanggal <= ? GROUP BY jenis_simpanan");
-$stMySimpEnd->execute([$anggotaId, $endY]);
-$mySpEnd = 0.0; $mySwEnd = 0.0;
-foreach ($stMySimpEnd->fetchAll(PDO::FETCH_ASSOC) as $ms) {
-    if ($ms['jenis_simpanan'] === 'pokok') $mySpEnd += (float)$ms['net_v'];
-    elseif ($ms['jenis_simpanan'] === 'wajib') $mySwEnd += (float)$ms['net_v'];
-}
+if ($isMemberKeluar) {
+    $shuPokok = 0.0;
+    $shuWajib = 0.0;
+    $shuPinjaman = 0.0;
+    $shuTotal = 0.0;
+    $jasaManasuka = 0.0;
+} else {
+    // Total Pokok & Wajib seluruh anggota aktif s/d $endY dan milik anggota ini
+    $stTotPW = $db->prepare("
+        SELECT COALESCE(SUM(CASE WHEN s.tipe_transaksi='setor' THEN s.nominal ELSE -s.nominal END), 0)
+        FROM simpanan s
+        JOIN anggota a ON s.anggota_id = a.id
+        WHERE s.jenis_simpanan IN ('pokok','wajib') AND s.tanggal <= ?
+          AND LOWER(COALESCE(a.status, 'aktif')) = 'aktif'
+          AND (a.tanggal_keluar IS NULL OR a.tanggal_keluar = '' OR a.tanggal_keluar > ?)
+    ");
+    $stTotPW->execute([$endY, $endY]);
+    $totPokokWajibAll = (float)$stTotPW->fetchColumn();
 
-// Total Bunga Pinjaman seluruh anggota & milik anggota ini pada Tahun Buku aktif
-$stTotBunga = $db->prepare("SELECT COALESCE(SUM(angsuran_bunga), 0) FROM angsuran WHERE tanggal_bayar BETWEEN ? AND ?");
-$stTotBunga->execute([$startY, $endY]);
-$totBungaPinjamanAll = (float)$stTotBunga->fetchColumn();
+    $stMySimpEnd = $db->prepare("SELECT jenis_simpanan, COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) AS net_v FROM simpanan WHERE anggota_id = ? AND tanggal <= ? GROUP BY jenis_simpanan");
+    $stMySimpEnd->execute([$anggotaId, $endY]);
+    $mySpEnd = 0.0; $mySwEnd = 0.0;
+    foreach ($stMySimpEnd->fetchAll(PDO::FETCH_ASSOC) as $ms) {
+        if ($ms['jenis_simpanan'] === 'pokok') $mySpEnd += (float)$ms['net_v'];
+        elseif ($ms['jenis_simpanan'] === 'wajib') $mySwEnd += (float)$ms['net_v'];
+    }
 
-$stMyBunga = $db->prepare("SELECT COALESCE(SUM(ag.angsuran_bunga), 0) FROM angsuran ag JOIN pinjaman p ON ag.pinjaman_id = p.id WHERE p.anggota_id = ? AND ag.tanggal_bayar BETWEEN ? AND ?");
-$stMyBunga->execute([$anggotaId, $startY, $endY]);
-$myBungaPinj = (float)$stMyBunga->fetchColumn();
+    // Total Bunga Pinjaman seluruh anggota aktif & milik anggota ini pada Tahun Buku aktif
+    $stTotBunga = $db->prepare("
+        SELECT COALESCE(SUM(ag.angsuran_bunga), 0)
+        FROM angsuran ag
+        JOIN pinjaman p ON ag.pinjaman_id = p.id
+        JOIN anggota a ON p.anggota_id = a.id
+        WHERE ag.tanggal_bayar BETWEEN ? AND ?
+          AND LOWER(COALESCE(a.status, 'aktif')) = 'aktif'
+          AND (a.tanggal_keluar IS NULL OR a.tanggal_keluar = '' OR a.tanggal_keluar > ?)
+    ");
+    $stTotBunga->execute([$startY, $endY, $endY]);
+    $totBungaPinjamanAll = (float)$stTotBunga->fetchColumn();
 
-$shuPokok    = ($totPokokWajibAll > 0) ? ($mySpEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
-$shuWajib    = ($totPokokWajibAll > 0) ? ($mySwEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
-$shuPinjaman = ($totBungaPinjamanAll > 0) ? ($myBungaPinj * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0.0;
-$shuTotal    = $shuPokok + $shuWajib + $shuPinjaman;
+    $stMyBunga = $db->prepare("SELECT COALESCE(SUM(ag.angsuran_bunga), 0) FROM angsuran ag JOIN pinjaman p ON ag.pinjaman_id = p.id WHERE p.anggota_id = ? AND ag.tanggal_bayar BETWEEN ? AND ?");
+    $stMyBunga->execute([$anggotaId, $startY, $endY]);
+    $myBungaPinj = (float)$stMyBunga->fetchColumn();
 
-// Jasa Manasuka (3%/tahun dihitung harian sesuai lama saldo mengendap, identik Rekap SHU)
-$stManAwal = $db->prepare("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal < ?");
-$stManAwal->execute([$anggotaId, $startY]);
-$curBalMan = (float)$stManAwal->fetchColumn();
+    $shuPokok    = ($totPokokWajibAll > 0) ? ($mySpEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
+    $shuWajib    = ($totPokokWajibAll > 0) ? ($mySwEnd * $alokasiJasaModalRp / $totPokokWajibAll) : 0.0;
+    $shuPinjaman = ($totBungaPinjamanAll > 0) ? ($myBungaPinj * $alokasiJasaUsahaRp / $totBungaPinjamanAll) : 0.0;
+    $shuTotal    = $shuPokok + $shuWajib + $shuPinjaman;
 
-$stManMut = $db->prepare("SELECT tanggal, tipe_transaksi, nominal FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal BETWEEN ? AND ? ORDER BY tanggal ASC, id ASC");
-$stManMut->execute([$anggotaId, $startY, $endY]);
-$dailyRate = 0.03 / 365.0;
-$tsCur = new DateTime($startY);
-$tsEnd = new DateTime($endY);
-$jasaManasuka = 0.0;
-foreach ($stManMut->fetchAll(PDO::FETCH_ASSOC) as $mm) {
-    $tsMut = new DateTime($mm['tanggal']);
-    if ($tsMut > $tsCur) {
-        $diffDays = $tsCur->diff($tsMut)->days;
+    // Jasa Manasuka (3%/tahun dihitung harian sesuai lama saldo mengendap, identik Rekap SHU)
+    $stManAwal = $db->prepare("SELECT COALESCE(SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END), 0) FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal < ?");
+    $stManAwal->execute([$anggotaId, $startY]);
+    $curBalMan = (float)$stManAwal->fetchColumn();
+
+    $stManMut = $db->prepare("SELECT tanggal, tipe_transaksi, nominal FROM simpanan WHERE anggota_id = ? AND jenis_simpanan IN ('sukarela','manasuka') AND tanggal BETWEEN ? AND ? ORDER BY tanggal ASC, id ASC");
+    $stManMut->execute([$anggotaId, $startY, $endY]);
+    $dailyRate = 0.03 / 365.0;
+    $tsCur = new DateTime($startY);
+    $tsEnd = new DateTime($endY);
+    $jasaManasuka = 0.0;
+    foreach ($stManMut->fetchAll(PDO::FETCH_ASSOC) as $mm) {
+        $tsMut = new DateTime($mm['tanggal']);
+        if ($tsMut > $tsCur) {
+            $diffDays = $tsCur->diff($tsMut)->days;
+            if ($curBalMan > 0 && $diffDays > 0) {
+                $jasaManasuka += $curBalMan * $dailyRate * $diffDays;
+            }
+            $tsCur = clone $tsMut;
+        }
+        $curBalMan += ($mm['tipe_transaksi'] === 'setor') ? (float)$mm['nominal'] : -(float)$mm['nominal'];
+    }
+    if ($tsEnd >= $tsCur) {
+        $diffDays = $tsCur->diff($tsEnd)->days + 1;
         if ($curBalMan > 0 && $diffDays > 0) {
             $jasaManasuka += $curBalMan * $dailyRate * $diffDays;
         }
-        $tsCur = clone $tsMut;
-    }
-    $curBalMan += ($mm['tipe_transaksi'] === 'setor') ? (float)$mm['nominal'] : -(float)$mm['nominal'];
-}
-if ($tsEnd >= $tsCur) {
-    $diffDays = $tsCur->diff($tsEnd)->days + 1;
-    if ($curBalMan > 0 && $diffDays > 0) {
-        $jasaManasuka += $curBalMan * $dailyRate * $diffDays;
     }
 }
 

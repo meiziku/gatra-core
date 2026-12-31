@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:title="MENU UTAMA">
+        <menu>
+            <item android:id="@+id/dnav_dashboard" android:icon="@drawable/ic_nav_home" android:title="Dashboard" />
+            <item android:id="@+id/dnav_anggota" android:icon="@drawable/ic_nav_profile" android:title="Data Anggota" />
+        </menu>
+    </item>
+
+    <item android:title="TRANSAKSI KEUANGAN SP">
+        <menu>
+            <item android:id="@+id/dnav_simpanan" android:icon="@drawable/ic_nav_wallet" android:title="Simpanan Anggota" />
+            <item android:id="@+id/dnav_pendidikan" android:icon="@drawable/ic_nav_school" android:title="Simpanan Pendidikan" />
+            <item android:id="@+id/dnav_pinjaman" android:icon="@drawable/ic_nav_loan" android:title="Pinjaman Anggota" />
+            <item android:id="@+id/dnav_angsuran" android:icon="@drawable/ic_nav_loan" android:title="Bayar Angsuran" />
+            <item android:id="@+id/dnav_kas_sp" android:icon="@drawable/ic_nav_wallet" android:title="Laporan Kas SP" />
+            <item android:id="@+id/dnav_potongan" android:icon="@drawable/ic_nav_cash" android:title="Potongan Gaji &amp; TPP" />
+        </menu>
+    </item>
+
+    <item android:title="BUKU KAS &amp; BANK">
+        <menu>
+            <item android:id="@+id/dnav_kas_umum" android:icon="@drawable/ic_nav_cash" android:title="Kas Umum" />
+            <item android:id="@+id/dnav_kas_bank" android:icon="@drawable/ic_nav_cash" android:title="Kas Bank" />
+            <item android:id="@+id/dnav_kas_toko" android:icon="@drawable/ic_nav_cash" android:title="Kas Toko" />
+        </menu>
+    </item>
+
+    <item android:title="LAPORAN &amp; ANALISIS">
+        <menu>
+            <item android:id="@+id/dnav_lap_wajib" android:icon="@drawable/ic_nav_chart" android:title="Simpanan Wajib" />
+            <item android:id="@+id/dnav_lap_manasuka" android:icon="@drawable/ic_nav_chart" android:title="Simpanan Manasuka" />
+            <item android:id="@+id/dnav_lap_lhu" android:icon="@drawable/ic_nav_chart" android:title="Laporan Hasil Usaha" />
+            <item android:id="@+id/dnav_lap_neraca" android:icon="@drawable/ic_nav_chart" android:title="Neraca" />
+            <item android:id="@+id/dnav_lap_shu" android:icon="@drawable/ic_nav_chart" android:title="Rekap SHU" />
+            <item android:id="@+id/dnav_lap_ekuitas" android:icon="@drawable/ic_nav_chart" android:title="Perubahan Ekuitas" />
+        </menu>
+    </item>
+
+    <item android:title="KONFIGURASI">
+        <menu>
+            <item android:id="@+id/dnav_pengaturan" android:icon="@drawable/ic_nav_profile" android:title="Pengaturan" />
+        </menu>
+    </item>
+</menu>

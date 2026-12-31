@@ -432,10 +432,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $db->beginTransaction();
         if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
             $stmtTb = $db->prepare("
-                INSERT INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
-                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                INSERT INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
                 ON CONFLICT (tahun) DO UPDATE SET
                     shu_dipindahkan = EXCLUDED.shu_dipindahkan,
+                    penyusutan_dipindahkan = EXCLUDED.penyusutan_dipindahkan,
                     total_aktiva = EXCLUDED.total_aktiva,
                     total_pasiva = EXCLUDED.total_pasiva,
                     is_locked = EXCLUDED.is_locked,
@@ -445,13 +446,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             ");
         } else {
             $stmtTb = $db->prepare("
-                REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
-                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
             ");
         }
         $stmtTb->execute([
             $tahunTutup,
             $ringkasan['saldo_b42'],
+            $ringkasan['saldo_a22'],
             $ringkasan['total_aktiva'],
             $ringkasan['total_pasiva'],
             date('Y-m-d H:i:s'),
@@ -472,7 +474,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $db->commit();
         // Reset filter tahun di sesi agar halaman transaksi langsung mengarah ke tahun buku baru
         unset($_SESSION['gatra_filters']);
-        set_flash('success', "Tutup Buku Tahun {$tahunTutup} berhasil! SHU Tahun Berjalan sebesar <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dipindahkan ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong>, periode ≤ 31/12/{$tahunTutup} dikunci, dan Tahun Buku aktif kini <strong>{$tahunBaru}</strong>.");
+        $infoPenyusutan = ((float)$ringkasan['saldo_a22'] != 0)
+            ? ', <strong>[A.2.1] Inventaris</strong> dikurangi <strong>[A.2.2] Akumulasi Penyusutan</strong> sebesar <strong>' . rupiah($ringkasan['saldo_a22']) . '</strong> (saldo A.2.2 menjadi Rp 0)'
+            : '';
+        set_flash('success', "Tutup Buku Tahun {$tahunTutup} berhasil! SHU Tahun Berjalan sebesar <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dipindahkan ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong>{$infoPenyusutan}, periode ≤ 31/12/{$tahunTutup} dikunci, dan Tahun Buku aktif kini <strong>{$tahunBaru}</strong>.");
     } catch (Exception $e) {
         if ($db->inTransaction()) $db->rollBack();
         set_flash('error', 'Gagal memproses tutup buku: ' . $e->getMessage());
@@ -491,9 +496,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 set_flash('error', "Gagal mengunci kembali Tahun {$tahun}: Neraca berselisih " . rupiah($ringkasan['selisih']) . ". Perbaiki selisih terlebih dahulu.");
                 redirect('pengaturan.php?tab=tutup_buku');
             }
-            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 1, shu_dipindahkan = ?, total_aktiva = ?, total_pasiva = ?, tanggal_tutup = ? WHERE tahun = ?")
-               ->execute([$ringkasan['saldo_b42'], $ringkasan['total_aktiva'], $ringkasan['total_pasiva'], date('Y-m-d H:i:s'), $tahun]);
-            set_flash('success', "Tahun Buku {$tahun} berhasil dikunci kembali dan nilai SHU pindahan diperbarui menjadi <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong>.");
+            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 1, shu_dipindahkan = ?, penyusutan_dipindahkan = ?, total_aktiva = ?, total_pasiva = ?, tanggal_tutup = ? WHERE tahun = ?")
+               ->execute([$ringkasan['saldo_b42'], $ringkasan['saldo_a22'], $ringkasan['total_aktiva'], $ringkasan['total_pasiva'], date('Y-m-d H:i:s'), $tahun]);
+            set_flash('success', "Tahun Buku {$tahun} berhasil dikunci kembali. SHU pindahan diperbarui menjadi <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dan netting Akumulasi Penyusutan Inventaris sebesar <strong>" . rupiah($ringkasan['saldo_a22']) . "</strong>.");
         } else {
             $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 0 WHERE tahun = ?")->execute([$tahun]);
             set_flash('info', "Kunci periode Tahun Buku {$tahun} dibuka sementara untuk revisi audit. Jangan lupa klik <strong>Kunci Ulang</strong> setelah selesai revisi.");
@@ -2309,6 +2314,7 @@ require_once __DIR__ . '/header.php';
           <ul style="margin: 6px 0 0 18px; padding: 0;">
             <li>Saldo Kas, Piutang, Simpanan, dan Dana akhir <?= $tahunAktif ?> otomatis terbawa ke <?= $tahunAktif + 1 ?>.</li>
             <li>SHU Tahun Berjalan <?= $tahunAktif ?> otomatis berpindah ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong> sehingga Neraca 01/01/<?= $tahunAktif + 1 ?> langsung <strong>SEIMBANG (Rp 0)</strong> dan <strong>[B.4.2]</strong> mulai dari Rp 0.</li>
+            <li>Saldo <strong>[A.2.1] Inventaris</strong> otomatis dikurangi <strong>[A.2.2] Akumulasi Penyusutan Inventaris</strong> (<?= rupiah($ringkasanAktif['saldo_a22']) ?>) sehingga saldo <strong>[A.2.2]</strong> di Tahun <?= $tahunAktif + 1 ?> mulai dari <strong>Rp 0</strong>.</li>
             <li>Saat pembagian SHU / RAT di awal <?= $tahunAktif + 1 ?>, silakan input manual di Kas Umum/Kas Bank dengan kategori <strong>[B.4.1] SHU Tahun Sebelumnya</strong> (kas keluar), lalu pemasukan pos dana (<strong>[B.2.x] / [B.3.3]</strong>) dan Bunga Manasuka secara manual.</li>
             <li>Laporan Tahun <?= $tahunAktif ?> tetap bisa dilihat & dicetak kapan saja lewat pemilih Tahun Buku di halaman Laporan.</li>
           </ul>

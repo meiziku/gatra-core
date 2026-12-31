@@ -46,7 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $simpanan_id = (int)($_POST['simpanan_id'] ?? 0);
     $anggota_id = (int)($_POST['anggota_id'] ?? 0);
     $jenis_simpanan = $_POST['jenis_simpanan'] ?? 'wajib';
-    $tipe_transaksi = $_POST['tipe_transaksi'] ?? 'setor';
+    $isPotMode = (($_POST['is_potongan_mode'] ?? '0') === '1');
+    $tipe_transaksi = $isPotMode ? 'setor' : ($_POST['tipe_transaksi'] ?? 'setor');
 
     // Bersihkan nominal dari format Rp dan titik pemisah ribuan
     $rawNominal = str_replace(['Rp', '.', ' '], '', $_POST['nominal'] ?? '0');
@@ -54,7 +55,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $nominal = (float)$rawNominal;
 
     $tanggal = parse_dmy_to_ymd($_POST['tanggal'] ?? '');
-    $keterangan = trim($_POST['keterangan'] ?? '');
+    if ($isPotMode) {
+        $potMetode = (strtoupper(trim($_POST['pot_metode'] ?? '')) === 'TPP') ? 'TPP' : 'Gaji';
+        $potBulan = max(1, min(12, (int)($_POST['pot_bulan'] ?? date('n'))));
+        $potTahun = (int)($_POST['pot_tahun'] ?? date('Y'));
+        if ($potTahun < 1900 || $potTahun > 2100) $potTahun = (int)date('Y');
+        $keterangan = $potMetode . ' - ' . nama_bulan($potBulan) . ' ' . $potTahun;
+    } else {
+        $keterangan = trim($_POST['keterangan'] ?? '');
+    }
 
     if ($simpanan_id > 0 && $anggota_id > 0 && $nominal > 0) {
         $stOldTgl = $db->prepare("SELECT tanggal FROM simpanan WHERE id = ?");
@@ -387,7 +396,7 @@ require_once __DIR__ . '/header.php';
   </div>
 </div>
 
-<!-- Modal Edit Transaksi Simpanan -->
+<!-- Modal Edit Transaksi Simpanan (Dinamis: Form Potongan vs Form Kas SP) -->
 <div class="modal-overlay" id="modalEditSimpanan">
   <div class="modal-card">
     <div class="modal-header">
@@ -395,7 +404,7 @@ require_once __DIR__ . '/header.php';
         <span style="display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: #ecfdf5; color: var(--primary);">
           <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
         </span>
-        <h3 style="margin: 0;">Edit Transaksi Simpanan</h3>
+        <h3 id="edit_simpanan_modal_title" style="margin: 0;">Edit Transaksi Simpanan</h3>
       </div>
       <button type="button" class="modal-close-btn" onclick="closeModal('modalEditSimpanan')">&times;</button>
     </div>
@@ -404,6 +413,7 @@ require_once __DIR__ . '/header.php';
       <input type="hidden" name="action" value="edit_simpanan">
       <input type="hidden" name="simpanan_id" id="edit_simpanan_id">
       <input type="hidden" name="anggota_id" id="edit_simpanan_anggota_id" required>
+      <input type="hidden" name="is_potongan_mode" id="edit_simpanan_is_potongan" value="0">
       <div class="modal-body">
         
         <!-- Pilih / Ubah Anggota Koperasi (Searchable + Keyboard Arrow & Enter) -->
@@ -446,8 +456,8 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Tipe Transaksi (Radio Horizontal) -->
-        <div class="form-group">
+        <!-- Tipe Transaksi (Hanya tampil pada mode Kas SP) -->
+        <div class="form-group" id="edit_simpanan_tipe_group">
           <label class="form-label" style="font-weight: 600; display: block; margin-bottom: 6px;">Tipe Transaksi *</label>
           <div class="radio-pill-group">
             <label class="radio-pill-box radio-pill-green">
@@ -481,10 +491,37 @@ require_once __DIR__ . '/header.php';
           </div>
         </div>
 
-        <!-- Keterangan -->
-        <div class="form-group">
+        <!-- Keterangan (Mode Kas SP) -->
+        <div class="form-group" id="edit_simpanan_ket_sp_group">
           <label class="form-label">Keterangan</label>
-          <input type="text" name="keterangan" id="edit_simpanan_keterangan" class="form-control" placeholder="Isi keterangan (opsional)...">
+          <input type="text" name="keterangan" id="edit_simpanan_keterangan" class="form-control" placeholder="Masukkan keterangan...">
+        </div>
+
+        <!-- Keterangan (Mode Potongan: Gaji / TPP + Bulan & Tahun) -->
+        <div id="edit_simpanan_potongan_block" style="display: none;">
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="margin-bottom: 6px;">Keterangan *</label>
+            <div class="radio-pill-group">
+              <label class="radio-pill-box">
+                <input type="radio" name="pot_metode" value="Gaji" id="edit_simp_pot_gaji" checked>
+                <span class="radio-pill-text">Gaji</span>
+              </label>
+              <label class="radio-pill-box">
+                <input type="radio" name="pot_metode" value="TPP" id="edit_simp_pot_tpp">
+                <span class="radio-pill-text">TPP</span>
+              </label>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-col form-group" style="margin-bottom: 4px;">
+              <label class="form-label">Bulan (1–12) *</label>
+              <input type="number" name="pot_bulan" id="edit_simp_pot_bulan" class="form-control" min="1" max="12" value="<?= (int)date('n') ?>">
+            </div>
+            <div class="form-col form-group" style="margin-bottom: 4px;">
+              <label class="form-label">Tahun *</label>
+              <input type="number" name="pot_tahun" id="edit_simp_pot_tahun" class="form-control" min="2000" max="2100" value="<?= (int)date('Y') ?>">
+            </div>
+          </div>
         </div>
 
       </div>
@@ -694,10 +731,37 @@ function openEditSimpanan(d) {
     document.getElementById('edit_simpanan_native_date').value = d.tanggal_ymd;
   }
   
-  // Set Keterangan
-  const editKet = document.getElementById('edit_simpanan_keterangan');
-  if (editKet) {
-    editKet.value = (d.keterangan && d.keterangan.toLowerCase() !== 'langsung') ? d.keterangan : '';
+  // Deteksi apakah berasal dari Potongan (Gaji / TPP) atau Kas SP
+  const ketRaw = String(d.keterangan || '').trim();
+  const isPot = (d.tipe_transaksi === 'setor') && /\b(gaji|tpp)\b/i.test(ketRaw);
+  document.getElementById('edit_simpanan_is_potongan').value = isPot ? '1' : '0';
+  document.getElementById('edit_simpanan_modal_title').textContent = isPot ? 'Edit Potongan Simpanan Anggota' : 'Edit Transaksi Simpanan';
+  document.getElementById('edit_simpanan_tipe_group').style.display = isPot ? 'none' : '';
+  document.getElementById('edit_simpanan_ket_sp_group').style.display = isPot ? 'none' : '';
+  document.getElementById('edit_simpanan_potongan_block').style.display = isPot ? '' : 'none';
+
+  const inpBulan = document.getElementById('edit_simp_pot_bulan');
+  const inpTahun = document.getElementById('edit_simp_pot_tahun');
+  if (isPot) {
+    const metode = /tpp/i.test(ketRaw) ? 'TPP' : 'Gaji';
+    document.getElementById('edit_simp_pot_gaji').checked = (metode !== 'TPP');
+    document.getElementById('edit_simp_pot_tpp').checked = (metode === 'TPP');
+    const blnMap = {januari:1,februari:2,maret:3,april:4,mei:5,juni:6,juli:7,agustus:8,september:9,oktober:10,november:11,desember:12};
+    let bln = d.tanggal_ymd ? parseInt(d.tanggal_ymd.slice(5, 7), 10) : (new Date().getMonth() + 1);
+    let thn = d.tanggal_ymd ? parseInt(d.tanggal_ymd.slice(0, 4), 10) : new Date().getFullYear();
+    const m = ketRaw.match(/(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(\d{4})/i);
+    if (m) { bln = blnMap[m[1].toLowerCase()] || bln; thn = parseInt(m[2], 10) || thn; }
+    inpBulan.value = bln;
+    inpTahun.value = thn;
+    inpBulan.required = true;
+    inpTahun.required = true;
+  } else {
+    inpBulan.required = false;
+    inpTahun.required = false;
+    const editKet = document.getElementById('edit_simpanan_keterangan');
+    if (editKet) {
+      editKet.value = (ketRaw && ketRaw.toLowerCase() !== 'langsung') ? ketRaw : '';
+    }
   }
   
   openModal('modalEditSimpanan');

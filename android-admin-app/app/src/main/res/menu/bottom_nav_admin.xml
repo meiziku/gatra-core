@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/bnav_dashboard"
+        android:icon="@drawable/ic_nav_home"
+        android:title="Dashboard" />
+    <item
+        android:id="@+id/bnav_kas_sp"
+        android:icon="@drawable/ic_nav_wallet"
+        android:title="Kas SP" />
+    <item
+        android:id="@+id/bnav_kas_umum"
+        android:icon="@drawable/ic_nav_cash"
+        android:title="Kas Umum" />
+    <item
+        android:id="@+id/bnav_laporan"
+        android:icon="@drawable/ic_nav_chart"
+        android:title="Neraca" />
+    <item
+        android:id="@+id/bnav_menu"
+        android:icon="@drawable/ic_menu"
+        android:title="Semua Menu" />
+</menu>
