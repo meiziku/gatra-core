@@ -41,11 +41,65 @@ function ai_get_config() {
     return [
         'enabled' => array_key_exists('enabled', $cfg) ? !empty($cfg['enabled']) : true,
         'api_key' => trim((string)($cfg['api_key'] ?? '')) !== '' ? trim((string)$cfg['api_key']) : trim((string)$envKey),
-        'model'   => trim((string)($cfg['model'] ?? '')) !== '' ? trim((string)$cfg['model']) : 'gemini-2.5-flash',
+        'model'   => trim((string)($cfg['model'] ?? '')) !== '' ? trim((string)$cfg['model']) : 'gemini-3.5-flash-lite',
     ];
 }
 
-function ai_call_gemini($apiKey, $model, $systemInstruction, $contents, $expectJson = false) {
+function ai_list_gemini_models($apiKey) {
+    if ($apiKey === '') {
+        return ['ok' => false, 'error' => 'Masukkan API Key Gemini terlebih dahulu.'];
+    }
+    if (!function_exists('curl_init')) {
+        return ['ok' => false, 'error' => 'Ekstensi PHP cURL belum aktif di server.'];
+    }
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=' . rawurlencode($apiKey);
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 20,
+        CURLOPT_CONNECTTIMEOUT => 10,
+    ]);
+    $resp = curl_exec($ch);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr = curl_error($ch);
+    curl_close($ch);
+
+    if ($resp === false) {
+        return ['ok' => false, 'error' => 'Gagal menghubungi Gemini API: ' . $curlErr];
+    }
+    $json = json_decode($resp, true);
+    if ($httpCode < 200 || $httpCode >= 300) {
+        $msg = $json['error']['message'] ?? ('HTTP ' . $httpCode);
+        return ['ok' => false, 'error' => 'Gemini API error: ' . $msg];
+    }
+    $models = [];
+    foreach ($json['models'] ?? [] as $m) {
+        $methods = $m['supportedGenerationMethods'] ?? [];
+        if (!in_array('generateContent', $methods, true)) continue;
+        $rawName = (string)($m['name'] ?? '');
+        $id = preg_replace('#^models/#', '', $rawName);
+        if ($id === '' || stripos($id, 'embedding') !== false || stripos($id, 'imagen') !== false || stripos($id, 'veo') !== false) continue;
+        $models[] = [
+            'id'           => $id,
+            'display_name' => (string)($m['displayName'] ?? $id),
+        ];
+    }
+    // Urutkan agar model flash terbaru tampil paling atas
+    usort($models, function($a, $b) {
+        $score = function($id) {
+            $s = 0;
+            if (stripos($id, 'gemini-') === 0) $s += 100;
+            if (stripos($id, 'flash') !== false) $s += 30;
+            if (stripos($id, 'exp') !== false || stripos($id, 'preview') !== false) $s -= 10;
+            if (preg_match('/gemini-(\d+(?:\.\d+)?)/i', $id, $mm)) $s += (float)$mm[1] * 10;
+            return $s;
+        };
+        return $score($b['id']) <=> $score($a['id']);
+    });
+    return ['ok' => true, 'models' => $models];
+}
+
+function ai_call_gemini($apiKey, $model, $systemInstruction, $contents, $expectJson = false, $allowFallback = true) {
     if ($apiKey === '') {
         return ['ok' => false, 'error' => 'API Key Gemini belum diatur. Silakan masukkan Gemini API Key di Pengaturan → Asisten AI.'];
     }
@@ -53,6 +107,7 @@ function ai_call_gemini($apiKey, $model, $systemInstruction, $contents, $expectJ
         return ['ok' => false, 'error' => 'Ekstensi PHP cURL belum aktif di server.'];
     }
 
+    $model = preg_replace('#^models/#', '', trim((string)$model));
     $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent?key=' . rawurlencode($apiKey);
     $body = [
         'systemInstruction' => [
@@ -89,6 +144,17 @@ function ai_call_gemini($apiKey, $model, $systemInstruction, $contents, $expectJ
     $json = json_decode($resp, true);
     if ($httpCode < 200 || $httpCode >= 300) {
         $msg = $json['error']['message'] ?? ('HTTP ' . $httpCode);
+        // Auto-fallback jika Google menyarankan model pengganti yang aktif
+        if ($allowFallback && preg_match('#use\s+models/([a-zA-Z0-9._-]+)#i', (string)$msg, $mSug)) {
+            $suggested = trim($mSug[1]);
+            if ($suggested !== '' && $suggested !== $model) {
+                $retry = ai_call_gemini($apiKey, $suggested, $systemInstruction, $contents, $expectJson, false);
+                if (!empty($retry['ok'])) {
+                    $retry['used_model'] = $suggested;
+                    return $retry;
+                }
+            }
+        }
         return ['ok' => false, 'error' => 'Gemini API error: ' . $msg];
     }
 
@@ -99,7 +165,7 @@ function ai_call_gemini($apiKey, $model, $systemInstruction, $contents, $expectJ
     if (trim($text) === '') {
         return ['ok' => false, 'error' => 'Gemini tidak mengembalikan jawaban.'];
     }
-    return ['ok' => true, 'text' => trim($text)];
+    return ['ok' => true, 'text' => trim($text), 'used_model' => $model];
 }
 
 /**
@@ -420,6 +486,14 @@ function build_relevant_db_context($db, $userText, $tahunBuku) {
 // =========================================================================
 // ROUTER AKSI
 // =========================================================================
+
+// 1A. DAFTAR MODEL AKTIF LANGSUNG DARI GEMINI API
+if ($action === 'list_models') {
+    $cfg = ai_get_config();
+    $testKey = trim((string)($payload['api_key'] ?? '')) !== '' ? trim((string)$payload['api_key']) : $cfg['api_key'];
+    echo json_encode(ai_list_gemini_models($testKey), JSON_UNESCAPED_UNICODE);
+    exit;
+}
 
 // 1. TEST KONEKSI GEMINI (dari Pengaturan)
 if ($action === 'test_connection') {

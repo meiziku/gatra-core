@@ -30,9 +30,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     if (!is_array($oldCfg)) $oldCfg = [];
 
     $enabled = !empty($_POST['ai_enabled']);
-    $model = trim((string)($_POST['ai_model'] ?? 'gemini-2.5-flash'));
-    if (!in_array($model, ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'], true)) {
-        $model = 'gemini-2.5-flash';
+    $model = preg_replace('#^models/#', '', trim((string)($_POST['ai_model'] ?? 'gemini-3.5-flash-lite')));
+    if (!preg_match('/^[a-zA-Z0-9._-]{3,80}$/', $model)) {
+        $model = 'gemini-3.5-flash-lite';
     }
     $newKey = trim((string)($_POST['ai_api_key'] ?? ''));
     $clearKey = !empty($_POST['ai_clear_key']);
@@ -2885,7 +2885,16 @@ require_once __DIR__ . '/header.php';
   $aiEnabled = array_key_exists('enabled', $aiCfg) ? !empty($aiCfg['enabled']) : true;
   $aiHasDbKey = trim((string)($aiCfg['api_key'] ?? '')) !== '';
   $aiHasEnvKey = trim((string)(getenv('GEMINI_API_KEY') ?: '')) !== '';
-  $aiModel = trim((string)($aiCfg['model'] ?? 'gemini-2.5-flash')) ?: 'gemini-2.5-flash';
+  $aiModel = trim((string)($aiCfg['model'] ?? 'gemini-3.5-flash-lite')) ?: 'gemini-3.5-flash-lite';
+  $presetAiModels = [
+    'gemini-3.5-flash-lite' => 'Gemini 3.5 Flash Lite (Disarankan — cepat, hemat, dukung foto nota)',
+    'gemini-3.8-flash'      => 'Gemini 3.8 Flash (Cepat & akurat terbaru)',
+    'gemini-2.5-flash'      => 'Gemini 2.5 Flash',
+    'gemini-2.5-pro'        => 'Gemini 2.5 Pro',
+  ];
+  if (!isset($presetAiModels[$aiModel])) {
+    $presetAiModels = [$aiModel => $aiModel . ' (Tersimpan)'] + $presetAiModels;
+  }
 ?>
   <div class="card" style="max-width: 760px;">
     <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
@@ -2929,12 +2938,20 @@ require_once __DIR__ . '/header.php';
         </div>
 
         <div class="form-group">
-          <label class="form-label">Model Gemini</label>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+            <label class="form-label" style="margin: 0;">Model Gemini</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnLoadAiModels" onclick="loadGeminiModels()" style="padding: 3px 10px; font-size: 0.76rem;">
+              Muat Daftar Model Aktif dari API
+            </button>
+          </div>
           <select name="ai_model" id="selectAiModel" class="form-select">
-            <option value="gemini-2.5-flash" <?= $aiModel === 'gemini-2.5-flash' ? 'selected' : '' ?>>Gemini 2.5 Flash (Disarankan — cepat, hemat, dukung foto nota)</option>
-            <option value="gemini-2.5-pro" <?= $aiModel === 'gemini-2.5-pro' ? 'selected' : '' ?>>Gemini 2.5 Pro (Analisa akuntansi &amp; audit lebih mendalam)</option>
-            <option value="gemini-2.0-flash" <?= $aiModel === 'gemini-2.0-flash' ? 'selected' : '' ?>>Gemini 2.0 Flash (Alternatif ringan)</option>
+            <?php foreach ($presetAiModels as $mId => $mLbl): ?>
+              <option value="<?= htmlspecialchars($mId) ?>" <?= $aiModel === $mId ? 'selected' : '' ?>><?= htmlspecialchars($mLbl) ?></option>
+            <?php endforeach; ?>
           </select>
+          <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+            Klik <strong>Muat Daftar Model Aktif dari API</strong> setelah menempel API Key untuk melihat seluruh model yang tersedia di akun Google Anda.
+          </small>
         </div>
 
         <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 14px; font-size: 0.8rem; color: #166534; line-height: 1.55; margin-bottom: 16px;">
@@ -2959,8 +2976,60 @@ require_once __DIR__ . '/header.php';
   </div>
 
   <script>
+  async function loadGeminiModels() {
+    const btn = document.getElementById('btnLoadAiModels');
+    const sel = document.getElementById('selectAiModel');
+    const box = document.getElementById('aiTestResultBox');
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    btn.disabled = true;
+    btn.textContent = 'Memuat model...';
+    try {
+      const resp = await fetch('ai_assistant.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          action: 'list_models',
+          api_key: document.getElementById('inputAiApiKey')?.value || ''
+        })
+      });
+      const data = await resp.json();
+      if (data.ok && Array.isArray(data.models) && data.models.length > 0) {
+        const curVal = sel.value;
+        sel.innerHTML = '';
+        data.models.forEach(function(m) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.display_name && m.display_name !== m.id ? (m.display_name + ' (' + m.id + ')') : m.id;
+          if (m.id === curVal) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        box.style.display = 'block';
+        box.style.background = '#ecfdf5';
+        box.style.border = '1px solid #a7f3d0';
+        box.style.color = '#065f46';
+        box.textContent = 'Berhasil memuat ' + data.models.length + ' model aktif dari Gemini API. Pilih salah satu lalu klik Simpan & Tes Koneksi.';
+      } else {
+        box.style.display = 'block';
+        box.style.background = '#fef2f2';
+        box.style.border = '1px solid #fecaca';
+        box.style.color = '#991b1b';
+        box.textContent = 'Gagal memuat model: ' + (data.error || 'Daftar model kosong');
+      }
+    } catch (err) {
+      box.style.display = 'block';
+      box.style.background = '#fef2f2';
+      box.style.border = '1px solid #fecaca';
+      box.style.color = '#991b1b';
+      box.textContent = 'Gagal menghubungi server: ' + err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Muat Daftar Model Aktif dari API';
+    }
+  }
+
   async function testGeminiConnection() {
     const btn = document.getElementById('btnTestAiConn');
+    const sel = document.getElementById('selectAiModel');
     const box = document.getElementById('aiTestResultBox');
     const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     btn.disabled = true;
@@ -2973,16 +3042,26 @@ require_once __DIR__ . '/header.php';
         body: JSON.stringify({
           action: 'test_connection',
           api_key: document.getElementById('inputAiApiKey')?.value || '',
-          model: document.getElementById('selectAiModel')?.value || 'gemini-2.5-flash'
+          model: sel?.value || 'gemini-3.5-flash-lite'
         })
       });
       const data = await resp.json();
       box.style.display = 'block';
       if (data.ok) {
+        if (data.used_model && sel && sel.value !== data.used_model) {
+          let found = Array.from(sel.options).some(o => o.value === data.used_model);
+          if (!found) {
+            const opt = document.createElement('option');
+            opt.value = data.used_model;
+            opt.textContent = data.used_model + ' (Disarankan otomatis)';
+            sel.insertBefore(opt, sel.firstChild);
+          }
+          sel.value = data.used_model;
+        }
         box.style.background = '#ecfdf5';
         box.style.border = '1px solid #a7f3d0';
         box.style.color = '#065f46';
-        box.textContent = 'Berhasil terhubung: ' + (data.text || 'OK');
+        box.textContent = 'Berhasil terhubung (' + (data.used_model || sel?.value || '') + '): ' + (data.text || 'OK');
       } else {
         box.style.background = '#fef2f2';
         box.style.border = '1px solid #fecaca';
