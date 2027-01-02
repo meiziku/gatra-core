@@ -34,7 +34,7 @@ public final class AdminMobileCssInjector {
             "body.android-admin-app .pot-filter-grid, body.android-admin-app .pot-filter-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px !important; width: 100% !important; }" +
             "body.android-admin-app .pot-pill-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; gap: 3px !important; }" +
             "body.android-admin-app .pot-pill-btn { min-width: 0 !important; padding: 0 5px !important; height: 28px !important; font-size: 0.72rem !important; }" +
-            "body.android-admin-app .table-freeze-container { max-height: 68vh !important; min-height: 240px !important; overflow: auto !important; -webkit-overflow-scrolling: touch !important; }" +
+            "body.android-admin-app .table-freeze-container { max-height: none !important; height: auto !important; min-height: 0 !important; overflow-y: visible !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch !important; }" +
             "body.android-admin-app .table-responsive { overflow-x: auto !important; -webkit-overflow-scrolling: touch !important; max-width: 100% !important; }" +
             "body.android-admin-app .table th, body.android-admin-app .table td { padding: 6px 6px !important; font-size: 0.74rem !important; }" +
             "body.android-admin-app .table td.table-amount { font-size: 0.74rem !important; font-family: 'Plus Jakarta Sans', -apple-system, sans-serif !important; font-variant-numeric: tabular-nums !important; letter-spacing: -0.02em !important; }" +

@@ -115,23 +115,18 @@ a:hover {
 }
 
 .sidebar-header {
-  height: 50px;
-  padding: 0 14px;
+  height: clamp(50px, 6.2vh, 64px);
+  padding: 0 20px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
 }
 
-.sidebar-header .brand-icon {
-  width: 30px !important;
-  height: 30px !important;
-}
-
 .brand-icon {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   background: linear-gradient(135deg, var(--primary), var(--primary-dark));
   border-radius: var(--radius-sm);
   display: flex;
@@ -144,15 +139,15 @@ a:hover {
 }
 
 .brand-info h1 {
-  font-size: 0.92rem;
+  font-size: 1.05rem;
   font-weight: 800;
   color: var(--secondary);
   letter-spacing: -0.02em;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .brand-info span {
-  font-size: 0.65rem;
+  font-size: 0.72rem;
   color: var(--primary);
   font-weight: 600;
   text-transform: uppercase;
@@ -162,7 +157,7 @@ a:hover {
 .sidebar-nav {
   flex: 1;
   min-height: 0;
-  padding: 6px 10px;
+  padding: 6px 12px 8px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -170,13 +165,14 @@ a:hover {
 }
 
 .nav-section-title {
-  font-size: 0.62rem;
+  flex: 0 0 auto;
+  font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-subtle);
-  padding: 6px 10px 2px;
-  line-height: 1.1;
+  padding: clamp(5px, 0.9vh, 11px) 14px 3px;
+  line-height: 1.15;
 }
 
 .nav-section-title:first-child {
@@ -184,12 +180,15 @@ a:hover {
 }
 
 .nav-link {
+  flex: 1 1 0;
+  min-height: 25px;
+  max-height: 40px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 4.5px 10px;
+  gap: 12px;
+  padding: 0 14px;
   color: var(--secondary-muted);
-  font-size: 0.8rem;
+  font-size: 0.9rem;
   font-weight: 600;
   line-height: 1.2;
   border-radius: var(--radius-sm);
@@ -197,8 +196,8 @@ a:hover {
 }
 
 .nav-link svg {
-  width: 15px;
-  height: 15px;
+  width: 20px;
+  height: 20px;
   stroke-width: 2;
   flex-shrink: 0;
   transition: var(--transition);
@@ -220,7 +219,7 @@ a:hover {
 }
 
 .sidebar-footer {
-  padding: 8px 12px;
+  padding: 12px 18px;
   border-top: 1px solid var(--border-color);
   background-color: #fafbfc;
   flex-shrink: 0;
@@ -229,12 +228,12 @@ a:hover {
 .user-snippet {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 12px;
 }
 
 .user-avatar {
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: linear-gradient(135deg, #0284c7, #2563eb);
   color: #fff;
@@ -242,7 +241,7 @@ a:hover {
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: 0.82rem;
+  font-size: 0.92rem;
   flex-shrink: 0;
 }
 
@@ -252,7 +251,7 @@ a:hover {
 }
 
 .user-name {
-  font-size: 0.8rem;
+  font-size: 0.88rem;
   font-weight: 700;
   color: var(--text-main);
   white-space: nowrap;
@@ -262,31 +261,19 @@ a:hover {
 
 .user-role-badge {
   display: inline-block;
-  font-size: 0.64rem;
+  font-size: 0.7rem;
   font-weight: 600;
-  padding: 1px 6px;
+  padding: 1px 8px;
   border-radius: 9999px;
   background-color: var(--primary-light);
   color: var(--primary-dark);
 }
 
 .btn-logout {
-  padding: 4px;
+  padding: 6px;
   color: var(--text-muted);
   border-radius: 6px;
   transition: var(--transition);
-}
-
-@media (max-height: 700px) {
-  .sidebar-header { height: 42px; padding: 0 12px; }
-  .sidebar-header .brand-icon { width: 26px !important; height: 26px !important; }
-  .brand-info h1 { font-size: 0.86rem; }
-  .sidebar-nav { padding: 4px 8px; gap: 0; }
-  .nav-section-title { padding: 4px 10px 1px; font-size: 0.58rem; }
-  .nav-link { padding: 3px 10px; font-size: 0.75rem; gap: 8px; }
-  .nav-link svg { width: 14px; height: 14px; }
-  .sidebar-footer { padding: 6px 10px; }
-  .user-avatar { width: 26px; height: 26px; font-size: 0.76rem; }
 }
 
 .btn-logout:hover {
@@ -3062,9 +3049,11 @@ html body.android-admin-app .pot-pill-btn {
   font-size: 0.72rem !important;
 }
 html body.android-admin-app .table-freeze-container {
-  max-height: 68vh !important;
-  min-height: 240px !important;
-  overflow: auto !important;
+  max-height: none !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow-y: visible !important;
+  overflow-x: auto !important;
   -webkit-overflow-scrolling: touch !important;
 }
 html body.android-admin-app .table-responsive {
