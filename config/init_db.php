@@ -4,7 +4,7 @@
  * Mendukung PostgreSQL (Supabase), MySQL, dan SQLite secara transparan
  */
 
-define('GATRA_SCHEMA_VERSION', '8');
+define('GATRA_SCHEMA_VERSION', '9');
 
 /**
  * Helper upsert tabel pengaturan lintas driver (PostgreSQL, MySQL, SQLite)
@@ -57,6 +57,13 @@ function initialize_database($pdo) {
                     $pdo->exec("ALTER TABLE anggota ADD COLUMN IF NOT EXISTS tanggal_lahir DATE NULL");
                 } else {
                     $pdo->exec("ALTER TABLE anggota ADD COLUMN tanggal_lahir DATE NULL");
+                }
+            } catch (Exception $e) {}
+            try {
+                if ($drv === 'pgsql') {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN IF NOT EXISTS deleted_at VARCHAR(30) NULL");
+                } else {
+                    $pdo->exec("ALTER TABLE anggota ADD COLUMN deleted_at VARCHAR(30) NULL");
                 }
             } catch (Exception $e) {}
 
@@ -781,7 +788,7 @@ function ensure_tutup_buku_table($pdo) {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
         }
-        // Migrasi kolom penyusutan_dipindahkan untuk database lama
+        // Migrasi kolom penyusutan_dipindahkan & arsip snapshot tahun buku untuk database lama
         try {
             if ($driver === 'pgsql') {
                 $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN IF NOT EXISTS penyusutan_dipindahkan NUMERIC(15,2) NOT NULL DEFAULT 0");
@@ -789,6 +796,17 @@ function ensure_tutup_buku_table($pdo) {
                 $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN penyusutan_dipindahkan DECIMAL(15,2) NOT NULL DEFAULT 0");
             }
         } catch (Exception $e2) {}
+        foreach (['snapshot_anggota', 'snapshot_shu', 'snapshot_neraca', 'snapshot_labarugi'] as $snapCol) {
+            try {
+                if ($driver === 'pgsql') {
+                    $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN IF NOT EXISTS {$snapCol} TEXT NULL");
+                } elseif ($driver === 'mysql') {
+                    $pdo->exec("ALTER TABLE `tutup_buku_tahunan` ADD COLUMN `{$snapCol}` LONGTEXT NULL");
+                } else {
+                    $pdo->exec("ALTER TABLE tutup_buku_tahunan ADD COLUMN {$snapCol} TEXT NULL");
+                }
+            } catch (Exception $e3) {}
+        }
     } catch (Exception $e) {}
 }
 

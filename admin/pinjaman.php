@@ -249,9 +249,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     redirect('pinjaman.php');
 }
 
-// Ambil daftar seluruh anggota
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
-$semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota ORDER BY nama ASC")->fetchAll();
+// Ambil daftar seluruh anggota (kecualikan yang sudah dihapus di tahun aktif)
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
+$semuaAnggotaPinj = $db->query("SELECT id, no_anggota, nama, tanggal_lahir FROM anggota WHERE deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
 
 // Filter & Sort Portofolio Pinjaman
 $filterStatus = $_GET['status'] ?? 'semua';
@@ -273,6 +273,52 @@ $orderMapPinj = [
 ];
 $orderByPinjSql = $orderMapPinj[$sortBy];
 
+// Filter Bulan & Tahun (default Semua Tahun agar kontrak aktif tahun sebelumnya tetap tampil)
+$tahunBukuAktif = get_tahun_buku_aktif();
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
+
+if (isset($_GET['reset_filter'])) {
+    clear_period_filter('pinjaman');
+    redirect('pinjaman.php');
+}
+if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
+    $rawBlnIn = $_GET['filter_bulan'] ?? '';
+    save_period_filter('pinjaman', [
+        'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
+        'tahun' => $_GET['filter_tahun'] ?? 'semua'
+    ]);
+} else {
+    $savedPinjFlt = get_saved_period_filter('pinjaman');
+    if (!empty($savedPinjFlt)) {
+        $_GET['filter_bulan'] = $savedPinjFlt['bulan'] ?? '';
+        $_GET['filter_tahun'] = $savedPinjFlt['tahun'] ?? 'semua';
+    }
+}
+
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+
+$filterTahunRaw = $_GET['filter_tahun'] ?? 'semua';
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw)) ? (int)$filterTahunRaw : 'semua';
+
+$activeFilterLabel = (empty($filterBulanArr) ? 'Semua Bulan' : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr)))
+    . ' • ' . ($filterTahun === 'semua' ? 'Semua Tahun' : (string)$filterTahun);
+
+$availYearsPinj = [$tahunBukuAktif => true, (int)date('Y') => true];
+
 // Ambil list seluruh pinjaman beserta akumulasi angsuran terbayar
 $allPinjaman = $db->query("
     SELECT p.*, a.nama as nama_anggota, a.no_anggota,
@@ -286,15 +332,28 @@ $allPinjaman = $db->query("
     ORDER BY $orderByPinjSql
 ")->fetchAll();
 
-// Terapkan filter status konsisten dengan status efektif (lunas jika sisaPokok <= 0 atau status === 'lunas')
+// Terapkan filter status & periode (bulan/tahun pencairan)
 $listPinjaman = [];
 foreach ($allPinjaman as $pRow) {
+    $tglRef = $pRow['tanggal_pencairan'] ?: $pRow['tanggal_pengajuan'];
+    $tsRef = $tglRef ? strtotime($tglRef) : false;
+    if ($tsRef) {
+        $yrP = (int)date('Y', $tsRef);
+        if ($yrP >= 2000 && $yrP <= 2100) $availYearsPinj[$yrP] = true;
+    }
+    if ($filterTahun !== 'semua' && (!$tsRef || (int)date('Y', $tsRef) !== $filterTahun)) continue;
+    if (!empty($filterBulanArr) && (!$tsRef || !in_array((int)date('n', $tsRef), $filterBulanArr, true))) continue;
+
     $sisaP = (float)$pRow['jumlah_pinjaman'] - (float)$pRow['pokok_dibayar'];
     $isLun = ($sisaP <= 0) || ($pRow['status'] === 'lunas');
     if ($filterStatus === 'lunas' && !$isLun) continue;
     if ($filterStatus === 'berjalan' && $isLun) continue;
+    $resAgPinj = resolve_anggota_by_date($pRow['anggota_id'] ?? 0, $tglRef ?? '', $pRow['nama_anggota'] ?? '', $pRow['no_anggota'] ?? '');
+    $pRow['nama_anggota'] = $resAgPinj['nama'];
+    $pRow['no_anggota'] = $resAgPinj['no_anggota'];
     $listPinjaman[] = $pRow;
 }
+krsort($availYearsPinj);
 
 // Handle Export Excel (.xlsx)
 if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'])) {
@@ -398,29 +457,78 @@ require_once __DIR__ . '/header.php';
 
 <!-- Action Bar -->
 <div class="card" style="margin-bottom: 24px;">
-  <div class="card-header no-print" style="flex-wrap: wrap; gap: 10px; padding: 14px 18px;">
-    <div>
-      <h3 style="margin: 0;">Data Portofolio Pinjaman</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="pinjamanVisibleCount"><?= count($listPinjaman) ?></strong><span id="pinjamanTotalSuffix"></span> pinjaman</p>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-size: 1.02rem;">Data Portofolio Pinjaman</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="pinjamanVisibleCount"><?= count($listPinjaman) ?></strong><span id="pinjamanTotalSuffix"></span> pinjaman (<?= htmlspecialchars($activeFilterLabel) ?>)</p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="pinjamanQuickSearch" class="form-control" style="width: 210px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari nomor/nama...">
+        <a href="pinjaman.php?filter_bulan=<?= urlencode(implode(',', $filterBulanArr)) ?>&filter_tahun=<?= urlencode($filterTahun === 'semua' ? 'semua' : (string)$filterTahun) ?>&export=xlsx" class="btn btn-secondary" style="border: 1px solid #cbd5e1; background: #ffffff;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary" onclick="window.print()" style="border: 1px solid #cbd5e1; background: #ffffff;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
+        <?php if ($canEditSp): ?>
+        <button type="button" class="btn btn-primary" onclick="openModal('modalTambahPinjaman'); updateLoanEstimasi();">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Input Pinjaman Baru
+        </button>
+        <?php endif; ?>
+      </div>
     </div>
-    <div class="card-header-actions" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-      <input type="text" id="pinjamanQuickSearch" class="form-control" style="width: 210px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari nomor/nama...">
-      <a href="pinjaman.php?export=xlsx" class="btn btn-secondary btn-sm" style="padding: 6px 11px; font-size: 0.8rem;">
-        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-        Excel
-      </a>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()" style="padding: 6px 11px; font-size: 0.8rem;">
-        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        Cetak
-      </button>
-      <?php if ($canEditSp): ?>
-      <button type="button" class="btn btn-primary btn-sm" style="padding: 6px 12px; font-size: 0.8rem;" onclick="openModal('modalTambahPinjaman'); updateLoanEstimasi();">
-        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        Input Pinjaman Baru
-      </button>
-      <?php endif; ?>
-    </div>
+
+    <form method="GET" action="pinjaman.php" id="formPinjamanFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="filter_bulan" id="hidPinjamanFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="togglePinjamanBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="filter_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availYearsPinj) as $yr): ?>
+                <option value="<?= (int)$yr ?>" <?= ($filterTahun === (int)$yr) ? 'selected' : '' ?>><?= (int)$yr ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
+
+  <script>
+  window.togglePinjamanBulan = function(blnNum, btnEl) {
+    const hid = document.getElementById('hidPinjamanFilterBulan');
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
 
   <div class="table-freeze-container" id="pinjamanFreezeContainer" style="overflow-x: hidden;">
     <table class="table" id="tablePinjaman">

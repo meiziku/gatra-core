@@ -94,38 +94,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     redirect('simpanan.php');
 }
 
-// Ambil daftar seluruh anggota untuk dropdown modal
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
-$semuaAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
+// Ambil daftar seluruh anggota untuk dropdown modal (kecualikan yang sudah dihapus di tahun aktif)
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
+$semuaAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
 
-// Hitung total simpanan berdasarkan jenis
-$totalPokok = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='pokok'")->fetchColumn() ?: 0;
-$totalWajib = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='wajib'")->fetchColumn() ?: 0;
-$totalSukarela = $db->query("SELECT SUM(CASE WHEN tipe_transaksi='setor' THEN nominal ELSE -nominal END) FROM simpanan WHERE jenis_simpanan='sukarela'")->fetchColumn() ?: 0;
-$totalSemua = $totalPokok + $totalWajib + $totalSukarela;
-
-// Filter Tahun (Default = Tahun Buku Aktif, persist di Cookie + Session — tahan ganti halaman & logout)
+// Filter Bulan & Tahun (Default = Tahun Buku Aktif, persist di Cookie + Session — tahan ganti halaman & logout)
 $tahunBukuAktif = get_tahun_buku_aktif();
-if (isset($_GET['filter_tahun'])) {
-    $rawThn = trim((string)$_GET['filter_tahun']);
-    $valThn = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
-    save_period_filter('simpanan_tahun', ['tahun' => $valThn]);
-    $filterTahun = $valThn;
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
+
+if (isset($_GET['reset_filter'])) {
+    clear_period_filter('simpanan');
+    redirect('simpanan.php');
+}
+if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
+    $rawBlnIn = $_GET['filter_bulan'] ?? '';
+    save_period_filter('simpanan', [
+        'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
+        'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuAktif
+    ]);
 } else {
-    $savedSimpFlt = get_saved_period_filter('simpanan_tahun');
-    $filterTahun = $savedSimpFlt['tahun'] ?? (string)$tahunBukuAktif;
+    $savedSimpFlt = get_saved_period_filter('simpanan');
+    if (empty($savedSimpFlt)) {
+        $oldSimpFlt = get_saved_period_filter('simpanan_tahun');
+        if (!empty($oldSimpFlt)) $savedSimpFlt = ['bulan' => '', 'tahun' => $oldSimpFlt['tahun'] ?? (string)$tahunBukuAktif];
+    }
+    if (!empty($savedSimpFlt)) {
+        $_GET['filter_bulan'] = $savedSimpFlt['bulan'] ?? '';
+        $_GET['filter_tahun'] = $savedSimpFlt['tahun'] ?? (string)$tahunBukuAktif;
+    }
 }
 
-$availYearsSimp = [$tahunBukuAktif => true];
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+
+$filterTahunRaw = $_GET['filter_tahun'] ?? (string)$tahunBukuAktif;
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw)) ? (int)$filterTahunRaw : 'semua';
+
+$activeFilterLabel = (empty($filterBulanArr) ? 'Semua Bulan' : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr)))
+    . ' • ' . ($filterTahun === 'semua' ? 'Semua Tahun' : (string)$filterTahun);
+
+$availYearsSimp = [$tahunBukuAktif => true, (int)date('Y') => true];
 foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal AS CHAR(10)), 1, 4) FROM simpanan")->fetchAll(PDO::FETCH_COLUMN) as $ys) {
     $yi = (int)$ys;
     if ($yi >= 2000 && $yi <= 2100) $availYearsSimp[$yi] = true;
 }
 krsort($availYearsSimp);
 
-// Ambil list transaksi simpanan sesuai filter tahun
-if ($filterTahun !== 'semua' && is_numeric($filterTahun)) {
-    $thnInt = (int)$filterTahun;
+// Ambil list transaksi simpanan sesuai filter bulan & tahun
+if ($filterTahun !== 'semua') {
     $stmtListSimp = $db->prepare("
         SELECT s.*, a.nama as nama_anggota, a.no_anggota 
         FROM simpanan s
@@ -133,15 +162,23 @@ if ($filterTahun !== 'semua' && is_numeric($filterTahun)) {
         WHERE s.tanggal BETWEEN ? AND ?
         ORDER BY s.tanggal DESC, s.id DESC
     ");
-    $stmtListSimp->execute([sprintf('%04d-01-01', $thnInt), sprintf('%04d-12-31', $thnInt)]);
-    $listSimpanan = $stmtListSimp->fetchAll();
+    $stmtListSimp->execute([sprintf('%04d-01-01', $filterTahun), sprintf('%04d-12-31', $filterTahun)]);
+    $rawSimpanan = $stmtListSimp->fetchAll();
 } else {
-    $listSimpanan = $db->query("
+    $rawSimpanan = $db->query("
         SELECT s.*, a.nama as nama_anggota, a.no_anggota 
         FROM simpanan s
         JOIN anggota a ON s.anggota_id = a.id
         ORDER BY s.tanggal DESC, s.id DESC
     ")->fetchAll();
+}
+
+if (!empty($filterBulanArr)) {
+    $listSimpanan = array_values(array_filter($rawSimpanan, function($r) use ($filterBulanArr) {
+        return in_array((int)date('n', strtotime($r['tanggal'])), $filterBulanArr, true);
+    }));
+} else {
+    $listSimpanan = $rawSimpanan;
 }
 
 $pageTitle = 'Simpanan Anggota';
@@ -174,79 +211,72 @@ require_once __DIR__ . '/header.php';
 }
 </style>
 
-<!-- Ringkasan Jenis Simpanan (1 Baris Full & Split) -->
-<div class="stats-row-4">
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Simpanan Pokok</div>
-      <div class="stat-value text-green"><?= rupiah($totalPokok) ?></div>
-      <div class="stat-hint">Setoran awal saat masuk</div>
-    </div>
-    <div class="stat-icon green">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Simpanan Wajib</div>
-      <div class="stat-value text-blue"><?= rupiah($totalWajib) ?></div>
-      <div class="stat-hint">Iuran bulanan anggota</div>
-    </div>
-    <div class="stat-icon blue">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Simpanan Manasuka</div>
-      <div class="stat-value text-green"><?= rupiah($totalSukarela) ?></div>
-      <div class="stat-hint">Dapat disetor / ditarik kapan saja</div>
-    </div>
-    <div class="stat-icon amber">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Total Kas Simpanan</div>
-      <div class="stat-value"><?= rupiah($totalSemua) ?></div>
-      <div class="stat-hint">Total dana simpanan koperasi</div>
-    </div>
-    <div class="stat-icon green">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-    </div>
-  </div>
-</div>
-
 <!-- Main Table Card -->
 <div class="card">
-  <div class="card-header" style="padding: 14px 18px;">
-    <div>
-      <h3 style="margin: 0;">Daftar Riwayat Simpanan Anggota</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="simpananVisibleCount"><?= count($listSimpanan) ?></strong><span id="simpananTotalSuffix"></span> transaksi</p>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-size: 1.02rem;">Daftar Riwayat Simpanan Anggota</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="simpananVisibleCount"><?= count($listSimpanan) ?></strong><span id="simpananTotalSuffix"></span> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)</p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="simpananQuickSearch" class="form-control" style="width: 210px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari nama, jenis, keterangan...">
+        <?php if ($canEditSp): ?>
+        <button type="button" class="btn btn-primary" onclick="openModal('modalTambahSimpanan')">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Input Simpanan
+        </button>
+        <?php endif; ?>
+      </div>
     </div>
-    <div class="card-header-actions" style="gap: 6px; flex-wrap: wrap;">
-      <input type="text" id="simpananQuickSearch" class="form-control" style="width: 195px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari nama, jenis, keterangan...">
-      <form method="GET" action="simpanan.php" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
-        <select name="filter_tahun" class="form-control" title="Filter Tahun Transaksi" style="width:auto;padding:5px 8px;font-size:0.78rem;font-weight:700;height:auto;">
-          <?php foreach (array_keys($availYearsSimp) as $yOpt): ?>
-            <option value="<?= (int)$yOpt ?>" <?= ((string)$yOpt === (string)$filterTahun) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
-          <?php endforeach; ?>
-          <option value="semua" <?= ($filterTahun === 'semua') ? 'selected' : '' ?>>Semua Tahun</option>
-        </select>
-        <button type="submit" class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
-      </form>
-      <?php if ($canEditSp): ?>
-      <button type="button" class="btn btn-primary btn-sm" style="padding: 7px 14px; font-size: 0.82rem;" onclick="openModal('modalTambahSimpanan')">
-        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        Input Simpanan
-      </button>
-      <?php endif; ?>
-    </div>
+
+    <form method="GET" action="simpanan.php" id="formSimpananFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="filter_bulan" id="hidSimpananFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleSimpananBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="filter_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availYearsSimp) as $yOpt): ?>
+                <option value="<?= (int)$yOpt ?>" <?= ($filterTahun === (int)$yOpt) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
+
+  <script>
+  window.toggleSimpananBulan = function(blnNum, btnEl) {
+    const hid = document.getElementById('hidSimpananFilterBulan');
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
 
   <div class="table-freeze-container" id="simpananFreezeContainer" style="overflow-x: hidden;">
     <table class="table table-cv" id="tableSimpanan">
@@ -778,6 +808,7 @@ function openHapusSimpanan(id, nama, nominal) {
 <?php
 $simpCompactRows = [];
 foreach ($listSimpanan as $s) {
+    $resAg = resolve_anggota_by_date($s['anggota_id'] ?? 0, $s['tanggal'] ?? '', $s['nama_anggota'] ?? '', $s['no_anggota'] ?? '');
     $jDisp = ($s['jenis_simpanan'] === 'sukarela' || $s['jenis_simpanan'] === 'manasuka') ? 'Manasuka' : ucfirst($s['jenis_simpanan']);
     $tDisp = ucfirst($s['tipe_transaksi']);
     $kRaw = trim($s['keterangan'] ?? '');
@@ -786,7 +817,7 @@ foreach ($listSimpanan as $s) {
         'id' => (int)$s['id'],
         't'  => date('d/m/Y', strtotime($s['tanggal'])),
         'y'  => $s['tanggal'],
-        'nm' => $s['nama_anggota'],
+        'nm' => $resAg['nama'],
         'j'  => $jDisp,
         'tp' => $tDisp,
         'st' => ($s['tipe_transaksi'] === 'setor') ? 1 : 0,

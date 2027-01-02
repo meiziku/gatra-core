@@ -161,38 +161,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $ag = $stmtAg->fetch();
 
         if ($ag) {
-            // 1. Bersihkan riwayat setoran & simpanan pendidikan
-            $stmtSp = $db->prepare("SELECT id FROM simpanan_pendidikan WHERE anggota_id = ?");
-            $stmtSp->execute([$anggotaId]);
-            $spIds = $stmtSp->fetchAll(PDO::FETCH_COLUMN);
-            if (!empty($spIds)) {
-                $inQuery = implode(',', array_map('intval', $spIds));
-                $db->exec("DELETE FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id IN ($inQuery)");
-                $db->prepare("DELETE FROM simpanan_pendidikan WHERE anggota_id = ?")->execute([$anggotaId]);
+            // Cek apakah anggota ini memiliki riwayat di tahun buku yang sudah ditutup / masuk arsip snapshot
+            $hasClosedArchive = false;
+            $lockedUntil = get_locked_until_date();
+            $tutupRecs = get_tutup_buku_records();
+            foreach ($tutupRecs as $cy => $rec) {
+                $sMap = get_anggota_snapshot_map($cy);
+                if ($sMap !== null && isset($sMap[$anggotaId])) {
+                    $hasClosedArchive = true;
+                    break;
+                }
+            }
+            if (!$hasClosedArchive && $lockedUntil) {
+                $chk1 = $db->prepare("SELECT 1 FROM simpanan WHERE anggota_id = ? AND tanggal <= ? LIMIT 1");
+                $chk1->execute([$anggotaId, $lockedUntil]);
+                $chk2 = $db->prepare("SELECT 1 FROM pinjaman WHERE anggota_id = ? AND COALESCE(tanggal_pencairan, tanggal_pengajuan) <= ? LIMIT 1");
+                $chk2->execute([$anggotaId, $lockedUntil]);
+                $chk3 = $db->prepare("SELECT 1 FROM simpanan_pendidikan WHERE anggota_id = ? AND tanggal_mulai <= ? LIMIT 1");
+                $chk3->execute([$anggotaId, $lockedUntil]);
+                if ($chk1->fetchColumn() || $chk2->fetchColumn() || $chk3->fetchColumn()) {
+                    $hasClosedArchive = true;
+                }
             }
 
-            // 2. Bersihkan pinjaman & angsuran (pinjaman lunas / riwayat lama)
-            $stmtP = $db->prepare("SELECT id FROM pinjaman WHERE anggota_id = ?");
-            $stmtP->execute([$anggotaId]);
-            $pIds = $stmtP->fetchAll(PDO::FETCH_COLUMN);
-            if (!empty($pIds)) {
-                $inQueryP = implode(',', array_map('intval', $pIds));
-                $db->exec("DELETE FROM angsuran WHERE pinjaman_id IN ($inQueryP)");
-                $db->prepare("DELETE FROM pinjaman WHERE anggota_id = ?")->execute([$anggotaId]);
+            if ($hasClosedArchive) {
+                // Soft-delete: hapus dari daftar anggota aktif & hapus akun login,
+                // TETAP simpan baris & transaksi historis tahun buku tertutup agar laporan tahun lama 100% utuh!
+                $db->prepare("UPDATE anggota SET status = 'nonaktif', user_id = NULL, deleted_at = ? WHERE id = ?")
+                   ->execute([date('Y-m-d H:i:s'), $anggotaId]);
+                if (!empty($ag['user_id'])) {
+                    $db->prepare("DELETE FROM users WHERE id = ?")->execute([$ag['user_id']]);
+                }
+                set_flash('success', "Anggota <strong>" . htmlspecialchars($ag['nama']) . "</strong> dihapus dari daftar aktif. Arsip nama & seluruh transaksi tahun buku sebelumnya yang sudah ditutup tetap tersimpan utuh.");
+            } else {
+                // Tidak ada arsip tahun buku tertutup: bersihkan permanen seperti biasa
+                $stmtSp = $db->prepare("SELECT id FROM simpanan_pendidikan WHERE anggota_id = ?");
+                $stmtSp->execute([$anggotaId]);
+                $spIds = $stmtSp->fetchAll(PDO::FETCH_COLUMN);
+                if (!empty($spIds)) {
+                    $inQuery = implode(',', array_map('intval', $spIds));
+                    $db->exec("DELETE FROM simpanan_pendidikan_setoran WHERE simpanan_pendidikan_id IN ($inQuery)");
+                    $db->prepare("DELETE FROM simpanan_pendidikan WHERE anggota_id = ?")->execute([$anggotaId]);
+                }
+
+                $stmtP = $db->prepare("SELECT id FROM pinjaman WHERE anggota_id = ?");
+                $stmtP->execute([$anggotaId]);
+                $pIds = $stmtP->fetchAll(PDO::FETCH_COLUMN);
+                if (!empty($pIds)) {
+                    $inQueryP = implode(',', array_map('intval', $pIds));
+                    $db->exec("DELETE FROM angsuran WHERE pinjaman_id IN ($inQueryP)");
+                    $db->prepare("DELETE FROM pinjaman WHERE anggota_id = ?")->execute([$anggotaId]);
+                }
+
+                $db->prepare("DELETE FROM simpanan WHERE anggota_id = ?")->execute([$anggotaId]);
+                $db->prepare("DELETE FROM anggota WHERE id = ?")->execute([$anggotaId]);
+                if (!empty($ag['user_id'])) {
+                    $db->prepare("DELETE FROM users WHERE id = ?")->execute([$ag['user_id']]);
+                }
+
+                set_flash('success', "Data anggota <strong>" . htmlspecialchars($ag['nama']) . "</strong> dan seluruh arsip riwayatnya berhasil dihapus dari sistem.");
             }
-
-            // 3. Bersihkan transaksi simpanan
-            $db->prepare("DELETE FROM simpanan WHERE anggota_id = ?")->execute([$anggotaId]);
-
-            // 4. Hapus data anggota
-            $db->prepare("DELETE FROM anggota WHERE id = ?")->execute([$anggotaId]);
-
-            // 5. Hapus akun pengguna (users)
-            if (!empty($ag['user_id'])) {
-                $db->prepare("DELETE FROM users WHERE id = ?")->execute([$ag['user_id']]);
-            }
-
-            set_flash('success', "Data anggota <strong>" . htmlspecialchars($ag['nama']) . "</strong> dan seluruh arsip riwayatnya berhasil dihapus dari sistem.");
         } else {
             set_flash('error', 'Data anggota tidak ditemukan.');
         }
@@ -209,6 +237,7 @@ $listAnggota = $db->query("
     SELECT a.*, u.username
     FROM anggota a
     LEFT JOIN users u ON a.user_id = u.id
+    WHERE a.deleted_at IS NULL
     ORDER BY $orderSqlAnggota
 ")->fetchAll();
 

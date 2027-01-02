@@ -518,6 +518,7 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
     );
 }
 
+$singleScrollPage = true;
 include __DIR__ . '/header.php';
 ?>
 

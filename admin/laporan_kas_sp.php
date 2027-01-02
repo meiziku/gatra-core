@@ -466,7 +466,7 @@ $stMutSp = $db->prepare("SELECT COUNT(DISTINCT no_bukti) FROM buku_kas WHERE no_
 $stMutSp->execute(["MT-{$mmyyMut}-%"]);
 $nextNumMutSp = (int)$stMutSp->fetchColumn() + 1;
 $rekomNoBuktiMutSp = "MT-{$mmyyMut}-" . str_pad($nextNumMutSp, 2, '0', STR_PAD_LEFT);
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, tanggal_lahir FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, tanggal_lahir FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 $daftarSpAktif = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota,
            COALESCE(SUM(CASE WHEN sps.nominal > 0 THEN 1 ELSE 0 END), 0) AS total_setoran_kali
@@ -526,6 +526,7 @@ $masterUnionSql = "
         END as jenis_transaksi,
         'simpanan' as modul,
         s.jenis_simpanan as sub_jenis,
+        s.anggota_id as anggota_id,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
         COALESCE(a.no_anggota, '-') as no_anggota,
         s.keterangan as metode_raw,
@@ -547,6 +548,7 @@ $masterUnionSql = "
         CASE WHEN sps.nominal < 0 THEN 'Pendidikan' ELSE $cSpBln END as jenis_transaksi,
         'simpanan_pendidikan' as modul,
         'pendidikan' as sub_jenis,
+        COALESCE(sp.anggota_id, 0) as anggota_id,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
         COALESCE(a.no_anggota, '-') as no_anggota,
         sps.keterangan as metode_raw,
@@ -569,6 +571,7 @@ $masterUnionSql = "
         'Pinjaman' as jenis_transaksi,
         'pinjaman' as modul,
         'pencairan' as sub_jenis,
+        p.anggota_id as anggota_id,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
         COALESCE(a.no_anggota, '-') as no_anggota,
         'Tunai' as metode_raw,
@@ -591,6 +594,7 @@ $masterUnionSql = "
         'Asuransi' as jenis_transaksi,
         'pinjaman' as modul,
         'asuransi' as sub_jenis,
+        p.anggota_id as anggota_id,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
         COALESCE(a.no_anggota, '-') as no_anggota,
         'Kasir' as metode_raw,
@@ -613,6 +617,7 @@ $masterUnionSql = "
         $cAngsJenis as jenis_transaksi,
         'angsuran' as modul,
         'angsuran' as sub_jenis,
+        COALESCE(p.anggota_id, 0) as anggota_id,
         COALESCE(a.nama, 'Anggota Non-Aktif / Terhapus') as nama_anggota,
         COALESCE(a.no_anggota, '-') as no_anggota,
         ag.keterangan as metode_raw,
@@ -635,6 +640,7 @@ $masterUnionSql = "
         'Mutasi' as jenis_transaksi,
         'mutasi' as modul,
         'mutasi' as sub_jenis,
+        0 as anggota_id,
         'Kas Koperasi' as nama_anggota,
         'KAS-SP' as no_anggota,
         'Mutasi' as metode_raw,
@@ -812,6 +818,12 @@ foreach ($allRows as $r) {
         continue;
     }
 
+    if (!empty($r['anggota_id'])) {
+        $resAgSpRow = resolve_anggota_by_date($r['anggota_id'], $tgl, $r['nama_anggota'] ?? '', $r['no_anggota'] ?? '');
+        $r['nama_anggota'] = $resAgSpRow['nama'];
+        $r['no_anggota'] = $resAgSpRow['no_anggota'];
+    }
+
     $runningSaldo += ($masuk - $keluar);
     $r['saldo_kumulatif'] = $runningSaldo;
 
@@ -884,6 +896,7 @@ if (isset($_GET['export']) && in_array($_GET['export'], ['xlsx', 'csv'], true)) 
     );
 }
 
+$singleScrollPage = true;
 include 'header.php';
 ?>
 

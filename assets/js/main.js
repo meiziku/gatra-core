@@ -596,7 +596,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }, 60);
   });
 
-  // 11. Hapus state pencarian/scroll saat klik Logout (filter bulan & tahun disimpan permanen di cookie)
+  // 11. Hapus state pencarian/scroll/lebar kolom saat klik Logout (filter bulan & tahun disimpan permanen di cookie)
   document.querySelectorAll('a[href*="logout.php"]').forEach(link => {
     link.addEventListener('click', function() {
       try {
@@ -606,4 +606,254 @@ document.addEventListener('DOMContentLoaded', function () {
       } catch (e) {}
     });
   });
+
+  // 12. Unified Column + Card Resizer:
+  //     - Geser garis kanan kolom mana pun hanya mengubah lebar kolom di sebelah kirinya (kolom lain tetap)
+  //     - Garis kanan kolom paling kanan SELALU menempel pada batas kanan .card (termasuk card Neraca!),
+  //       sehingga menggeser kolom paling kanan maupun tepi kanan card akan mengubah lebar kolom & card bersamaan.
+  (function initUnifiedTableCardResizers() {
+    if (window.innerWidth <= 768) return;
+    const tabParam = new URLSearchParams(window.location.search).get('tab') || '';
+    const pageKey = (window.location.pathname || '') + (tabParam ? ('?tab=' + tabParam) : '');
+
+    const tables = Array.from(document.querySelectorAll('table.table'));
+    tables.forEach((table, tIdx) => {
+      if (table.dataset.colResizeInit === '1') return;
+      const thead = table.querySelector('thead');
+      if (!thead) return;
+      const headerRows = thead.querySelectorAll(':scope > tr');
+      if (headerRows.length !== 1) return;
+      const ths = Array.from(headerRows[0].children).filter(el => el.tagName === 'TH');
+      if (ths.length < 2) return;
+      if (ths.some(th => (parseInt(th.getAttribute('colspan') || '1', 10) > 1))) return;
+
+      table.dataset.colResizeInit = '1';
+      const storageKey = 'gatra_colw_' + pageKey + '_' + (table.id || ('tbl_' + tIdx));
+      const scrollWrap = table.closest('.table-freeze-container, .table-responsive');
+      const card = table.closest('.card');
+      const neracaGrid = card && card.parentElement && card.parentElement.classList.contains('neraca-grid-2')
+        ? card.parentElement : null;
+      const tablesInCard = card ? Array.from(card.querySelectorAll('table.table')) : [table];
+      const canSyncCard = !!(card && card.closest('.content-body') && !card.closest('.modal-card'));
+
+      // Hitung selisih lebar luar .card terhadap lebar dalam scrollWrap (border card + padding card-body + scrollbar)
+      function getCardChromeX() {
+        if (!card || !scrollWrap) return 2;
+        const cardRect = card.getBoundingClientRect();
+        const wrapClientW = scrollWrap.clientWidth || scrollWrap.getBoundingClientRect().width;
+        const diff = Math.round(cardRect.width - wrapClientW);
+        return Math.max(2, diff);
+      }
+
+      function getMaxCardWidth() {
+        if (!card || !card.parentElement) return window.innerWidth - 32;
+        if (neracaGrid) {
+          // Di grid Neraca 2 kolom, izinkan card melebar/menyempit bebas sesuai lebar tabelnya
+          return Math.max(window.innerWidth - 40, 1400);
+        }
+        const parent = card.parentElement;
+        const ps = getComputedStyle(parent);
+        const padX = (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.paddingRight) || 0);
+        return Math.max(360, Math.floor(parent.clientWidth - padX));
+      }
+
+      function ensureScrollableForResize() {
+        if (!scrollWrap) return;
+        if (scrollWrap.style.overflowX === 'hidden' || getComputedStyle(scrollWrap).overflowX === 'hidden') {
+          scrollWrap.style.overflowX = 'auto';
+        }
+      }
+
+      function syncCardWidthToTable(tableTotalW, chromeXOverride) {
+        if (!canSyncCard || !card) return;
+        // Jika ada >1 tabel di dalam satu card (misal Laba/Rugi), gunakan lebar terbesar
+        let effectiveTableW = tableTotalW;
+        if (tablesInCard.length > 1) {
+          tablesInCard.forEach(otherT => {
+            if (otherT !== table) {
+              const ow = Math.round(otherT.getBoundingClientRect().width);
+              if (ow > effectiveTableW) effectiveTableW = ow;
+            }
+          });
+        }
+        const chromeX = (typeof chromeXOverride === 'number') ? chromeXOverride : getCardChromeX();
+        const desiredCardW = Math.max(280, Math.ceil(effectiveTableW + chromeX));
+        const maxW = getMaxCardWidth();
+
+        if (neracaGrid) {
+          // Kunci kartu saudara di grid Neraca ke lebar aktualnya agar tidak ikut melar/ciut
+          Array.from(neracaGrid.children).forEach(sib => {
+            if (sib !== card && sib.classList.contains('card') && !sib.style.width) {
+              const sw = Math.round(sib.getBoundingClientRect().width);
+              if (sw > 0) sib.style.width = sw + 'px';
+            }
+          });
+          neracaGrid.classList.add('is-custom-grid');
+          card.style.width = desiredCardW + 'px';
+          card.style.maxWidth = 'none';
+          card.classList.add('is-custom-width');
+        } else {
+          if (desiredCardW <= maxW) {
+            card.style.width = desiredCardW + 'px';
+            card.style.maxWidth = '100%';
+            card.classList.add('is-custom-width');
+          } else {
+            card.style.width = '';
+            card.style.maxWidth = '';
+            card.classList.remove('is-custom-width');
+          }
+        }
+      }
+
+      function applyLockedWidths(widths, shouldSyncCard) {
+        if (!Array.isArray(widths) || widths.length !== ths.length) return 0;
+        const chromeX = getCardChromeX();
+        let sum = 0;
+        widths.forEach((w, idx) => {
+          const px = Math.max(36, Math.round(Number(w) || 60));
+          ths[idx].style.width = px + 'px';
+          ths[idx].style.minWidth = px + 'px';
+          ths[idx].style.maxWidth = px + 'px';
+          sum += px;
+        });
+        table.style.tableLayout = 'fixed';
+        table.style.width = sum + 'px';
+        table.style.minWidth = sum + 'px';
+        table.style.maxWidth = 'none';
+        ensureScrollableForResize();
+        if (shouldSyncCard) {
+          syncCardWidthToTable(sum, chromeX);
+        }
+        return sum;
+      }
+
+      function resetAllWidths() {
+        ths.forEach(th => {
+          th.style.width = '';
+          th.style.minWidth = '';
+          th.style.maxWidth = '';
+        });
+        table.style.tableLayout = '';
+        table.style.width = '';
+        table.style.minWidth = '';
+        table.style.maxWidth = '';
+        try { localStorage.removeItem(storageKey); } catch (e) {}
+        if (canSyncCard && card) {
+          card.style.width = '';
+          card.style.maxWidth = '';
+          card.classList.remove('is-custom-width');
+          if (neracaGrid) {
+            const anyCustom = Array.from(neracaGrid.children).some(sib => sib.classList && sib.classList.contains('is-custom-width'));
+            if (!anyCustom) {
+              neracaGrid.classList.remove('is-custom-grid');
+              Array.from(neracaGrid.children).forEach(sib => {
+                if (sib.classList && sib.classList.contains('card')) {
+                  sib.style.width = '';
+                  sib.style.maxWidth = '';
+                }
+              });
+            }
+          }
+        }
+        table.dispatchEvent(new CustomEvent('table:colresize'));
+      }
+
+      function startColResize(colIdx, e, activeHandleEl) {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+
+        const isLastCol = (colIdx === ths.length - 1);
+        const chromeX = getCardChromeX();
+        const curWidths = ths.map(h => Math.max(36, Math.round(h.getBoundingClientRect().width)));
+        applyLockedWidths(curWidths, true);
+
+        const startX = e.clientX;
+        const startColW = curWidths[colIdx];
+        const startTotalW = curWidths.reduce((a, b) => a + b, 0);
+
+        if (activeHandleEl) activeHandleEl.classList.add('is-resizing');
+        document.body.classList.add('is-col-resizing');
+
+        function onMove(ev) {
+          const dx = ev.clientX - startX;
+          const newW = Math.max(36, Math.round(startColW + dx));
+          const diff = newW - startColW;
+          ths[colIdx].style.width = newW + 'px';
+          ths[colIdx].style.minWidth = newW + 'px';
+          ths[colIdx].style.maxWidth = newW + 'px';
+          const newTotal = startTotalW + diff;
+          table.style.width = newTotal + 'px';
+          table.style.minWidth = newTotal + 'px';
+          ensureScrollableForResize();
+          syncCardWidthToTable(newTotal, chromeX);
+          if (isLastCol && scrollWrap && diff > 0 && newTotal > scrollWrap.clientWidth) {
+            scrollWrap.scrollLeft = scrollWrap.scrollWidth;
+          }
+          table.dispatchEvent(new CustomEvent('table:colresize'));
+        }
+
+        function onUp() {
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          if (activeHandleEl) activeHandleEl.classList.remove('is-resizing');
+          document.body.classList.remove('is-col-resizing');
+          const finalWidths = ths.map(h => Math.max(36, Math.round(h.getBoundingClientRect().width)));
+          try { localStorage.setItem(storageKey, JSON.stringify(finalWidths)); } catch (err) {}
+          table.dispatchEvent(new CustomEvent('table:colresize'));
+        }
+
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      }
+
+      // Pulihkan lebar kolom + card tersimpan (jika ada)
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+        if (Array.isArray(saved) && saved.length === ths.length) {
+          applyLockedWidths(saved, true);
+        }
+      } catch (e) {}
+
+      // Handle di setiap header kolom
+      ths.forEach((th, colIdx) => {
+        const handle = document.createElement('span');
+        handle.className = 'col-resize-handle no-print';
+        handle.title = (colIdx === ths.length - 1)
+          ? 'Geser untuk atur lebar kolom terakhir & kotak tabel (klik ganda untuk reset)'
+          : 'Geser untuk atur lebar kolom (klik ganda untuk reset)';
+        th.appendChild(handle);
+
+        handle.addEventListener('click', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        });
+        handle.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          resetAllWidths();
+        });
+        handle.addEventListener('mousedown', (e) => startColResize(colIdx, e, handle));
+      });
+
+      // Handle di tepi kanan .card (menyatu dengan kolom paling kanan — menggeser salah satunya menggeser keduanya!)
+      if (canSyncCard && card && card.dataset.cardResizeInit !== '1') {
+        card.dataset.cardResizeInit = '1';
+        card.classList.add('card-resizable');
+        const cardHandle = document.createElement('div');
+        cardHandle.className = 'card-resize-handle no-print';
+        cardHandle.title = 'Geser untuk atur lebar kolom paling kanan & kotak tabel (klik ganda untuk reset)';
+        card.appendChild(cardHandle);
+
+        cardHandle.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          resetAllWidths();
+        });
+        cardHandle.addEventListener('mousedown', (e) => {
+          startColResize(ths.length - 1, e, cardHandle);
+        });
+      }
+    });
+  })();
 });

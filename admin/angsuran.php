@@ -218,46 +218,88 @@ if ($selectedPinjamanId > 0) {
     }
 }
 
-// Filter Tahun (Default = Tahun Buku Aktif, persist di Cookie + Session — tahan ganti halaman & logout)
+// Filter Bulan & Tahun (Default = Tahun Buku Aktif, persist di Cookie + Session — tahan ganti halaman & logout)
 $tahunBukuAktif = get_tahun_buku_aktif();
-if (isset($_GET['filter_tahun'])) {
-    $rawThn = trim((string)$_GET['filter_tahun']);
-    $valThn = ($rawThn === 'semua' || is_numeric($rawThn)) ? $rawThn : (string)$tahunBukuAktif;
-    save_period_filter('angsuran_tahun', ['tahun' => $valThn]);
-    $filterTahun = $valThn;
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
+
+if (isset($_GET['reset_filter'])) {
+    clear_period_filter('angsuran');
+    redirect('angsuran.php');
+}
+if (isset($_GET['filter_bulan']) || isset($_GET['filter_tahun'])) {
+    $rawBlnIn = $_GET['filter_bulan'] ?? '';
+    save_period_filter('angsuran', [
+        'bulan' => is_array($rawBlnIn) ? implode(',', $rawBlnIn) : (string)$rawBlnIn,
+        'tahun' => $_GET['filter_tahun'] ?? (string)$tahunBukuAktif
+    ]);
 } else {
-    $savedAngsFlt = get_saved_period_filter('angsuran_tahun');
-    $filterTahun = $savedAngsFlt['tahun'] ?? (string)$tahunBukuAktif;
+    $savedAngsFlt = get_saved_period_filter('angsuran');
+    if (empty($savedAngsFlt)) {
+        $oldAngsFlt = get_saved_period_filter('angsuran_tahun');
+        if (!empty($oldAngsFlt)) $savedAngsFlt = ['bulan' => '', 'tahun' => $oldAngsFlt['tahun'] ?? (string)$tahunBukuAktif];
+    }
+    if (!empty($savedAngsFlt)) {
+        $_GET['filter_bulan'] = $savedAngsFlt['bulan'] ?? '';
+        $_GET['filter_tahun'] = $savedAngsFlt['tahun'] ?? (string)$tahunBukuAktif;
+    }
 }
 
-$availYearsAngs = [$tahunBukuAktif => true];
+$filterBulanArr = [];
+if (isset($_GET['filter_bulan'])) {
+    $rawBln = $_GET['filter_bulan'];
+    if (is_array($rawBln)) {
+        foreach ($rawBln as $bItem) {
+            if (is_numeric($bItem) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    } elseif ($rawBln !== 'semua' && $rawBln !== '') {
+        foreach (explode(',', (string)$rawBln) as $bItem) {
+            if (is_numeric(trim($bItem)) && (int)$bItem >= 1 && (int)$bItem <= 12) $filterBulanArr[] = (int)$bItem;
+        }
+    }
+}
+$filterBulanArr = array_values(array_unique($filterBulanArr));
+sort($filterBulanArr);
+
+$filterTahunRaw = $_GET['filter_tahun'] ?? (string)$tahunBukuAktif;
+$filterTahun = ($filterTahunRaw !== 'semua' && is_numeric($filterTahunRaw)) ? (int)$filterTahunRaw : 'semua';
+
+$activeFilterLabel = (empty($filterBulanArr) ? 'Semua Bulan' : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $filterBulanArr)))
+    . ' • ' . ($filterTahun === 'semua' ? 'Semua Tahun' : (string)$filterTahun);
+
+$availYearsAngs = [$tahunBukuAktif => true, (int)date('Y') => true];
 foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) FROM angsuran")->fetchAll(PDO::FETCH_COLUMN) as $ya) {
     $yi = (int)$ya;
     if ($yi >= 2000 && $yi <= 2100) $availYearsAngs[$yi] = true;
 }
 krsort($availYearsAngs);
 
-// Riwayat Angsuran sesuai filter tahun
-if ($filterTahun !== 'semua' && is_numeric($filterTahun)) {
-    $thnInt = (int)$filterTahun;
+// Riwayat Angsuran sesuai filter bulan & tahun
+if ($filterTahun !== 'semua') {
     $stmtListAngs = $db->prepare("
-        SELECT a.*, p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
+        SELECT a.*, p.no_pinjaman, p.anggota_id, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
         FROM angsuran a
         JOIN pinjaman p ON a.pinjaman_id = p.id
         JOIN anggota ag ON p.anggota_id = ag.id
         WHERE a.tanggal_bayar BETWEEN ? AND ?
         ORDER BY a.tanggal_bayar DESC, a.id DESC
     ");
-    $stmtListAngs->execute([sprintf('%04d-01-01', $thnInt), sprintf('%04d-12-31', $thnInt)]);
-    $listAngsuran = $stmtListAngs->fetchAll();
+    $stmtListAngs->execute([sprintf('%04d-01-01', $filterTahun), sprintf('%04d-12-31', $filterTahun)]);
+    $rawAngsuran = $stmtListAngs->fetchAll();
 } else {
-    $listAngsuran = $db->query("
-        SELECT a.*, p.no_pinjaman, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
+    $rawAngsuran = $db->query("
+        SELECT a.*, p.no_pinjaman, p.anggota_id, ag.nama as nama_anggota, ag.no_anggota, p.lama_bulan
         FROM angsuran a
         JOIN pinjaman p ON a.pinjaman_id = p.id
         JOIN anggota ag ON p.anggota_id = ag.id
         ORDER BY a.tanggal_bayar DESC, a.id DESC
     ")->fetchAll();
+}
+if (!empty($filterBulanArr)) {
+    $listAngsuran = array_values(array_filter($rawAngsuran, function($r) use ($filterBulanArr) {
+        return in_array((int)date('n', strtotime($r['tanggal_bayar'])), $filterBulanArr, true);
+    }));
+} else {
+    $listAngsuran = $rawAngsuran;
 }
 
 $pageTitle = 'Pembayaran Angsuran';
@@ -311,35 +353,75 @@ require_once __DIR__ . '/header.php';
 
 <!-- Riwayat Pembayaran Angsuran + Form Pembayaran Inline (Identik dengan Kas SP) -->
 <div class="card" style="margin-bottom: 0; overflow: visible;">
-  <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 16px;">
-    <div>
-      <h3 style="margin: 0; font-size: 1.02rem;">Riwayat Pembayaran Angsuran Masuk</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.76rem; color: var(--text-muted);">Menampilkan <strong id="angsuranVisibleCount"><?= count($listAngsuran) ?></strong><span id="angsuranTotalSuffix"></span> transaksi</p>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-size: 1.02rem;">Riwayat Pembayaran Angsuran Masuk</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">Menampilkan <strong id="angsuranVisibleCount"><?= count($listAngsuran) ?></strong><span id="angsuranTotalSuffix"></span> transaksi (<?= htmlspecialchars($activeFilterLabel) ?>)</p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="angsuranQuickSearch" class="form-control" style="width: 220px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari angsuran / keterangan...">
+      </div>
     </div>
-    <div style="display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap;">
-      <input type="text" id="angsuranQuickSearch" class="form-control" style="width: 200px; padding: 6px 10px; font-size: 0.8rem;" placeholder="Cari angsuran / keterangan...">
-      <form method="GET" action="angsuran.php" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
-        <select name="filter_tahun" class="form-control" title="Filter Tahun Angsuran" style="width:auto;padding:5px 8px;font-size:0.78rem;font-weight:700;height:auto;">
-          <?php foreach (array_keys($availYearsAngs) as $yOpt): ?>
-            <option value="<?= (int)$yOpt ?>" <?= ((string)$yOpt === (string)$filterTahun) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
-          <?php endforeach; ?>
-          <option value="semua" <?= ($filterTahun === 'semua') ? 'selected' : '' ?>>Semua Tahun</option>
-        </select>
-        <button type="submit" class="btn btn-secondary btn-sm" style="padding:5px 9px;font-size:0.76rem;font-weight:700;">OK</button>
-      </form>
-    </div>
+
+    <form method="GET" action="angsuran.php" id="formAngsuranFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="filter_bulan" id="hidAngsuranFilterBulan" value="<?= htmlspecialchars(implode(',', $filterBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $filterBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleAngsuranBulan(<?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="filter_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $filterTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availYearsAngs) as $yOpt): ?>
+                <option value="<?= (int)$yOpt ?>" <?= ($filterTahun === (int)$yOpt) ? 'selected' : '' ?>><?= (int)$yOpt ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
 
+  <script>
+  window.toggleAngsuranBulan = function(blnNum, btnEl) {
+    const hid = document.getElementById('hidAngsuranFilterBulan');
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
+
   <?php if ($canEditSp): ?>
-  <!-- Form Pembayaran Angsuran di Luar Modal (Tepat di Bawah Judul Riwayat Pembayaran Angsuran Masuk) -->
-  <div style="padding: 12px 16px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+  <!-- Form Pembayaran Angsuran di Luar Modal (Lebar Pilih Pinjaman Berjalan sejajar kanan kolom Anggota/Nama) -->
+  <div id="angsInlineFormWrap" style="padding: 10px 16px; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
     <form method="POST" action="angsuran.php" id="formBayarAngsuran">
       <?= csrf_field() ?>
       <input type="hidden" name="action" value="bayar_angsuran">
       <input type="hidden" name="pinjaman_id" id="hidden_pinjaman_id" value="<?= $selectedPinjamanId ?>">
       <input type="hidden" name="angsuran_ke" id="hidden_angs_ke" value="<?= $selectedPinjaman ? ((int)$selectedPinjaman['kali_angsuran'] + 1) : 1 ?>">
 
-      <div class="form-group" style="position: relative; z-index: 100; margin-bottom: 0;">
+      <div id="pilihPinjamanColAlign" class="form-group" style="position: relative; z-index: 100; margin-bottom: 0; width: calc(216px + 20%); max-width: 100%;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
           <label class="form-label" style="margin-bottom: 0;">Pilih Pinjaman Berjalan *</label>
           <button type="button" class="btn btn-outline btn-sm" style="font-size: 0.74rem; padding: 2px 8px; color: var(--primary); border-color: var(--primary-border); background: #ecfdf5;" onclick="openModal('modalPilihPinjaman')">
@@ -954,6 +1036,7 @@ function openHapusAngsuran(id, noPinj, angsKe, nominal) {
 <?php
 $angsCompactRows = [];
 foreach ($listAngsuran as $a) {
+    $resAg = resolve_anggota_by_date($a['anggota_id'] ?? 0, $a['tanggal_bayar'] ?? '', $a['nama_anggota'] ?? '', $a['no_anggota'] ?? '');
     $kRaw = trim($a['keterangan'] ?? '');
     $kFlt = ($kRaw !== '' && strcasecmp($kRaw, 'Langsung') !== 0) ? $kRaw : '-';
     $angsCompactRows[] = [
@@ -961,7 +1044,7 @@ foreach ($listAngsuran as $a) {
         't'  => date('d/m/Y', strtotime($a['tanggal_bayar'])),
         'y'  => $a['tanggal_bayar'],
         'np' => $a['no_pinjaman'],
-        'nm' => $a['nama_anggota'],
+        'nm' => $resAg['nama'],
         'ke' => (int)$a['angsuran_ke'],
         'tn' => (int)$a['lama_bulan'],
         'pk' => round((float)$a['angsuran_pokok']),
@@ -975,6 +1058,31 @@ const ANGS_TABLE_DATA = <?= json_encode($angsCompactRows, JSON_UNESCAPED_UNICODE
 const ANGS_CAN_EDIT = <?= $canEditSp ? 'true' : 'false' ?>;
 
 document.addEventListener('DOMContentLoaded', function() {
+  // Sinkronkan lebar kotak "Pilih Pinjaman Berjalan *" agar tepat sampai tepi kanan kolom Anggota (Nama)
+  function syncPilihPinjamanWidth() {
+    const box = document.getElementById('pilihPinjamanColAlign');
+    const wrap = document.getElementById('angsInlineFormWrap');
+    const tbl = document.getElementById('tableAngsuran');
+    if (!box || !wrap || !tbl) return;
+    if (window.innerWidth <= 768) {
+      box.style.width = '100%';
+      return;
+    }
+    const thNama = tbl.querySelector('thead th[data-excel-col="anggota"]');
+    if (!thNama) return;
+    const thRect = thNama.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    const targetW = Math.round(thRect.right - boxRect.left);
+    if (targetW >= 240) {
+      box.style.width = targetW + 'px';
+    }
+  }
+  syncPilihPinjamanWidth();
+  setTimeout(syncPilihPinjamanWidth, 120);
+  window.addEventListener('resize', syncPilihPinjamanWidth);
+  const tblAngsForAlign = document.getElementById('tableAngsuran');
+  if (tblAngsForAlign) tblAngsForAlign.addEventListener('table:colresize', syncPilihPinjamanWidth);
+
   if (typeof initExcelTableFilter === 'function' && ANGS_TABLE_DATA.length) {
     const escH = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const fmtN = n => Math.round(Number(n) || 0).toLocaleString('id-ID');

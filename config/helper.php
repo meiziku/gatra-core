@@ -779,6 +779,146 @@ function get_penyusutan_pindahan_sebelum($tahunBuku) {
 }
 
 /**
+ * Mengambil arsip snapshot JSON dari tutup_buku_tahunan untuk tahun buku tertentu.
+ * $field: 'anggota' | 'shu' | 'neraca' | 'labarugi'
+ * Mengembalikan array hasil decode jika tersedia, atau null jika tahun belum ditutup / belum punya snapshot.
+ */
+function get_tahun_snapshot($tahun, $field) {
+    static $decodedCache = [];
+    $thn = (int)$tahun;
+    $key = $thn . ':' . $field;
+    if (array_key_exists($key, $decodedCache)) {
+        return $decodedCache[$key];
+    }
+    $records = get_tutup_buku_records();
+    $col = 'snapshot_' . $field;
+    if (isset($records[$thn]) && !empty($records[$thn][$col])) {
+        $parsed = json_decode($records[$thn][$col], true);
+        if (is_array($parsed) && !empty($parsed)) {
+            $decodedCache[$key] = $parsed;
+            return $parsed;
+        }
+    }
+    $decodedCache[$key] = null;
+    return null;
+}
+
+/**
+ * Mengembalikan map [anggota_id => data_anggota] dari snapshot tahun buku tertutup, atau null jika tahun aktif.
+ */
+function get_anggota_snapshot_map($tahun) {
+    static $mapCache = [];
+    $thn = (int)$tahun;
+    if (array_key_exists($thn, $mapCache)) {
+        return $mapCache[$thn];
+    }
+    $list = get_tahun_snapshot($thn, 'anggota');
+    if (!is_array($list)) {
+        $mapCache[$thn] = null;
+        return null;
+    }
+    $map = [];
+    foreach ($list as $row) {
+        if (isset($row['id'])) {
+            $map[(int)$row['id']] = $row;
+        }
+    }
+    $mapCache[$thn] = $map;
+    return $map;
+}
+
+/**
+ * Resolusi nama & nomor anggota untuk sebuah transaksi berdasarkan tanggalnya.
+ * Jika tanggal transaksi jatuh pada tahun buku yang sudah ditutup & memiliki snapshot_anggota,
+ * maka nama/no_anggota/pekerjaan/status yang ditampilkan mengikuti arsip tahun buku tersebut
+ * (tidak terpengaruh meski anggota diedit atau dihapus di tahun buku berikutnya).
+ */
+function resolve_anggota_by_date($anggotaId, $tanggalYmd, $fallbackNama, $fallbackNo = '') {
+    $aid = (int)$anggotaId;
+    if ($aid > 0 && !empty($tanggalYmd)) {
+        $yr = (int)substr((string)$tanggalYmd, 0, 4);
+        if ($yr >= 2000 && $yr <= 2100) {
+            $snapMap = get_anggota_snapshot_map($yr);
+            if ($snapMap !== null && isset($snapMap[$aid])) {
+                return [
+                    'nama'       => $snapMap[$aid]['nama'] ?? $fallbackNama,
+                    'no_anggota' => $snapMap[$aid]['no_anggota'] ?? $fallbackNo,
+                    'pekerjaan'  => $snapMap[$aid]['pekerjaan'] ?? '',
+                    'status'     => $snapMap[$aid]['status'] ?? 'aktif',
+                ];
+            }
+        }
+    }
+    return [
+        'nama'       => $fallbackNama,
+        'no_anggota' => $fallbackNo,
+        'pekerjaan'  => '',
+        'status'     => 'aktif',
+    ];
+}
+
+/**
+ * Menyusun 4 arsip snapshot (Anggota, Pembagian SHU, Kategori Neraca, Kategori Laba/Rugi)
+ * pada saat proses Tutup Buku Tahunan atau Kunci Ulang.
+ */
+function build_tutup_buku_snapshots($db) {
+    // 1. Daftar Anggota aktif/terdaftar pada tahun buku ini (kecuali yg sudah soft-delete di tahun sebelumnya)
+    try {
+        $anggotaRows = $db->query("
+            SELECT id, no_anggota, nama, nik, pekerjaan, no_telp, alamat, status,
+                   tanggal_bergabung, tanggal_keluar, tanggal_lahir
+            FROM anggota
+            WHERE deleted_at IS NULL
+            ORDER BY id ASC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $anggotaRows = $db->query("
+            SELECT id, no_anggota, nama, nik, pekerjaan, no_telp, alamat, status,
+                   tanggal_bergabung, tanggal_keluar, tanggal_lahir
+            FROM anggota
+            ORDER BY id ASC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    // 2. Pengaturan Pembagian SHU
+    $rawShu = get_setting('pembagian_shu');
+    $shuData = $rawShu ? json_decode($rawShu, true) : null;
+    if (!is_array($shuData) || empty($shuData)) {
+        $shuData = [
+            ['nama' => 'Jasa Modal Simpanan', 'persen' => 25.00, 'locked' => true],
+            ['nama' => 'Jasa Usaha Anggota (Pinjaman SP)', 'persen' => 25.00, 'locked' => true],
+            ['nama' => 'Cadangan Modal', 'persen' => 20.00, 'locked' => true],
+            ['nama' => 'Dana Pengurus & Pengawas', 'persen' => 10.00, 'locked' => false],
+            ['nama' => 'Dana Pegawai / Karyawan', 'persen' => 10.00, 'locked' => false],
+            ['nama' => 'Dana Pendidikan', 'persen' => 5.00, 'locked' => false],
+            ['nama' => 'Dana Sosial', 'persen' => 5.00, 'locked' => false],
+        ];
+    }
+
+    // 3. Pengaturan Kategori & Saldo Awal Neraca
+    $rawNeraca = get_setting('neraca_saldo');
+    $neracaData = $rawNeraca ? json_decode($rawNeraca, true) : null;
+    if (!is_array($neracaData) || empty($neracaData)) {
+        $neracaData = [];
+    }
+
+    // 4. Pengaturan Kategori Laba / Rugi
+    $rawLr = get_setting('akun_labarugi');
+    $lrData = $rawLr ? json_decode($rawLr, true) : null;
+    if (!is_array($lrData) || empty($lrData)) {
+        $lrData = [];
+    }
+
+    return [
+        'anggota'  => json_encode($anggotaRows, JSON_UNESCAPED_UNICODE),
+        'shu'      => json_encode($shuData, JSON_UNESCAPED_UNICODE),
+        'neraca'   => json_encode($neracaData, JSON_UNESCAPED_UNICODE),
+        'labarugi' => json_encode($lrData, JSON_UNESCAPED_UNICODE),
+        'count_anggota' => count($anggotaRows),
+    ];
+}
+
+/**
  * Hitung ringkasan LHU, SHU Tahun Berjalan, Neraca (Aktiva/Pasiva/Selisih), dan status kontrak pinjaman untuk 1 tahun buku
  * Digunakan oleh fitur Tutup Buku Tahunan agar 100% konsisten dengan admin/laporan.php
  */
@@ -1108,8 +1248,15 @@ function clear_period_filter($key) {
 function sync_buku_kas_kategori($db, array $oldItems, array $newItems) {
     $updated = 0;
     try {
-        $stUpdExact = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori = ?");
-        $stUpdCode  = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori LIKE ? AND kategori != ?");
+        // Lindungi transaksi tahun buku yang sudah ditutup & dikunci agar kategori historisnya TIDAK berubah!
+        $lockedUntil = get_locked_until_date();
+        if ($lockedUntil) {
+            $stUpdExact = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori = ? AND tanggal > ?");
+            $stUpdCode  = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori LIKE ? AND kategori != ? AND tanggal > ?");
+        } else {
+            $stUpdExact = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori = ?");
+            $stUpdCode  = $db->prepare("UPDATE buku_kas SET kategori = ? WHERE kategori LIKE ? AND kategori != ?");
+        }
 
         // 1. Cocokkan berdasarkan indeks baris (jika kode berubah sekaligus nama berubah)
         foreach ($newItems as $idx => $nIt) {
@@ -1124,7 +1271,7 @@ function sync_buku_kas_kategori($db, array $oldItems, array $newItems) {
                 if ($oNama !== '') {
                     $oldVal = ($oKode !== '' ? "[{$oKode}] " : '') . $oNama;
                     if ($oldVal !== $newVal) {
-                        $stUpdExact->execute([$newVal, $oldVal]);
+                        $lockedUntil ? $stUpdExact->execute([$newVal, $oldVal, $lockedUntil]) : $stUpdExact->execute([$newVal, $oldVal]);
                         $updated += $stUpdExact->rowCount();
                     }
                 }
@@ -1132,7 +1279,7 @@ function sync_buku_kas_kategori($db, array $oldItems, array $newItems) {
 
             // 2. Cocokkan berdasarkan kode [KODE] agar semua transaksi berkode sama ikut terupdate namanya
             if ($nKode !== '') {
-                $stUpdCode->execute([$newVal, "[{$nKode}] %", $newVal]);
+                $lockedUntil ? $stUpdCode->execute([$newVal, "[{$nKode}] %", $newVal, $lockedUntil]) : $stUpdCode->execute([$newVal, "[{$nKode}] %", $newVal]);
                 $updated += $stUpdCode->rowCount();
             }
         }

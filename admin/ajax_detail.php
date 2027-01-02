@@ -464,6 +464,16 @@ try {
         $stA = $db->prepare("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE id = ? LIMIT 1");
         $stA->execute([$aggId]);
         $ag = $stA->fetch(PDO::FETCH_ASSOC);
+        $yrDet = (int)substr((string)$tglMulai, 0, 4);
+        $snapAgDet = get_anggota_snapshot_map($yrDet);
+        if ($snapAgDet !== null && isset($snapAgDet[$aggId])) {
+            $ag = [
+                'id' => $aggId,
+                'no_anggota' => $snapAgDet[$aggId]['no_anggota'] ?? ($ag['no_anggota'] ?? ''),
+                'nama' => $snapAgDet[$aggId]['nama'] ?? ($ag['nama'] ?? ''),
+                'pekerjaan' => $snapAgDet[$aggId]['pekerjaan'] ?? ($ag['pekerjaan'] ?? ''),
+            ];
+        }
         if (!$ag) { http_response_code(404); echo json_encode(['error' => 'Anggota tidak ditemukan']); exit; }
 
         $jenisCond = ($jenis === 'wajib') ? "jenis_simpanan = 'wajib'" : "jenis_simpanan IN ('sukarela', 'manasuka')";
@@ -524,8 +534,9 @@ try {
         $tahun = (int)($_GET['tahun'] ?? date('Y'));
         if ($kode === '') { http_response_code(400); echo json_encode(['error' => 'Kode akun kosong']); exit; }
 
+        $snapLrDet = get_tahun_snapshot($tahun, 'labarugi');
         $rawLr = get_setting('akun_labarugi');
-        $lrConfig = $rawLr ? json_decode($rawLr, true) : [];
+        $lrConfig = $snapLrDet ?: ($rawLr ? json_decode($rawLr, true) : []);
         if (!is_array($lrConfig) || empty($lrConfig)) {
             $lrConfig = [
                 'pendapatan' => [

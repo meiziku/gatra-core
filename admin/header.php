@@ -42,6 +42,7 @@ $activePage = $activePage ?? 'dashboard';
 <?php
 $bodyClasses = [];
 if (!empty($autoHideSidebar)) $bodyClasses[] = 'sidebar-autohide';
+if (!empty($singleScrollPage)) $bodyClasses[] = 'single-scroll-page';
 if (stripos($_SERVER['HTTP_USER_AGENT'] ?? '', 'GatraAdminApp') !== false) $bodyClasses[] = 'android-admin-app';
 ?>
 <body<?= !empty($bodyClasses) ? ' class="' . implode(' ', $bodyClasses) . '"' : '' ?>>

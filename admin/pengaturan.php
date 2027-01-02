@@ -11,7 +11,7 @@ require_once __DIR__ . '/../config/helper.php';
 require_admin();
 
 $tab = $_GET['tab'] ?? 'koperasi';
-if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'asuransi', 'tutup_buku', 'backup', 'admin'])) {
+if (!in_array($tab, ['koperasi', 'shu', 'neraca', 'labarugi', 'asuransi', 'tutup_buku', 'backup', 'admin', 'ai'])) {
     $tab = 'koperasi';
 }
 $canEditPengaturan = can_edit('pengaturan');
@@ -19,6 +19,33 @@ $canEditPengaturan = can_edit('pengaturan');
 // Kunci seluruh mutasi & aksi sensitif Pengaturan hanya untuk Super Admin
 if ($_SERVER['REQUEST_METHOD'] === 'POST' || (isset($_GET['action']) && in_array($_GET['action'], ['download_sqlite', 'download_backup'], true))) {
     require_can_edit('pengaturan', 'pengaturan.php?tab=' . urlencode($tab));
+}
+
+// =========================================================================
+// 0B. HANDLE POST: PENGATURAN ASISTEN AI (GEMINI API)
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_ai_config') {
+    $oldRaw = get_setting('ai_config');
+    $oldCfg = $oldRaw ? json_decode($oldRaw, true) : [];
+    if (!is_array($oldCfg)) $oldCfg = [];
+
+    $enabled = !empty($_POST['ai_enabled']);
+    $model = trim((string)($_POST['ai_model'] ?? 'gemini-2.5-flash'));
+    if (!in_array($model, ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'], true)) {
+        $model = 'gemini-2.5-flash';
+    }
+    $newKey = trim((string)($_POST['ai_api_key'] ?? ''));
+    $clearKey = !empty($_POST['ai_clear_key']);
+    $finalKey = $clearKey ? '' : ($newKey !== '' ? $newKey : trim((string)($oldCfg['api_key'] ?? '')));
+
+    set_setting('ai_config', json_encode([
+        'enabled' => $enabled,
+        'api_key' => $finalKey,
+        'model'   => $model,
+    ], JSON_UNESCAPED_UNICODE));
+
+    set_flash('success', 'Pengaturan Asisten AI berhasil disimpan.');
+    redirect('pengaturan.php?tab=ai');
 }
 
 // =========================================================================
@@ -429,11 +456,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     }
 
     try {
+        $snaps = build_tutup_buku_snapshots($db);
         $db->beginTransaction();
         if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
             $stmtTb = $db->prepare("
-                INSERT INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                INSERT INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan, snapshot_anggota, snapshot_shu, snapshot_neraca, snapshot_labarugi)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (tahun) DO UPDATE SET
                     shu_dipindahkan = EXCLUDED.shu_dipindahkan,
                     penyusutan_dipindahkan = EXCLUDED.penyusutan_dipindahkan,
@@ -442,12 +470,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     is_locked = EXCLUDED.is_locked,
                     tanggal_tutup = EXCLUDED.tanggal_tutup,
                     petugas = EXCLUDED.petugas,
-                    catatan = EXCLUDED.catatan
+                    catatan = EXCLUDED.catatan,
+                    snapshot_anggota = EXCLUDED.snapshot_anggota,
+                    snapshot_shu = EXCLUDED.snapshot_shu,
+                    snapshot_neraca = EXCLUDED.snapshot_neraca,
+                    snapshot_labarugi = EXCLUDED.snapshot_labarugi
             ");
         } else {
             $stmtTb = $db->prepare("
-                REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                REPLACE INTO tutup_buku_tahunan (tahun, shu_dipindahkan, penyusutan_dipindahkan, total_aktiva, total_pasiva, is_locked, tanggal_tutup, petugas, catatan, snapshot_anggota, snapshot_shu, snapshot_neraca, snapshot_labarugi)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
             ");
         }
         $stmtTb->execute([
@@ -458,7 +490,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $ringkasan['total_pasiva'],
             date('Y-m-d H:i:s'),
             $petugas,
-            $catatan
+            $catatan,
+            $snaps['anggota'],
+            $snaps['shu'],
+            $snaps['neraca'],
+            $snaps['labarugi']
         ]);
 
         // Naikkan Tahun Buku Aktif otomatis ke tahun berikutnya jika masih <= tahun yang ditutup
@@ -477,7 +513,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $infoPenyusutan = ((float)$ringkasan['saldo_a22'] != 0)
             ? ', <strong>[A.2.1] Inventaris</strong> dikurangi <strong>[A.2.2] Akumulasi Penyusutan</strong> sebesar <strong>' . rupiah($ringkasan['saldo_a22']) . '</strong> (saldo A.2.2 menjadi Rp 0)'
             : '';
-        set_flash('success', "Tutup Buku Tahun {$tahunTutup} berhasil! SHU Tahun Berjalan sebesar <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dipindahkan ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong>{$infoPenyusutan}, periode ≤ 31/12/{$tahunTutup} dikunci, dan Tahun Buku aktif kini <strong>{$tahunBaru}</strong>.");
+        set_flash('success', "Tutup Buku Tahun {$tahunTutup} berhasil! SHU Tahun Berjalan sebesar <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dipindahkan ke <strong>[B.4.1] SHU Tahun Sebelumnya</strong>{$infoPenyusutan}, arsip <strong>{$snaps['count_anggota']} anggota, Pembagian SHU, Kategori Neraca &amp; Laba/Rugi</strong> dibekukan, periode ≤ 31/12/{$tahunTutup} dikunci, dan Tahun Buku aktif kini <strong>{$tahunBaru}</strong>.");
     } catch (Exception $e) {
         if ($db->inTransaction()) $db->rollBack();
         set_flash('error', 'Gagal memproses tutup buku: ' . $e->getMessage());
@@ -490,15 +526,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     $mode = $_POST['mode'] ?? 'unlock';
     if ($tahun >= 2020 && $tahun <= 2100) {
         if ($mode === 'lock') {
-            // Saat dikunci kembali, hitung ulang SHU & Neraca agar revisi audit langsung tersinkron ke tahun berikutnya
+            // Saat dikunci kembali, hitung ulang SHU & Neraca serta perbarui arsip snapshot agar revisi audit langsung tersinkron
             $ringkasan = hitung_ringkasan_tutup_buku($db, $tahun);
             if (!$ringkasan['is_balance']) {
                 set_flash('error', "Gagal mengunci kembali Tahun {$tahun}: Neraca berselisih " . rupiah($ringkasan['selisih']) . ". Perbaiki selisih terlebih dahulu.");
                 redirect('pengaturan.php?tab=tutup_buku');
             }
-            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 1, shu_dipindahkan = ?, penyusutan_dipindahkan = ?, total_aktiva = ?, total_pasiva = ?, tanggal_tutup = ? WHERE tahun = ?")
-               ->execute([$ringkasan['saldo_b42'], $ringkasan['saldo_a22'], $ringkasan['total_aktiva'], $ringkasan['total_pasiva'], date('Y-m-d H:i:s'), $tahun]);
-            set_flash('success', "Tahun Buku {$tahun} berhasil dikunci kembali. SHU pindahan diperbarui menjadi <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dan netting Akumulasi Penyusutan Inventaris sebesar <strong>" . rupiah($ringkasan['saldo_a22']) . "</strong>.");
+            $snaps = build_tutup_buku_snapshots($db);
+            $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 1, shu_dipindahkan = ?, penyusutan_dipindahkan = ?, total_aktiva = ?, total_pasiva = ?, tanggal_tutup = ?, snapshot_anggota = ?, snapshot_shu = ?, snapshot_neraca = ?, snapshot_labarugi = ? WHERE tahun = ?")
+               ->execute([$ringkasan['saldo_b42'], $ringkasan['saldo_a22'], $ringkasan['total_aktiva'], $ringkasan['total_pasiva'], date('Y-m-d H:i:s'), $snaps['anggota'], $snaps['shu'], $snaps['neraca'], $snaps['labarugi'], $tahun]);
+            set_flash('success', "Tahun Buku {$tahun} berhasil dikunci kembali beserta arsip snapshot ({$snaps['count_anggota']} anggota, SHU, Neraca &amp; L/R). SHU pindahan diperbarui menjadi <strong>" . rupiah($ringkasan['saldo_b42']) . "</strong> dan netting Akumulasi Penyusutan Inventaris sebesar <strong>" . rupiah($ringkasan['saldo_a22']) . "</strong>.");
         } else {
             $db->prepare("UPDATE tutup_buku_tahunan SET is_locked = 0 WHERE tahun = ?")->execute([$tahun]);
             set_flash('info', "Kunci periode Tahun Buku {$tahun} dibuka sementara untuk revisi audit. Jangan lupa klik <strong>Kunci Ulang</strong> setelah selesai revisi.");
@@ -931,6 +968,12 @@ require_once __DIR__ . '/header.php';
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
         Administrator
       </a>
+
+      <!-- Tab 8: Asisten AI -->
+      <a href="pengaturan.php?tab=ai" class="btn <?= $tab === 'ai' ? 'btn-primary' : 'btn-secondary' ?>" style="padding: 9px 18px; font-weight: 600;">
+        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+        Asisten AI
+      </a>
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -1316,532 +1359,274 @@ require_once __DIR__ . '/header.php';
 
 <?php elseif ($tab === 'neraca'): ?>
   <!-- =========================================================================
-       TAB 3: NERACA & SALDO AWAL
+       TAB 3: NERACA & SALDO AWAL (Desain identik dengan Laporan Neraca)
        ========================================================================= -->
-  <div class="card" style="margin-bottom: 24px;">
-    <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
-      <div>
-        <h3 style="margin-bottom: 2px;">Kode Rekening & Saldo Awal Neraca</h3>
-        <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0;">Kelola kode rekening, nama perkiraan, dan saldo awal untuk komponen Aset, Kewajiban, dan Ekuitas</p>
-      </div>
+  <style>
+  .neraca-edit-wrap .table {
+    width: 100%;
+    table-layout: fixed;
+    margin-bottom: 0;
+  }
+  .neraca-edit-wrap .table th,
+  .neraca-edit-wrap .table td {
+    padding: 4px 6px !important;
+    font-size: 0.84rem !important;
+    line-height: 1.25;
+    vertical-align: middle;
+  }
+  .neraca-edit-wrap .table th {
+    font-size: 0.76rem !important;
+  }
+  .neraca-edit-wrap .card-header {
+    padding: 9px 14px !important;
+  }
+  .neraca-edit-wrap .card-header h3 {
+    font-size: 0.94rem !important;
+  }
+  .neraca-edit-wrap .badge {
+    font-size: 0.76rem !important;
+    padding: 2px 6px !important;
+  }
+  .neraca-edit-wrap .form-control-sm {
+    padding: 3px 6px !important;
+    font-size: 0.82rem !important;
+    height: auto !important;
+    min-height: 27px;
+  }
+  .neraca-edit-wrap .neraca-inp-kode {
+    font-weight: 700;
+    text-align: center;
+    background: #f8fafc;
+  }
+  .neraca-edit-wrap .neraca-saldo-input {
+    text-align: right;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .neraca-edit-wrap .neraca-cat-row td {
+    background: #f1f5f9 !important;
+    font-weight: 800;
+    color: var(--secondary);
+    padding: 5px 7px !important;
+  }
+  .neraca-edit-wrap .btn-add-neraca-inline {
+    font-size: 0.7rem;
+    padding: 2px 7px;
+    line-height: 1.2;
+    font-weight: 600;
+    margin-left: 8px;
+  }
+  .neraca-edit-wrap .btn-del-neraca {
+    width: 24px;
+    height: 24px;
+    padding: 3px;
+  }
+  .neraca-edit-wrap tfoot td {
+    padding: 8px 9px !important;
+    font-size: 0.92rem !important;
+  }
+  .neraca-edit-wrap tfoot td.table-amount {
+    font-size: 0.98rem !important;
+  }
+  </style>
 
-      <div style="display: flex; gap: 8px; align-items: center;">
-        <button type="button" class="btn btn-secondary btn-sm" onclick="location.reload()" title="Muat ulang data">
-          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+  <form method="POST" action="pengaturan.php?tab=neraca" id="formNeraca">
+    <?= csrf_field() ?>
+    <input type="hidden" name="action" value="save_neraca">
+
+    <!-- Bar Status Keseimbangan & Aksi (Mirip bar atas Laporan Neraca) -->
+    <div id="boxStatusBalance" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 14px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span id="badgeNeracaStatus" style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.82rem; font-weight: 800; padding: 3px 10px; border-radius: 999px; background-color: #e2e8f0; color: #475569;">
+          Memeriksa...
+        </span>
+        <span id="textNeracaSelisih" style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Selisih: Rp 0</span>
+        <span style="font-size: 0.76rem; color: var(--text-muted);">• Akun <em>Akumulasi Penyusutan</em> otomatis menjadi pengurang aset tetap.</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="location.reload()" style="padding: 5px 10px; font-size: 0.78rem;">
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
           Reset
+        </button>
+        <button type="submit" class="btn btn-primary btn-sm" style="padding: 5px 14px; font-size: 0.8rem; font-weight: 700;">
+          <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          Simpan Neraca &amp; Saldo Awal
         </button>
       </div>
     </div>
 
-    <div class="card-body">
-      <!-- Petunjuk Neraca -->
-      <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; margin-bottom: 20px; font-size: 0.84rem; color: var(--secondary); line-height: 1.6;">
-        ℹ️ <strong>Petunjuk Pengisian Saldo Awal Neraca:</strong>
-        <ul style="margin: 6px 0 0 18px; padding: 0;">
-          <li>Isikan <strong>Kode Rekening</strong>, <strong>Nama Rekening</strong>, dan <strong>Saldo Awal (Rp)</strong> untuk setiap pos Neraca.</li>
-          <li>Akun <strong>Akumulasi Penyusutan Inventaris</strong> secara otomatis dihitung sebagai <em>Akun Kontra (Pengurang Aset Tetap)</em>.</li>
-          <li>Prinsip Keseimbangan Akuntansi: <strong>TOTAL ASET (AKTIVA) = TOTAL KEWAJIBAN & EKUITAS (PASIVA)</strong>.</li>
-        </ul>
+    <?php
+      $aktivaGroups = [
+        'A1' => ['label' => 'A.1. Aset Lancar', 'prefix' => 'A.1', 'items' => ($neraca['A1'] ?? $defaultNeraca['A1'])['items'] ?? []],
+        'A2' => ['label' => 'A.2. Aset Tetap',  'prefix' => 'A.2', 'items' => ($neraca['A2'] ?? $defaultNeraca['A2'])['items'] ?? []],
+      ];
+      $pasivaGroups = [
+        'B1' => ['label' => 'B.1. Kewajiban Lancar',      'prefix' => 'B.1', 'items' => ($neraca['B1'] ?? $defaultNeraca['B1'])['items'] ?? []],
+        'B2' => ['label' => 'B.2. Dana',                  'prefix' => 'B.2', 'items' => ($neraca['B2'] ?? $defaultNeraca['B2'])['items'] ?? []],
+        'B3' => ['label' => 'B.3. Ekuitas / Modal',       'prefix' => 'B.3', 'items' => ($neraca['B3'] ?? $defaultNeraca['B3'])['items'] ?? []],
+        'B4' => ['label' => 'B.4. Sisa Hasil Usaha (SHU)','prefix' => 'B.4', 'items' => ($neraca['B4'] ?? $defaultNeraca['B4'])['items'] ?? []],
+      ];
+    ?>
+
+    <div class="row neraca-compact-wrap neraca-edit-wrap neraca-grid-2">
+
+      <!-- SISI KIRI: AKTIVA / ASET -->
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header" style="background: #f8fafc;">
+          <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">AKTIVA (ASET KOPERASI)</h3>
+          <span class="badge badge-info" id="displayTotalAset" style="font-size: 0.84rem; font-weight: 700;">Rp 0</span>
+        </div>
+
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th style="width: 68px; text-align: center;">Kode</th>
+                <th>Nama Rekening</th>
+                <th style="text-align: right; width: 138px;">Saldo Awal</th>
+                <th style="width: 38px; text-align: center;">Aksi</th>
+              </tr>
+            </thead>
+            <?php foreach ($aktivaGroups as $catKey => $grp): ?>
+              <tbody class="neraca-cat-hdr">
+                <tr class="neraca-cat-row">
+                  <td colspan="2">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                      <span><?= htmlspecialchars($grp['label']) ?></span>
+                      <button type="button" class="btn btn-outline-primary btn-sm btn-add-neraca-inline" onclick="tambahBarisNeraca('<?= $catKey ?>', '<?= $grp['prefix'] ?>')">+ Tambah</button>
+                    </div>
+                  </td>
+                  <td class="table-amount" id="subtotal_<?= $catKey ?>" style="font-weight: 800; color: var(--secondary);">0</td>
+                  <td></td>
+                </tr>
+              </tbody>
+              <tbody id="tbody_neraca_<?= $catKey ?>">
+                <?php foreach ($grp['items'] as $it):
+                  $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
+                  $isKontra = ($catKey === 'A2') && (!empty($it['is_kontra']) || (stripos($it['nama'] ?? '', 'Akumulasi') !== false));
+                ?>
+                  <tr class="neraca-row" data-cat="<?= $catKey ?>" data-kontra="<?= $isKontra ? '1' : '0' ?>">
+                    <td>
+                      <input type="text" name="neraca[<?= $catKey ?>][kode][]" class="form-control form-control-sm neraca-inp-kode" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="<?= $grp['prefix'] ?>.x" required>
+                      <input type="hidden" name="neraca[<?= $catKey ?>][kontra][]" value="<?= $isKontra ? '1' : '0' ?>">
+                    </td>
+                    <td>
+                      <div style="display: flex; align-items: center; gap: 5px;">
+                        <input type="text" name="neraca[<?= $catKey ?>][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
+                        <?php if ($isKontra): ?>
+                          <span class="badge badge-danger" style="font-size: 0.65rem; white-space: nowrap;" title="Akun ini mengurangi total aset tetap">Kontra (-)</span>
+                        <?php endif; ?>
+                      </div>
+                    </td>
+                    <td>
+                      <input type="text"
+                             name="neraca[<?= $catKey ?>][saldo][]"
+                             class="form-control form-control-sm neraca-saldo-input"
+                             value="<?= $saldoFormatted ?>"
+                             oninput="onInputRupiah(this); hitungSemuaNeraca();"
+                             style="<?= $isKontra ? 'color: #b91c1c;' : '' ?>"
+                             required>
+                    </td>
+                    <td style="text-align: center;">
+                      <button type="button" class="btn btn-danger btn-icon btn-del-neraca" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                      </button>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+              </tbody>
+            <?php endforeach; ?>
+            <tfoot>
+              <tr style="background: #eff6ff; font-weight: 900; border-top: 2px solid #93c5fd;">
+                <td colspan="2" style="color: #1e40af;">TOTAL AKTIVA / ASET</td>
+                <td class="table-amount text-blue" id="subtotalAsetRingkasan" style="font-weight: 900;">0</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
       </div>
 
-      <!-- Ringkasan Keseimbangan Realtime (Balance Widget) -->
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 24px;">
-        <!-- Box Total Aset -->
-        <div style="background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border: 1px solid #86efac; border-radius: var(--radius); padding: 16px 20px;">
-          <div style="font-size: 0.8rem; font-weight: 700; color: #166534; text-transform: uppercase; letter-spacing: 0.5px;">TOTAL ASET (AKTIVA)</div>
-          <div id="displayTotalAset" style="font-size: 1.45rem; font-weight: 800; color: #15803d; margin-top: 4px;">Rp 0</div>
-          <div style="font-size: 0.76rem; color: #166534; margin-top: 2px;">Aset Lancar + Nilai Buku Aset Tetap</div>
+      <!-- SISI KANAN: PASIVA (KEWAJIBAN, DANA, EKUITAS, SHU) -->
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header" style="background: #f8fafc;">
+          <h3 style="margin: 0; font-weight: 800; color: var(--secondary);">PASIVA (KEWAJIBAN &amp; EKUITAS)</h3>
+          <span class="badge badge-info" id="displayTotalPasiva" style="font-size: 0.84rem; font-weight: 700;">Rp 0</span>
         </div>
 
-        <!-- Box Total Kewajiban & Ekuitas -->
-        <div style="background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); border: 1px solid #93c5fd; border-radius: var(--radius); padding: 16px 20px;">
-          <div style="font-size: 0.8rem; font-weight: 700; color: #1e40af; text-transform: uppercase; letter-spacing: 0.5px;">TOTAL KEWAJIBAN & EKUITAS</div>
-          <div id="displayTotalPasiva" style="font-size: 1.45rem; font-weight: 800; color: #1d4ed8; margin-top: 4px;">Rp 0</div>
-          <div style="font-size: 0.76rem; color: #1e40af; margin-top: 2px;">Kewajiban Lancar + Dana + Ekuitas + SHU</div>
-        </div>
-
-        <!-- Box Status Keseimbangan -->
-        <div id="boxStatusBalance" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: var(--radius); padding: 16px 20px;">
-          <div style="font-size: 0.8rem; font-weight: 700; color: var(--secondary); text-transform: uppercase; letter-spacing: 0.5px;">STATUS KESEIMBANGAN</div>
-          <div id="badgeNeracaStatus" style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.95rem; font-weight: 800; padding: 6px 14px; border-radius: 999px; margin-top: 6px; background-color: #e2e8f0; color: #475569;">
-            Memeriksa...
-          </div>
-          <div id="textNeracaSelisih" style="font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">Selisih: Rp 0</div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th style="width: 68px; text-align: center;">Kode</th>
+                <th>Nama Rekening</th>
+                <th style="text-align: right; width: 138px;">Saldo Awal</th>
+                <th style="width: 38px; text-align: center;">Aksi</th>
+              </tr>
+            </thead>
+            <?php foreach ($pasivaGroups as $catKey => $grp): ?>
+              <tbody class="neraca-cat-hdr">
+                <tr class="neraca-cat-row">
+                  <td colspan="2">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                      <span><?= htmlspecialchars($grp['label']) ?></span>
+                      <button type="button" class="btn btn-outline-primary btn-sm btn-add-neraca-inline" onclick="tambahBarisNeraca('<?= $catKey ?>', '<?= $grp['prefix'] ?>')">+ Tambah</button>
+                    </div>
+                  </td>
+                  <td class="table-amount" id="subtotal_<?= $catKey ?>" style="font-weight: 800; color: var(--secondary);">0</td>
+                  <td></td>
+                </tr>
+              </tbody>
+              <tbody id="tbody_neraca_<?= $catKey ?>">
+                <?php foreach ($grp['items'] as $it):
+                  $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
+                ?>
+                  <tr class="neraca-row" data-cat="<?= $catKey ?>" data-kontra="0">
+                    <td>
+                      <input type="text" name="neraca[<?= $catKey ?>][kode][]" class="form-control form-control-sm neraca-inp-kode" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="<?= $grp['prefix'] ?>.x" required>
+                      <input type="hidden" name="neraca[<?= $catKey ?>][kontra][]" value="0">
+                    </td>
+                    <td>
+                      <input type="text" name="neraca[<?= $catKey ?>][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
+                    </td>
+                    <td>
+                      <input type="text"
+                             name="neraca[<?= $catKey ?>][saldo][]"
+                             class="form-control form-control-sm neraca-saldo-input"
+                             value="<?= $saldoFormatted ?>"
+                             oninput="onInputRupiah(this); hitungSemuaNeraca();"
+                             required>
+                    </td>
+                    <td style="text-align: center;">
+                      <button type="button" class="btn btn-danger btn-icon btn-del-neraca" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                      </button>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+              </tbody>
+            <?php endforeach; ?>
+            <tfoot>
+              <tr style="background: #eff6ff; font-weight: 900; border-top: 2px solid #93c5fd;">
+                <td colspan="2" style="color: #1e40af;">TOTAL PASIVA</td>
+                <td class="table-amount text-blue" id="subtotalPasivaRingkasan" style="font-weight: 900;">0</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
       </div>
 
-      <form method="POST" action="pengaturan.php?tab=neraca" id="formNeraca">
-      <?= csrf_field() ?>
-        <input type="hidden" name="action" value="save_neraca">
-
-        <!-- ===============================================================
-             BAGIAN A: ASET (AKTIVA)
-             =============================================================== -->
-        <div style="background-color: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 2px solid var(--primary-light);">
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="background: var(--primary); color: #fff; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.95rem;">A</span>
-              <div>
-                <h4 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--secondary);">A. ASET (AKTIVA)</h4>
-                <p style="margin: 0; font-size: 0.8rem; color: var(--text-muted);">Pos harta lancar dan aset tetap koperasi</p>
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <span style="font-size: 0.78rem; color: var(--text-muted); display: block;">Subtotal Aset:</span>
-              <strong id="subtotalAsetRingkasan" style="font-size: 1.05rem; color: var(--primary);">Rp 0</strong>
-            </div>
-          </div>
-
-          <!-- A.1. Aset Lancar -->
-          <?php 
-            $catA1 = $neraca['A1'] ?? $defaultNeraca['A1']; 
-            $itemsA1 = $catA1['items'] ?? [];
-          ?>
-          <div style="margin-bottom: 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">A.1</span>
-                Aset Lancar
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('A1', 'A.1')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun Aset Lancar
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_A1">
-                  <?php foreach ($itemsA1 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                  ?>
-                    <tr class="neraca-row" data-cat="A1">
-                      <td>
-                        <input type="text" name="neraca[A1][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="A.1.x" required>
-                        <input type="hidden" name="neraca[A1][kontra][]" value="0">
-                      </td>
-                      <td>
-                        <input type="text" name="neraca[A1][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[A1][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Total A.1. Aset Lancar:</td>
-                    <td style="text-align: right; color: var(--primary);" id="subtotal_A1">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          <!-- A.2. Aset Tetap -->
-          <?php 
-            $catA2 = $neraca['A2'] ?? $defaultNeraca['A2']; 
-            $itemsA2 = $catA2['items'] ?? [];
-          ?>
-          <div>
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">A.2</span>
-                Aset Tetap
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('A2', 'A.2')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun Aset Tetap
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_A2">
-                  <?php foreach ($itemsA2 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                    $isKontra = !empty($it['is_kontra']) || (stripos($it['nama'] ?? '', 'Akumulasi') !== false);
-                  ?>
-                    <tr class="neraca-row" data-cat="A2" data-kontra="<?= $isKontra ? '1' : '0' ?>">
-                      <td>
-                        <input type="text" name="neraca[A2][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="A.2.x" required>
-                        <input type="hidden" name="neraca[A2][kontra][]" value="<?= $isKontra ? '1' : '0' ?>">
-                      </td>
-                      <td>
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                          <input type="text" name="neraca[A2][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                          <?php if ($isKontra): ?>
-                            <span class="badge badge-warning" style="font-size: 0.7rem; white-space: nowrap;" title="Akun ini mengurangi total aset tetap">[-] Kontra</span>
-                          <?php endif; ?>
-                        </div>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[A2][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px; <?= $isKontra ? 'color: #b91c1c;' : '' ?>" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Nilai Buku A.2. Aset Tetap (Inventaris - Akumulasi Penyusutan):</td>
-                    <td style="text-align: right; color: var(--primary);" id="subtotal_A2">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- ===============================================================
-             BAGIAN B: KEWAJIBAN DAN EKUITAS (PASIVA)
-             =============================================================== -->
-        <div style="background-color: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 2px solid var(--primary-light);">
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="background: #2563eb; color: #fff; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.95rem;">B</span>
-              <div>
-                <h4 style="margin: 0; font-size: 1.1rem; font-weight: 800; color: var(--secondary);">B. KEWAJIBAN DAN EKUITAS (PASIVA)</h4>
-                <p style="margin: 0; font-size: 0.8rem; color: var(--text-muted);">Kewajiban lancar, titipan dana, simpanan ekuitas modal, dan SHU</p>
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <span style="font-size: 0.78rem; color: var(--text-muted); display: block;">Subtotal Pasiva:</span>
-              <strong id="subtotalPasivaRingkasan" style="font-size: 1.05rem; color: #2563eb;">Rp 0</strong>
-            </div>
-          </div>
-
-          <!-- B.1. Kewajiban Lancar -->
-          <?php 
-            $catB1 = $neraca['B1'] ?? $defaultNeraca['B1']; 
-            $itemsB1 = $catB1['items'] ?? [];
-          ?>
-          <div style="margin-bottom: 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">B.1</span>
-                Kewajiban Lancar
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('B1', 'B.1')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun Kewajiban
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_B1">
-                  <?php foreach ($itemsB1 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                  ?>
-                    <tr class="neraca-row" data-cat="B1">
-                      <td>
-                        <input type="text" name="neraca[B1][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.1.x" required>
-                        <input type="hidden" name="neraca[B1][kontra][]" value="0">
-                      </td>
-                      <td>
-                        <input type="text" name="neraca[B1][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[B1][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Total B.1. Kewajiban Lancar:</td>
-                    <td style="text-align: right; color: #2563eb;" id="subtotal_B1">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          <!-- B.2. Dana -->
-          <?php 
-            $catB2 = $neraca['B2'] ?? $defaultNeraca['B2']; 
-            $itemsB2 = $catB2['items'] ?? [];
-          ?>
-          <div style="margin-bottom: 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">B.2</span>
-                Dana-Dana
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('B2', 'B.2')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun Dana
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_B2">
-                  <?php foreach ($itemsB2 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                  ?>
-                    <tr class="neraca-row" data-cat="B2">
-                      <td>
-                        <input type="text" name="neraca[B2][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.2.x" required>
-                        <input type="hidden" name="neraca[B2][kontra][]" value="0">
-                      </td>
-                      <td>
-                        <input type="text" name="neraca[B2][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[B2][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Total B.2. Dana:</td>
-                    <td style="text-align: right; color: #2563eb;" id="subtotal_B2">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          <!-- B.3. Ekuitas / Modal -->
-          <?php 
-            $catB3 = $neraca['B3'] ?? $defaultNeraca['B3']; 
-            $itemsB3 = $catB3['items'] ?? [];
-          ?>
-          <div style="margin-bottom: 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">B.3</span>
-                Ekuitas / Modal
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('B3', 'B.3')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun Ekuitas
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_B3">
-                  <?php foreach ($itemsB3 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                  ?>
-                    <tr class="neraca-row" data-cat="B3">
-                      <td>
-                        <input type="text" name="neraca[B3][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.3.x" required>
-                        <input type="hidden" name="neraca[B3][kontra][]" value="0">
-                      </td>
-                      <td>
-                        <input type="text" name="neraca[B3][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[B3][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Total B.3. Ekuitas/Modal:</td>
-                    <td style="text-align: right; color: #2563eb;" id="subtotal_B3">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
-          <!-- B.4. Sisa Hasil Usaha (SHU) -->
-          <?php 
-            $catB4 = $neraca['B4'] ?? $defaultNeraca['B4']; 
-            $itemsB4 = $catB4['items'] ?? [];
-          ?>
-          <div>
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <h5 style="margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--secondary); display: flex; align-items: center; gap: 6px;">
-                <span class="badge badge-info" style="font-size: 0.72rem; padding: 3px 8px;">B.4</span>
-                Sisa Hasil Usaha (SHU)
-              </h5>
-              <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisNeraca('B4', 'B.4')" style="font-size: 0.76rem; padding: 4px 10px;">
-                + Tambah Akun SHU
-              </button>
-            </div>
-
-            <div class="table-responsive">
-              <table class="table" style="margin-bottom: 0;">
-                <thead>
-                  <tr style="background: var(--bg-subtle);">
-                    <th style="width: 140px;">Kode Akun</th>
-                    <th>Nama Rekening</th>
-                    <th style="width: 240px; text-align: right;">Saldo Awal</th>
-                    <th style="width: 60px; text-align: center;">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody_neraca_B4">
-                  <?php foreach ($itemsB4 as $idx => $it): 
-                    $saldoFormatted = number_format((float)($it['saldo'] ?? 0), 0, ',', '.');
-                  ?>
-                    <tr class="neraca-row" data-cat="B4">
-                      <td>
-                        <input type="text" name="neraca[B4][kode][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.4.x" required>
-                        <input type="hidden" name="neraca[B4][kontra][]" value="0">
-                      </td>
-                      <td>
-                        <input type="text" name="neraca[B4][nama][]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening" required>
-                      </td>
-                      <td>
-                        <div style="position: relative; display: flex; align-items: center;">
-                          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-                          <input type="text" 
-                                 name="neraca[B4][saldo][]" 
-                                 class="form-control form-control-sm neraca-saldo-input" 
-                                 value="<?= $saldoFormatted ?>" 
-                                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                                 required>
-                        </div>
-                      </td>
-                      <td style="text-align: center;">
-                        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
-                          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                        </button>
-                      </td>
-                    </tr>
-                  <?php endforeach; ?>
-                </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 700; font-size: 0.88rem;">
-                    <td colspan="2" style="text-align: right; color: var(--secondary);">Total B.4. SHU:</td>
-                    <td style="text-align: right; color: #2563eb;" id="subtotal_B4">Rp 0</td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tombol Aksi Simpan Neraca -->
-        <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; align-items: center; gap: 12px;">
-          <button type="submit" class="btn btn-primary" style="padding: 11px 28px; font-size: 0.95rem; font-weight: 700;">
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            Simpan Neraca & Saldo Awal
-          </button>
-        </div>
-      </form>
     </div>
-  </div>
+
+    <!-- Tombol Aksi Simpan Neraca Bawah -->
+    <div style="margin-top: 12px; display: flex; justify-content: flex-end; align-items: center; gap: 10px;">
+      <button type="submit" class="btn btn-primary" style="padding: 8px 22px; font-size: 0.88rem; font-weight: 700;">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+        Simpan Neraca &amp; Saldo Awal
+      </button>
+    </div>
+  </form>
 
   <script>
   function formatRibuan(angka) {
@@ -1893,8 +1678,7 @@ require_once __DIR__ . '/header.php';
       totals[cat] = subtotal;
       const elSub = document.getElementById(`subtotal_${cat}`);
       if (elSub) {
-        elSub.textContent = 'Rp ' + formatRibuan(Math.abs(subtotal));
-        if (subtotal < 0) elSub.textContent = '- Rp ' + formatRibuan(Math.abs(subtotal));
+        elSub.textContent = (subtotal < 0 ? '-' : '') + formatRibuan(Math.abs(subtotal));
       }
     });
 
@@ -1902,18 +1686,18 @@ require_once __DIR__ . '/header.php';
     const totalPasiva = (totals['B1'] || 0) + (totals['B2'] || 0) + (totals['B3'] || 0) + (totals['B4'] || 0);
     const selisih = Math.abs(totalAset - totalPasiva);
 
-    // Update Banner Display
+    // Update Header Badges & Tfoot Totals
     const elTotAset = document.getElementById('displayTotalAset');
     const elTotPasiva = document.getElementById('displayTotalPasiva');
     const elSubAsetRingkasan = document.getElementById('subtotalAsetRingkasan');
     const elSubPasivaRingkasan = document.getElementById('subtotalPasivaRingkasan');
 
-    if (elTotAset) elTotAset.textContent = 'Rp ' + formatRibuan(totalAset);
-    if (elTotPasiva) elTotPasiva.textContent = 'Rp ' + formatRibuan(totalPasiva);
-    if (elSubAsetRingkasan) elSubAsetRingkasan.textContent = 'Rp ' + formatRibuan(totalAset);
-    if (elSubPasivaRingkasan) elSubPasivaRingkasan.textContent = 'Rp ' + formatRibuan(totalPasiva);
+    if (elTotAset) elTotAset.textContent = (totalAset < 0 ? '-Rp ' : 'Rp ') + formatRibuan(Math.abs(totalAset));
+    if (elTotPasiva) elTotPasiva.textContent = (totalPasiva < 0 ? '-Rp ' : 'Rp ') + formatRibuan(Math.abs(totalPasiva));
+    if (elSubAsetRingkasan) elSubAsetRingkasan.textContent = (totalAset < 0 ? '-' : '') + formatRibuan(Math.abs(totalAset));
+    if (elSubPasivaRingkasan) elSubPasivaRingkasan.textContent = (totalPasiva < 0 ? '-' : '') + formatRibuan(Math.abs(totalPasiva));
 
-    // Update Status Balance
+    // Update Status Balance Bar
     const badgeStatus = document.getElementById('badgeNeracaStatus');
     const textSelisih = document.getElementById('textNeracaSelisih');
     const boxStatus = document.getElementById('boxStatusBalance');
@@ -1922,14 +1706,14 @@ require_once __DIR__ . '/header.php';
       if (selisih < 1) {
         badgeStatus.style.backgroundColor = '#dcfce7';
         badgeStatus.style.color = '#15803d';
-        badgeStatus.innerHTML = '✓ NERACA SEIMBANG (BALANCE)';
+        badgeStatus.innerHTML = '✓ SEIMBANG (BALANCE)';
         if (textSelisih) {
-          textSelisih.textContent = 'Aktiva dan Pasiva tepat sama';
-          textSelisih.style.color = '#15803d';
+          textSelisih.textContent = 'Total Aktiva = Total Pasiva (Rp ' + formatRibuan(Math.abs(totalAset)) + ')';
+          textSelisih.style.color = '#047857';
         }
         if (boxStatus) {
-          boxStatus.style.background = '#f0fdf4';
-          boxStatus.style.borderColor = '#86efac';
+          boxStatus.style.background = '#ecfdf5';
+          boxStatus.style.borderColor = '#a7f3d0';
         }
       } else {
         badgeStatus.style.backgroundColor = '#fee2e2';
@@ -1940,8 +1724,8 @@ require_once __DIR__ . '/header.php';
           textSelisih.style.color = '#b91c1c';
         }
         if (boxStatus) {
-          boxStatus.style.background = '#fff1f2';
-          boxStatus.style.borderColor = '#fca5a5';
+          boxStatus.style.background = '#fffbeb';
+          boxStatus.style.borderColor = '#fde68a';
         }
       }
     }
@@ -1961,26 +1745,22 @@ require_once __DIR__ . '/header.php';
 
     tr.innerHTML = `
       <td>
-        <input type="text" name="neraca[${catKey}][kode][]" class="form-control form-control-sm" value="${defaultKode}" placeholder="${catPrefix}.x" required>
+        <input type="text" name="neraca[${catKey}][kode][]" class="form-control form-control-sm neraca-inp-kode" value="${defaultKode}" placeholder="${catPrefix}.x" required>
         <input type="hidden" name="neraca[${catKey}][kontra][]" value="0">
       </td>
       <td>
         <input type="text" name="neraca[${catKey}][nama][]" class="form-control form-control-sm" placeholder="Nama rekening baru" required autofocus>
       </td>
       <td>
-        <div style="position: relative; display: flex; align-items: center;">
-          <span style="position: absolute; left: 10px; font-weight: 600; color: var(--text-muted); font-size: 0.85rem; pointer-events: none;">Rp</span>
-          <input type="text" 
-                 name="neraca[${catKey}][saldo][]" 
-                 class="form-control form-control-sm neraca-saldo-input" 
-                 value="0" 
-                 oninput="onInputRupiah(this); hitungSemuaNeraca();" 
-                 style="text-align: right; font-weight: 700; padding-left: 36px;" 
-                 required>
-        </div>
+        <input type="text"
+               name="neraca[${catKey}][saldo][]"
+               class="form-control form-control-sm neraca-saldo-input"
+               value="0"
+               oninput="onInputRupiah(this); hitungSemuaNeraca();"
+               required>
       </td>
       <td style="text-align: center;">
-        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
+        <button type="button" class="btn btn-danger btn-icon btn-del-neraca" onclick="hapusBarisNeraca(this)" title="Hapus Akun">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
         </button>
       </td>
@@ -2005,9 +1785,17 @@ require_once __DIR__ . '/header.php';
 
 <?php elseif ($tab === 'labarugi'): ?>
   <!-- =========================================================================
-       TAB 4: LABA / RUGI (PENDAPATAN & PENGELUARAN)
+       TAB 4: LABA / RUGI (PENDAPATAN & PENGELUARAN) — Ukuran disamakan dengan Tab SHU
        ========================================================================= -->
-  <div class="card">
+  <style>
+  .shu-compact .card-header { padding: 10px 18px !important; }
+  .shu-compact .card-body { padding: 10px 18px !important; }
+  .shu-compact .table th, .shu-compact .table td { padding: 4px 8px !important; font-size: 0.8rem !important; }
+  .shu-compact .form-control { padding: 4px 8px !important; font-size: 0.82rem !important; height: auto !important; }
+  .shu-compact .lr-section-box { background: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 12px; }
+  .shu-compact .lr-section-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1.5px solid var(--primary-light); flex-wrap: wrap; gap: 8px; }
+  </style>
+  <div class="card shu-compact" style="margin-bottom: 0;">
     <div class="card-header" style="flex-wrap: wrap; gap: 12px;">
       <div>
         <h3 style="margin-bottom: 2px;">Daftar Rekening Laba / Rugi</h3>
@@ -2017,12 +1805,8 @@ require_once __DIR__ . '/header.php';
 
     <div class="card-body">
       <!-- Petunjuk Laba Rugi -->
-      <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; margin-bottom: 24px; font-size: 0.84rem; color: var(--secondary); line-height: 1.6;">
-        ℹ️ <strong>Ketentuan Rekening Laba / Rugi:</strong>
-        <ul style="margin: 6px 0 0 18px; padding: 0;">
-          <li>Daftar akun di bawah ini menjadi referensi transaksi penerimaan kas pendapatan dan pengeluaran beban operasional koperasi.</li>
-          <li>Anda dapat menyesuaikan <strong>Kode Rekening</strong>, mengganti <strong>Nama Rekening</strong>, menghapus akun yang tidak dipakai, atau menambahkan pos akun baru.</li>
-        </ul>
+      <div style="background-color: var(--bg-subtle); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); padding: 7px 12px; margin-bottom: 10px; font-size: 0.76rem; color: var(--secondary); line-height: 1.4;">
+        ℹ️ Daftar akun ini menjadi referensi transaksi penerimaan pendapatan dan pengeluaran beban di seluruh Buku Kas. Anda dapat mengubah <strong>Kode</strong>, <strong>Nama Rekening</strong>, menambah, atau menghapus akun.
       </div>
 
       <form method="POST" action="pengaturan.php?tab=labarugi" id="formLabaRugi">
@@ -2032,18 +1816,15 @@ require_once __DIR__ . '/header.php';
         <!-- ===============================================================
              BAGIAN A: REKENING PENDAPATAN
              =============================================================== -->
-        <div style="background-color: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 2px solid var(--primary-light); flex-wrap: wrap; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="background: var(--primary); color: #fff; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.95rem;">A</span>
-              <div>
-                <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--secondary);">A. PENDAPATAN</h4>
-                <p style="margin: 0; font-size: 0.8rem; color: var(--text-muted);">Pos penerimaan operasional, bunga pinjaman, penjualan produk/jasa, dan penerimaan lain-lain</p>
-              </div>
+        <div class="lr-section-box">
+          <div class="lr-section-hdr">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="background: var(--primary); color: #fff; width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.8rem;">A</span>
+              <h4 style="margin: 0; font-size: 0.92rem; font-weight: 800; color: var(--secondary);">A. PENDAPATAN</h4>
             </div>
 
-            <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisLr('pendapatan')" style="font-weight: 600;">
-              <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+            <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisLr('pendapatan')" style="font-weight: 600; font-size: 0.76rem; padding: 4px 10px;">
+              <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
               Tambah Rekening Pendapatan
             </button>
           </div>
@@ -2053,7 +1834,7 @@ require_once __DIR__ . '/header.php';
               <thead>
                 <tr style="background: var(--bg-subtle);">
                   <th style="width: 50px; text-align: center;">No.</th>
-                  <th style="width: 180px;">Kode Rekening</th>
+                  <th style="width: 150px;">Kode Rekening</th>
                   <th>Nama Rekening Pendapatan</th>
                   <th style="width: 80px; text-align: center;">Aksi</th>
                 </tr>
@@ -2069,13 +1850,13 @@ require_once __DIR__ . '/header.php';
                       <?= $num ?>
                     </td>
                     <td>
-                      <input type="text" name="pendapatan_kode[]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="A.<?= $num ?>" required>
+                      <input type="text" name="pendapatan_kode[]" class="form-control" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="A.<?= $num ?>" required>
                     </td>
                     <td>
-                      <input type="text" name="pendapatan_nama[]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening pendapatan" required>
+                      <input type="text" name="pendapatan_nama[]" class="form-control" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening pendapatan" required>
                     </td>
                     <td style="text-align: center;">
-                      <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisLr(this, 'pendapatan')" title="Hapus Akun">
+                      <button type="button" class="btn btn-danger btn-icon" style="width: 26px; height: 26px;" onclick="hapusBarisLr(this, 'pendapatan')" title="Hapus Akun">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                       </button>
                     </td>
@@ -2089,18 +1870,15 @@ require_once __DIR__ . '/header.php';
         <!-- ===============================================================
              BAGIAN B: REKENING PENGELUARAN (BEBAN)
              =============================================================== -->
-        <div style="background-color: #ffffff; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 2px solid var(--primary-light); flex-wrap: wrap; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="background: #dc2626; color: #fff; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.95rem;">B</span>
-              <div>
-                <h4 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: var(--secondary);">B. PENGELUARAN (BEBAN)</h4>
-                <p style="margin: 0; font-size: 0.8rem; color: var(--text-muted);">Pos biaya operasional, jasa simpanan, honor, gaji, konsumsi, utilitas, dan penyusutan aset</p>
-              </div>
+        <div class="lr-section-box" style="margin-bottom: 0;">
+          <div class="lr-section-hdr">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="background: #dc2626; color: #fff; width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.8rem;">B</span>
+              <h4 style="margin: 0; font-size: 0.92rem; font-weight: 800; color: var(--secondary);">B. PENGELUARAN (BEBAN)</h4>
             </div>
 
-            <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisLr('pengeluaran')" style="font-weight: 600;">
-              <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+            <button type="button" class="btn btn-outline-primary btn-sm" onclick="tambahBarisLr('pengeluaran')" style="font-weight: 600; font-size: 0.76rem; padding: 4px 10px;">
+              <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
               Tambah Rekening Pengeluaran
             </button>
           </div>
@@ -2110,7 +1888,7 @@ require_once __DIR__ . '/header.php';
               <thead>
                 <tr style="background: var(--bg-subtle);">
                   <th style="width: 50px; text-align: center;">No.</th>
-                  <th style="width: 180px;">Kode Rekening</th>
+                  <th style="width: 150px;">Kode Rekening</th>
                   <th>Nama Rekening Pengeluaran / Beban</th>
                   <th style="width: 80px; text-align: center;">Aksi</th>
                 </tr>
@@ -2126,13 +1904,13 @@ require_once __DIR__ . '/header.php';
                       <?= $num ?>
                     </td>
                     <td>
-                      <input type="text" name="pengeluaran_kode[]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.<?= $num ?>" required>
+                      <input type="text" name="pengeluaran_kode[]" class="form-control" value="<?= htmlspecialchars($it['kode'] ?? '') ?>" placeholder="B.<?= $num ?>" required>
                     </td>
                     <td>
-                      <input type="text" name="pengeluaran_nama[]" class="form-control form-control-sm" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening pengeluaran" required>
+                      <input type="text" name="pengeluaran_nama[]" class="form-control" value="<?= htmlspecialchars($it['nama'] ?? '') ?>" placeholder="Nama rekening pengeluaran" required>
                     </td>
                     <td style="text-align: center;">
-                      <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisLr(this, 'pengeluaran')" title="Hapus Akun">
+                      <button type="button" class="btn btn-danger btn-icon" style="width: 26px; height: 26px;" onclick="hapusBarisLr(this, 'pengeluaran')" title="Hapus Akun">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                       </button>
                     </td>
@@ -2144,9 +1922,9 @@ require_once __DIR__ . '/header.php';
         </div>
 
         <!-- Tombol Aksi Simpan Laba Rugi -->
-        <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; align-items: center; gap: 12px;">
-          <button type="submit" class="btn btn-primary" style="padding: 11px 28px; font-size: 0.95rem; font-weight: 700;">
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+        <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; align-items: center; gap: 10px;">
+          <button type="submit" class="btn btn-primary btn-sm" style="padding: 7px 20px; font-size: 0.85rem; font-weight: 700;">
+            <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
             Simpan Rekening Laba / Rugi
           </button>
         </div>
@@ -2172,13 +1950,13 @@ require_once __DIR__ . '/header.php';
         ${count}
       </td>
       <td>
-        <input type="text" name="${inputNameKd}" class="form-control form-control-sm" value="${prefix}.${count}" placeholder="${prefix}.${count}" required>
+        <input type="text" name="${inputNameKd}" class="form-control" value="${prefix}.${count}" placeholder="${prefix}.${count}" required>
       </td>
       <td>
-        <input type="text" name="${inputNameNm}" class="form-control form-control-sm" placeholder="Nama rekening ${tipe} baru" required autofocus>
+        <input type="text" name="${inputNameNm}" class="form-control" placeholder="Nama rekening ${tipe} baru" required autofocus>
       </td>
       <td style="text-align: center;">
-        <button type="button" class="btn btn-danger btn-icon" style="width: 28px; height: 28px;" onclick="hapusBarisLr(this, '${tipe}')" title="Hapus Akun">
+        <button type="button" class="btn btn-danger btn-icon" style="width: 26px; height: 26px;" onclick="hapusBarisLr(this, '${tipe}')" title="Hapus Akun">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
         </button>
       </td>
@@ -2394,11 +2172,18 @@ require_once __DIR__ . '/header.php';
                   $maxClosedYear = max(array_keys($riwayatTutupBuku));
                   foreach ($riwayatTutupBuku as $thn => $tb):
                     $isLck = !empty($tb['is_locked']);
+                    $snapAgList = !empty($tb['snapshot_anggota']) ? json_decode($tb['snapshot_anggota'], true) : null;
+                    $hasFullSnap = is_array($snapAgList) && !empty($tb['snapshot_neraca']) && !empty($tb['snapshot_labarugi']) && !empty($tb['snapshot_shu']);
                 ?>
                   <tr>
                     <td>
                       <strong><?= (int)$thn ?></strong>
                       <div style="font-size: 0.72rem; color: var(--text-muted);"><?= !empty($tb['tanggal_tutup']) ? date('d/m/Y', strtotime($tb['tanggal_tutup'])) : '-' ?></div>
+                      <?php if ($hasFullSnap): ?>
+                        <div style="font-size: 0.68rem; color: #047857; font-weight: 600; margin-top: 2px;" title="Daftar Anggota, Pembagian SHU, Kategori Neraca, dan Kategori Laba/Rugi tahun <?= (int)$thn ?> tersimpan permanen">
+                          ✓ Arsip: <?= count($snapAgList) ?> anggota, SHU, Neraca, L/R
+                        </div>
+                      <?php endif; ?>
                     </td>
                     <td style="text-align: right; font-weight: 700; white-space: nowrap;" class="text-green">
                       <?= nominal($tb['shu_dipindahkan']) ?>
@@ -2453,6 +2238,7 @@ require_once __DIR__ . '/header.php';
     showAppConfirm(
       'Tutup Buku Tahun ' + tahun + ' sekarang?\n\n' +
       '• SHU Tahun Berjalan (' + shuLabel + ') akan dipindahkan ke [B.4.1] SHU Tahun Sebelumnya.\n' +
+      '• Arsip Daftar Anggota, Pembagian SHU, Kategori Neraca & Laba/Rugi Tahun ' + tahun + ' akan dibekukan permanen.\n' +
       '• Transaksi ≤ 31/12/' + tahun + ' akan dikunci otomatis.\n' +
       '• Tahun Buku aktif akan berpindah ke ' + (tahun + 1) + '.',
       function() {
@@ -3088,6 +2874,133 @@ require_once __DIR__ . '/header.php';
     }
     </script>
   <?php endif; ?>
+
+<!-- ========================================================================= -->
+<!-- TAB 8: PENGATURAN ASISTEN AI (GEMINI API)                                 -->
+<!-- ========================================================================= -->
+<?php elseif ($tab === 'ai'):
+  $rawAiCfg = get_setting('ai_config');
+  $aiCfg = $rawAiCfg ? json_decode($rawAiCfg, true) : [];
+  if (!is_array($aiCfg)) $aiCfg = [];
+  $aiEnabled = array_key_exists('enabled', $aiCfg) ? !empty($aiCfg['enabled']) : true;
+  $aiHasDbKey = trim((string)($aiCfg['api_key'] ?? '')) !== '';
+  $aiHasEnvKey = trim((string)(getenv('GEMINI_API_KEY') ?: '')) !== '';
+  $aiModel = trim((string)($aiCfg['model'] ?? 'gemini-2.5-flash')) ?: 'gemini-2.5-flash';
+?>
+  <div class="card" style="max-width: 760px;">
+    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+      <div>
+        <h3 style="margin: 0; font-weight: 800;">Konfigurasi Asisten AI Gatra (Gemini API)</h3>
+        <p style="margin: 2px 0 0; font-size: 0.83rem; color: var(--text-muted);">
+          Mengaktifkan tombol chat AI mengambang di pojok kanan bawah untuk Audit Database, Tanya Data, dan Bantu Input Transaksi (teks &amp; foto nota).
+        </p>
+      </div>
+      <?php if ($aiHasDbKey || $aiHasEnvKey): ?>
+        <span class="badge badge-success" style="font-size: 0.78rem; padding: 5px 10px;">API Key Terpasang</span>
+      <?php else: ?>
+        <span class="badge badge-warning" style="font-size: 0.78rem; padding: 5px 10px;">API Key Belum Diisi</span>
+      <?php endif; ?>
+    </div>
+    <div class="card-body">
+      <form method="POST" action="pengaturan.php?tab=ai">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="save_ai_config">
+
+        <div class="form-group">
+          <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700; color: var(--secondary);">
+            <input type="checkbox" name="ai_enabled" value="1" <?= $aiEnabled ? 'checked' : '' ?> style="width: 18px; height: 18px; accent-color: var(--primary);">
+            <span>Aktifkan Widget Asisten AI di Halaman Admin</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Gemini API Key</label>
+          <input type="password" name="ai_api_key" id="inputAiApiKey" class="form-control" autocomplete="new-password"
+                 placeholder="<?= $aiHasDbKey ? '•••••••••••••••••••• (tersimpan — kosongkan jika tidak ingin mengganti)' : 'Tempel Gemini API Key di sini (mis. AIzaSy...)' ?>">
+          <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+            API Key disimpan aman di server dan tidak pernah dikirim ke browser. Anda juga bisa mengaturnya lewat variabel lingkungan server <code>GEMINI_API_KEY</code>.
+          </small>
+          <?php if ($aiHasDbKey): ?>
+            <label style="display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 0.78rem; color: var(--danger); cursor: pointer;">
+              <input type="checkbox" name="ai_clear_key" value="1">
+              <span>Hapus API Key yang tersimpan</span>
+            </label>
+          <?php endif; ?>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Model Gemini</label>
+          <select name="ai_model" id="selectAiModel" class="form-select">
+            <option value="gemini-2.5-flash" <?= $aiModel === 'gemini-2.5-flash' ? 'selected' : '' ?>>Gemini 2.5 Flash (Disarankan — cepat, hemat, dukung foto nota)</option>
+            <option value="gemini-2.5-pro" <?= $aiModel === 'gemini-2.5-pro' ? 'selected' : '' ?>>Gemini 2.5 Pro (Analisa akuntansi &amp; audit lebih mendalam)</option>
+            <option value="gemini-2.0-flash" <?= $aiModel === 'gemini-2.0-flash' ? 'selected' : '' ?>>Gemini 2.0 Flash (Alternatif ringan)</option>
+          </select>
+        </div>
+
+        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 14px; font-size: 0.8rem; color: #166534; line-height: 1.55; margin-bottom: 16px;">
+          <strong>Cara Mendapatkan Gemini API Key (Gratis):</strong>
+          <ol style="margin: 6px 0 0 18px; padding: 0;">
+            <li>Buka <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color: #047857; font-weight: 700; text-decoration: underline;">aistudio.google.com/apikey</a> lalu login dengan akun Google Anda.</li>
+            <li>Klik tombol <strong>Create API Key</strong> dan salin kodenya (diawali <code>AIza...</code>).</li>
+            <li>Tempel ke kolom di atas lalu klik <strong>Simpan Pengaturan</strong> &amp; <strong>Tes Koneksi AI</strong>.</li>
+          </ol>
+        </div>
+
+        <div id="aiTestResultBox" style="display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 8px; font-size: 0.83rem;"></div>
+
+        <?php if ($canEditPengaturan): ?>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+          <button type="submit" class="btn btn-primary">Simpan Pengaturan AI</button>
+          <button type="button" class="btn btn-secondary" id="btnTestAiConn" onclick="testGeminiConnection()">Tes Koneksi AI</button>
+        </div>
+        <?php endif; ?>
+      </form>
+    </div>
+  </div>
+
+  <script>
+  async function testGeminiConnection() {
+    const btn = document.getElementById('btnTestAiConn');
+    const box = document.getElementById('aiTestResultBox');
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    btn.disabled = true;
+    btn.textContent = 'Menguji koneksi...';
+    box.style.display = 'none';
+    try {
+      const resp = await fetch('ai_assistant.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({
+          action: 'test_connection',
+          api_key: document.getElementById('inputAiApiKey')?.value || '',
+          model: document.getElementById('selectAiModel')?.value || 'gemini-2.5-flash'
+        })
+      });
+      const data = await resp.json();
+      box.style.display = 'block';
+      if (data.ok) {
+        box.style.background = '#ecfdf5';
+        box.style.border = '1px solid #a7f3d0';
+        box.style.color = '#065f46';
+        box.textContent = 'Berhasil terhubung: ' + (data.text || 'OK');
+      } else {
+        box.style.background = '#fef2f2';
+        box.style.border = '1px solid #fecaca';
+        box.style.color = '#991b1b';
+        box.textContent = 'Gagal: ' + (data.error || 'Tidak diketahui');
+      }
+    } catch (err) {
+      box.style.display = 'block';
+      box.style.background = '#fef2f2';
+      box.style.border = '1px solid #fecaca';
+      box.style.color = '#991b1b';
+      box.textContent = 'Gagal menghubungi server: ' + err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tes Koneksi AI';
+    }
+  }
+  </script>
 <?php endif; ?>
 </div><!-- /#pengaturanContentWrap -->
 

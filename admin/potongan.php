@@ -141,7 +141,7 @@ if (isset($_GET['download_template']) && $_GET['download_template'] === 'xlsx') 
         ]
     ];
 
-    $anggotaAktifTpl = $db->query("SELECT nama, pekerjaan FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
+    $anggotaAktifTpl = $db->query("SELECT nama, pekerjaan FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
     if (!empty($anggotaAktifTpl)) {
         foreach ($anggotaAktifTpl as $ag) {
             $pkVal = normalize_pekerjaan($ag['pekerjaan'] ?? '');
@@ -578,7 +578,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($fallbackTahun < 1900 || $fallbackTahun > 2100) $fallbackTahun = $tahunBukuDefault;
 
         // Bangun indeks seluruh anggota untuk pencocokan cepat & akurat (termasuk nama bergelar)
-        $allAnggotaDb = $db->query("SELECT id, no_anggota, nama FROM anggota")->fetchAll(PDO::FETCH_ASSOC);
+        $allAnggotaDb = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE deleted_at IS NULL")->fetchAll(PDO::FETCH_ASSOC);
         $anggotaIndex = ['exact' => [], 'norm' => []];
         foreach ($allAnggotaDb as $ag) {
             $anggotaIndex['exact'][strtolower(trim($ag['nama']))] = $ag;
@@ -842,7 +842,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // AMBIL DATA REFERENSI UNTUK FORM INPUT
 // =========================================================================
 // 1. Anggota aktif (untuk modal Potongan Simpanan)
-$daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' ORDER BY nama ASC")->fetchAll();
+$daftarAnggota = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
 
 // 2. Rekening Simpanan Pendidikan aktif (untuk modal Potongan Simpanan Pendidikan)
 $daftarSpAktif = $db->query("
@@ -871,7 +871,7 @@ $pinjamanBerjalan = $db->query("
 ")->fetchAll();
 
 // Daftar lengkap untuk modal Edit Potongan (termasuk yang nonaktif/selesai/lunas)
-$semuaAnggotaPot = $db->query("SELECT id, no_anggota, nama FROM anggota ORDER BY nama ASC")->fetchAll();
+$semuaAnggotaPot = $db->query("SELECT id, no_anggota, nama FROM anggota WHERE deleted_at IS NULL ORDER BY nama ASC")->fetchAll();
 $semuaSpPot = $db->query("
     SELECT sp.*, a.nama AS nama_anggota, a.no_anggota
     FROM simpanan_pendidikan sp

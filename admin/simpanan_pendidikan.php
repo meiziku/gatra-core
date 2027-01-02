@@ -356,20 +356,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Ambil daftar anggota aktif untuk dropdown pendaftaran & semua anggota untuk edit
-$stmtAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, no_telp FROM anggota WHERE status = 'aktif' ORDER BY nama ASC");
+// Ambil daftar anggota aktif untuk dropdown pendaftaran & semua anggota untuk edit (kecualikan yang sudah dihapus di tahun aktif)
+$stmtAnggota = $db->query("SELECT id, no_anggota, nama, pekerjaan, no_telp FROM anggota WHERE status = 'aktif' AND deleted_at IS NULL ORDER BY nama ASC");
 $listAnggota = $stmtAnggota->fetchAll(PDO::FETCH_ASSOC);
-$semuaAnggotaSp = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
-
-// Ambil data statistik ringkasan
-$totalPesertaAktif = $db->query("SELECT COUNT(*) FROM simpanan_pendidikan WHERE status = 'aktif'")->fetchColumn();
-$totalTargetDana = $db->query("SELECT COALESCE(SUM(target_dana), 0) FROM simpanan_pendidikan WHERE status IN ('aktif', 'lunas')")->fetchColumn();
-$totalSimpananTerkumpul = $db->query("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) FROM simpanan_pendidikan_setoran")->fetchColumn();
-
-$blnIni = date('Y-m');
-$stmtSetorBlnIni = $db->prepare("SELECT COALESCE(SUM(CASE WHEN nominal > 0 THEN nominal ELSE 0 END), 0) FROM simpanan_pendidikan_setoran WHERE tanggal_bayar LIKE ?");
-$stmtSetorBlnIni->execute([$blnIni . '%']);
-$setoranBulanIni = $stmtSetorBlnIni->fetchColumn();
+$semuaAnggotaSp = $db->query("SELECT id, no_anggota, nama, pekerjaan FROM anggota WHERE deleted_at IS NULL ORDER BY nama ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 // Filter & Sort Daftar Rekening Simpanan Pendidikan
 $filterStatus = $_GET['status'] ?? 'semua';
@@ -402,6 +392,74 @@ if ($filterStatus !== 'semua') {
 $tahunBukuAktif = get_tahun_buku_aktif();
 $tglMulaiTb = sprintf('%04d-01-01', $tahunBukuAktif);
 $tglSelesaiTb = sprintf('%04d-12-31', $tahunBukuAktif);
+$bulanShortMap = [1=>'Jan',2=>'Feb',3=>'Mar',4=>'Apr',5=>'Mei',6=>'Jun',7=>'Jul',8=>'Ags',9=>'Sep',10=>'Okt',11=>'Nov',12=>'Des'];
+
+// Helper parse bulan CSV
+$parseBulanParam = function($raw) {
+    $out = [];
+    if (is_array($raw)) {
+        foreach ($raw as $v) { if (is_numeric($v) && (int)$v >= 1 && (int)$v <= 12) $out[] = (int)$v; }
+    } elseif ($raw !== 'semua' && $raw !== '' && $raw !== null) {
+        foreach (explode(',', (string)$raw) as $v) { if (is_numeric(trim($v)) && (int)$v >= 1 && (int)$v <= 12) $out[] = (int)$v; }
+    }
+    $out = array_values(array_unique($out));
+    sort($out);
+    return $out;
+};
+
+// Filter Bulan & Tahun 1: Daftar Rekening Simpanan Pendidikan (default Semua Tahun agar kontrak aktif tahun lalu tetap tampil)
+if (isset($_GET['rek_bulan']) || isset($_GET['rek_tahun'])) {
+    $rawRekBln = $_GET['rek_bulan'] ?? '';
+    save_period_filter('sp_rekening', [
+        'bulan' => is_array($rawRekBln) ? implode(',', $rawRekBln) : (string)$rawRekBln,
+        'tahun' => $_GET['rek_tahun'] ?? 'semua'
+    ]);
+} else {
+    $savedRekFlt = get_saved_period_filter('sp_rekening');
+    if (!empty($savedRekFlt)) {
+        $_GET['rek_bulan'] = $savedRekFlt['bulan'] ?? '';
+        $_GET['rek_tahun'] = $savedRekFlt['tahun'] ?? 'semua';
+    }
+}
+$rekBulanArr = $parseBulanParam($_GET['rek_bulan'] ?? '');
+$rekTahunRaw = $_GET['rek_tahun'] ?? 'semua';
+$rekTahun = ($rekTahunRaw !== 'semua' && is_numeric($rekTahunRaw)) ? (int)$rekTahunRaw : 'semua';
+$rekFilterLabel = (empty($rekBulanArr) ? 'Semua Bulan' : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $rekBulanArr)))
+    . ' • ' . ($rekTahun === 'semua' ? 'Semua Tahun' : (string)$rekTahun);
+
+$availYearsRek = [$tahunBukuAktif => true, (int)date('Y') => true];
+foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal_mulai AS CHAR(10)), 1, 4) FROM simpanan_pendidikan")->fetchAll(PDO::FETCH_COLUMN) as $yr) {
+    $yi = (int)$yr;
+    if ($yi >= 2000 && $yi <= 2100) $availYearsRek[$yi] = true;
+}
+krsort($availYearsRek);
+
+// Filter Bulan & Tahun 2: Riwayat Setoran Simpanan Pendidikan (default Tahun Buku Aktif)
+if (isset($_GET['setor_bulan']) || isset($_GET['setor_tahun'])) {
+    $rawSetorBln = $_GET['setor_bulan'] ?? '';
+    save_period_filter('sp_setoran', [
+        'bulan' => is_array($rawSetorBln) ? implode(',', $rawSetorBln) : (string)$rawSetorBln,
+        'tahun' => $_GET['setor_tahun'] ?? (string)$tahunBukuAktif
+    ]);
+} else {
+    $savedSetorFlt = get_saved_period_filter('sp_setoran');
+    if (!empty($savedSetorFlt)) {
+        $_GET['setor_bulan'] = $savedSetorFlt['bulan'] ?? '';
+        $_GET['setor_tahun'] = $savedSetorFlt['tahun'] ?? (string)$tahunBukuAktif;
+    }
+}
+$setorBulanArr = $parseBulanParam($_GET['setor_bulan'] ?? '');
+$setorTahunRaw = $_GET['setor_tahun'] ?? (string)$tahunBukuAktif;
+$setorTahun = ($setorTahunRaw !== 'semua' && is_numeric($setorTahunRaw)) ? (int)$setorTahunRaw : 'semua';
+$setorFilterLabel = (empty($setorBulanArr) ? 'Semua Bulan' : implode(', ', array_map(fn($m) => $bulanShortMap[$m], $setorBulanArr)))
+    . ' • ' . ($setorTahun === 'semua' ? 'Semua Tahun' : (string)$setorTahun);
+
+$availYearsSetor = [$tahunBukuAktif => true, (int)date('Y') => true];
+foreach ($db->query("SELECT DISTINCT SUBSTR(CAST(tanggal_bayar AS CHAR(10)), 1, 4) FROM simpanan_pendidikan_setoran")->fetchAll(PDO::FETCH_COLUMN) as $ys) {
+    $yi = (int)$ys;
+    if ($yi >= 2000 && $yi <= 2100) $availYearsSetor[$yi] = true;
+}
+krsort($availYearsSetor);
 
 // Ambil daftar rekening simpanan pendidikan beserta agregat setorannya
 $sqlSp = "SELECT sp.*, a.nama as nama_anggota, a.no_anggota, a.no_telp,
@@ -418,7 +476,19 @@ $sqlSp = "SELECT sp.*, a.nama as nama_anggota, a.no_anggota, a.no_telp,
           ORDER BY $orderBySql";
 $stmtSpList = $db->prepare($sqlSp);
 $stmtSpList->execute(array_merge([$tglMulaiTb, $tglMulaiTb, $tglSelesaiTb], $whereParams));
-$listSp = $stmtSpList->fetchAll(PDO::FETCH_ASSOC);
+$allSpRows = $stmtSpList->fetchAll(PDO::FETCH_ASSOC);
+
+// Terapkan filter bulan/tahun untuk Daftar Rekening (berdasarkan tanggal_mulai) + resolusi arsip nama anggota
+$listSp = [];
+foreach ($allSpRows as $rSp) {
+    $tsMulai = !empty($rSp['tanggal_mulai']) ? strtotime($rSp['tanggal_mulai']) : false;
+    if ($rekTahun !== 'semua' && (!$tsMulai || (int)date('Y', $tsMulai) !== $rekTahun)) continue;
+    if (!empty($rekBulanArr) && (!$tsMulai || !in_array((int)date('n', $tsMulai), $rekBulanArr, true))) continue;
+    $resAgSp = resolve_anggota_by_date($rSp['anggota_id'] ?? 0, $rSp['tanggal_mulai'] ?? '', $rSp['nama_anggota'] ?? '', $rSp['no_anggota'] ?? '');
+    $rSp['nama_anggota'] = $resAgSp['nama'];
+    $rSp['no_anggota'] = $resAgSp['no_anggota'];
+    $listSp[] = $rSp;
+}
 
 // Hitung Jasa Simpanan Pendidikan Tahun Buku Aktif (proporsional per jumlah setoran di tahun buku berjalan)
 // Otomatis kembali 0 saat Tahun Buku berganti setelah Tutup Buku
@@ -510,14 +580,33 @@ function sp_sort_icon($col, $currentSort, $currentDir) {
     return $currentDir === 'asc' ? '<span style="color:var(--primary); font-size:0.8rem;">&#9650;</span>' : '<span style="color:var(--primary); font-size:0.8rem;">&#9660;</span>';
 }
 
-// Ambil seluruh riwayat setoran masuk (tanpa LIMIT 50 agar konsisten 1 halaman penuh)
-$sqlSetoran = "SELECT sps.*, sp.no_rekening, sp.target_dana, sp.tenor_bulan, sp.setoran_bulanan,
+// Ambil riwayat setoran masuk sesuai filter bulan & tahun
+if ($setorTahun !== 'semua') {
+    $stmtSetor = $db->prepare("SELECT sps.*, sp.no_rekening, sp.anggota_id, sp.target_dana, sp.tenor_bulan, sp.setoran_bulanan,
                       a.nama as nama_anggota, a.no_anggota
                FROM simpanan_pendidikan_setoran sps
                JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
                JOIN anggota a ON sp.anggota_id = a.id
-               ORDER BY sps.tanggal_bayar DESC, sps.id DESC";
-$listSetoran = $db->query($sqlSetoran)->fetchAll(PDO::FETCH_ASSOC);
+               WHERE sps.tanggal_bayar BETWEEN ? AND ?
+               ORDER BY sps.tanggal_bayar DESC, sps.id DESC");
+    $stmtSetor->execute([sprintf('%04d-01-01', $setorTahun), sprintf('%04d-12-31', $setorTahun)]);
+    $rawSetoran = $stmtSetor->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $rawSetoran = $db->query("SELECT sps.*, sp.no_rekening, sp.anggota_id, sp.target_dana, sp.tenor_bulan, sp.setoran_bulanan,
+                      a.nama as nama_anggota, a.no_anggota
+               FROM simpanan_pendidikan_setoran sps
+               JOIN simpanan_pendidikan sp ON sps.simpanan_pendidikan_id = sp.id
+               JOIN anggota a ON sp.anggota_id = a.id
+               ORDER BY sps.tanggal_bayar DESC, sps.id DESC")->fetchAll(PDO::FETCH_ASSOC);
+}
+$listSetoran = [];
+foreach ($rawSetoran as $rSt) {
+    if (!empty($setorBulanArr) && !in_array((int)date('n', strtotime($rSt['tanggal_bayar'])), $setorBulanArr, true)) continue;
+    $resAgSt = resolve_anggota_by_date($rSt['anggota_id'] ?? 0, $rSt['tanggal_bayar'] ?? '', $rSt['nama_anggota'] ?? '', $rSt['no_anggota'] ?? '');
+    $rSt['nama_anggota'] = $resAgSt['nama'];
+    $rSt['no_anggota'] = $resAgSt['no_anggota'];
+    $listSetoran[] = $rSt;
+}
 
 $koperasiInfo = get_koperasi_info();
 
@@ -612,56 +701,34 @@ include 'header.php';
   height: 24px;
   min-width: 24px;
 }
-#tableSimpananPendidikan .btn-icon svg {
+#tableSimpananPendidikan .btn-icon svg,
+#tableSetoranPendidikan .btn-icon svg,
+#tableSetoranPendidikan .btn-act-edit svg {
   width: 12px;
   height: 12px;
 }
+#tableSetoranPendidikan {
+  width: 100%;
+  font-size: 0.73rem;
+}
+#tableSetoranPendidikan th,
+#tableSetoranPendidikan td {
+  padding: 5px 6px !important;
+  vertical-align: middle;
+  line-height: 1.25;
+}
+#tableSetoranPendidikan .badge {
+  font-size: 0.67rem;
+  padding: 2px 5px;
+}
+#tableSetoranPendidikan .btn-icon,
+#tableSetoranPendidikan .btn-act-edit {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  padding: 0 !important;
+}
 </style>
-<div class="stats-row-4 no-print">
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Peserta Aktif</div>
-      <div class="stat-value"><?= number_format($totalPesertaAktif, 0, ',', '.') ?> <span style="font-size: 0.78rem; font-weight: 500; color: var(--text-muted);">Anggota</span></div>
-      <div class="stat-hint">Rekening berjangka aktif</div>
-    </div>
-    <div class="stat-icon blue">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Target Dana Dikelola</div>
-      <div class="stat-value"><?= rupiah($totalTargetDana) ?></div>
-      <div class="stat-hint">Komitmen pencairan masa depan</div>
-    </div>
-    <div class="stat-icon amber">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Dana Terkumpul</div>
-      <div class="stat-value" style="color: var(--primary);"><?= rupiah($totalSimpananTerkumpul) ?></div>
-      <div class="stat-hint">Total setoran masuk simpanan</div>
-    </div>
-    <div class="stat-icon green">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-    </div>
-  </div>
-
-  <div class="stat-card">
-    <div>
-      <div class="stat-title">Setoran Bulan Ini</div>
-      <div class="stat-value"><?= rupiah($setoranBulanIni) ?></div>
-      <div class="stat-hint"><?= date('F Y') ?></div>
-    </div>
-    <div class="stat-icon blue">
-      <svg width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-    </div>
-  </div>
-</div>
 
 <!-- Print-Only Header Resmi -->
 <div class="print-header">
@@ -672,39 +739,89 @@ include 'header.php';
 
 <!-- Main Table Card: Daftar Anggota Terdaftar -->
 <div class="card" style="margin-bottom: 24px;">
-  <div class="card-header no-print" style="display: block; padding: 12px 16px;">
-    <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px;">
-      <h3 style="margin: 0; font-weight: 800; font-size: 1rem;">Daftar Rekening Simpanan Pendidikan</h3>
-      <span style="font-size: 0.76rem; color: var(--text-muted);">
-        Menampilkan <strong id="spRekVisibleCount"><?= count($listSp) ?></strong><span id="spRekTotalSuffix"></span> rekening &bull; Klik baris untuk Kartu Simpanan
-      </span>
+  <div class="pot-header-bar no-print">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-weight: 800; font-size: 1rem;">Daftar Rekening Simpanan Pendidikan</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.76rem; color: var(--text-muted);">
+          Menampilkan <strong id="spRekVisibleCount"><?= count($listSp) ?></strong><span id="spRekTotalSuffix"></span> rekening (<?= htmlspecialchars($rekFilterLabel) ?>) &bull; Klik baris untuk Kartu Simpanan
+        </p>
+      </div>
+      <div class="sp-toolbar-single" style="margin-top: 0;">
+        <input type="text" id="spRekQuickSearch" class="form-control" placeholder="Cari nama, no rekening...">
+        <a href="simpanan_pendidikan.php?rek_bulan=<?= urlencode(implode(',', $rekBulanArr)) ?>&rek_tahun=<?= urlencode($rekTahun === 'semua' ? 'semua' : (string)$rekTahun) ?>&export=xlsx" class="btn btn-secondary" title="Unduh Excel">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+          Excel
+        </a>
+        <button type="button" class="btn btn-secondary" onclick="window.print()" title="Cetak / PDF">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+          Cetak
+        </button>
+        <button type="button" class="btn btn-secondary" onclick="openModal('modalLihatMatriks')" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" title="Tabel Matriks & Simulasi">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+          Matriks
+        </button>
+        <?php if ($canEditSp): ?>
+        <button type="button" class="btn btn-secondary" onclick="openModal('modalInputSetoran')" style="border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Setoran
+        </button>
+        <button type="button" class="btn btn-primary" onclick="openModal('modalDaftarPeserta'); updateDaftarKalkulasi();">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          Pend. Baru
+        </button>
+        <?php endif; ?>
+      </div>
     </div>
-    <div class="sp-toolbar-single">
-      <input type="text" id="spRekQuickSearch" class="form-control" placeholder="Cari nama, no rekening...">
-      <a href="simpanan_pendidikan.php?export=xlsx" class="btn btn-secondary" title="Unduh Excel">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-        Excel
-      </a>
-      <button type="button" class="btn btn-secondary" onclick="window.print()" title="Cetak / PDF">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
-        Cetak
-      </button>
-      <button type="button" class="btn btn-secondary" onclick="openModal('modalLihatMatriks')" style="border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;" title="Tabel Matriks & Simulasi">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-        Matriks
-      </button>
-      <?php if ($canEditSp): ?>
-      <button type="button" class="btn btn-secondary" onclick="openModal('modalInputSetoran')" style="border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        Setoran
-      </button>
-      <button type="button" class="btn btn-primary" onclick="openModal('modalDaftarPeserta'); updateDaftarKalkulasi();">
-        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        Pend. Baru
-      </button>
-      <?php endif; ?>
-    </div>
+
+    <form method="GET" action="simpanan_pendidikan.php" id="formSpRekFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="rek_bulan" id="hidSpRekFilterBulan" value="<?= htmlspecialchars(implode(',', $rekBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $rekBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleSpFilterBulan('hidSpRekFilterBulan', <?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="rek_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $rekTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availYearsRek) as $yr): ?>
+                <option value="<?= (int)$yr ?>" <?= ($rekTahun === (int)$yr) ? 'selected' : '' ?>><?= (int)$yr ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
+
+  <script>
+  window.toggleSpFilterBulan = function(hidId, blnNum, btnEl) {
+    const hid = document.getElementById(hidId);
+    if (!hid) return;
+    const cur = hid.value ? hid.value.split(',').filter(Boolean).map(Number) : [];
+    const idx = cur.indexOf(blnNum);
+    if (idx >= 0) {
+      cur.splice(idx, 1);
+      if (btnEl) btnEl.classList.remove('active');
+    } else {
+      cur.push(blnNum);
+      if (btnEl) btnEl.classList.add('active');
+    }
+    cur.sort((a, b) => a - b);
+    hid.value = cur.join(',');
+  };
+  </script>
 
   <div class="table-freeze-container" id="spRekFreezeContainer" style="overflow-x: hidden;">
     <table class="table" id="tableSimpananPendidikan">
@@ -885,21 +1002,53 @@ include 'header.php';
 </div>
 
 <!-- Riwayat Setoran Simpanan Pendidikan Masuk -->
-<div class="card no-print">
-  <div class="card-header" style="flex-wrap: wrap; gap: 12px; padding: 12px 16px;">
-    <div>
-      <h3 style="margin: 0; font-weight: 800;">Riwayat Setoran Simpanan Pendidikan</h3>
-      <p style="margin: 2px 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
-        Menampilkan <strong id="spSetorVisibleCount"><?= count($listSetoran) ?></strong><span id="spSetorTotalSuffix"></span> transaksi pembayaran bulanan simpanan pendidikan
-      </p>
+<div class="card no-print" id="cardRiwayatSetoranSp">
+  <div class="pot-header-bar">
+    <div class="pot-header-left">
+      <div>
+        <h3 style="margin: 0; font-weight: 800; font-size: 1rem;">Riwayat Setoran Simpanan Pendidikan</h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.76rem; color: var(--text-muted);">
+          Menampilkan <strong id="spSetorVisibleCount"><?= count($listSetoran) ?></strong><span id="spSetorTotalSuffix"></span> transaksi (<?= htmlspecialchars($setorFilterLabel) ?>)
+        </p>
+      </div>
+      <div class="pot-header-actions">
+        <input type="text" id="spSetorQuickSearch" class="form-control" style="width: 220px; height: 32px; padding: 4px 10px; font-size: 0.8rem;" placeholder="Cari bukti / nama / keterangan...">
+      </div>
     </div>
-    <div class="card-header-actions">
-      <input type="text" id="spSetorQuickSearch" class="form-control" style="width: 220px; padding: 6px 10px; font-size: 0.82rem;" placeholder="Cari bukti / nama / keterangan...">
-    </div>
+
+    <form method="GET" action="simpanan_pendidikan.php#cardRiwayatSetoranSp" id="formSpSetorFilter" style="margin: 0; flex-shrink: 0;">
+      <input type="hidden" name="setor_bulan" id="hidSpSetorFilterBulan" value="<?= htmlspecialchars(implode(',', $setorBulanArr)) ?>">
+      <div class="pot-filter-grid">
+        <div>
+          <div class="pot-filter-group-title">Bulan</div>
+          <div class="pot-pill-grid-6">
+            <?php for ($m = 1; $m <= 12; $m++):
+              $isBlnOn = in_array($m, $setorBulanArr, true);
+            ?>
+              <button type="button" class="pot-pill-btn <?= $isBlnOn ? 'active' : '' ?>" onclick="toggleSpFilterBulan('hidSpSetorFilterBulan', <?= $m ?>, this)">
+                <?= $bulanShortMap[$m] ?>
+              </button>
+            <?php endfor; ?>
+          </div>
+        </div>
+        <div>
+          <div class="pot-filter-group-title">Tahun</div>
+          <div class="pot-pill-col">
+            <select name="setor_tahun" class="form-select" style="min-width: 88px; height: 26px; font-size: 0.76rem; padding: 2px 24px 2px 8px; border-radius: 6px; font-weight: 600;">
+              <option value="semua" <?= $setorTahun === 'semua' ? 'selected' : '' ?>>Semua</option>
+              <?php foreach (array_keys($availYearsSetor) as $ys): ?>
+                <option value="<?= (int)$ys ?>" <?= ($setorTahun === (int)$ys) ? 'selected' : '' ?>><?= (int)$ys ?></option>
+              <?php endforeach; ?>
+            </select>
+            <button type="submit" class="pot-pill-btn" style="color: #ffffff; border-color: #059669; background: #059669; font-weight: 700;">Oke</button>
+          </div>
+        </div>
+      </div>
+    </form>
   </div>
 
   <div class="table-freeze-container" id="spSetorFreezeContainer">
-    <table class="table table-cv" id="tableSetoranPendidikan" style="font-size: 0.76rem;">
+    <table class="table table-cv" id="tableSetoranPendidikan">
       <thead>
         <tr>
           <th class="th-excel-filter" data-excel-col="tgl_bayar" data-excel-label="Tanggal Bayar" style="white-space: nowrap;">
@@ -2160,9 +2309,9 @@ foreach ($listSetoran as $setor) {
           const keLbl = isNeg ? 'Pengembalian' : `Bulan ke-${r.ke} / ${r.tn}`;
           const rpTxt = (isNeg ? '-Rp ' : 'Rp ') + Math.abs(r.n).toLocaleString('id-ID');
           const actTd = SP_CAN_EDIT
-            ? `<td style="text-align:center;white-space:nowrap;"><div style="display:inline-flex;gap:4px;align-items:center;"><button type="button" class="btn btn-outline btn-sm btn-act-edit" onclick="openEditSetoranSpById(${r.id})" title="Edit Setoran / Rekening"><svg class="ico"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-danger btn-icon" style="width:26px;height:26px;min-width:26px;" onclick="konfirmasiHapusSetoran(${r.id},'${escSpH(r.nr).replace(/'/g,"\\'")}','${rpTxt}')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button></div></td>`
+            ? `<td style="text-align:center;white-space:nowrap;"><div style="display:inline-flex;gap:3px;align-items:center;"><button type="button" class="btn btn-outline btn-sm btn-act-edit" onclick="openEditSetoranSpById(${r.id})" title="Edit Setoran / Rekening"><svg class="ico-xs"><use href="#i-edit"/></svg></button><button type="button" class="btn btn-danger btn-icon" style="width:24px;height:24px;min-width:24px;" onclick="konfirmasiHapusSetoran(${r.id},'${escSpH(r.nr).replace(/'/g,"\\'")}','${rpTxt}')" title="Hapus Setoran"><svg class="ico-xs"><use href="#i-del"/></svg></button></div></td>`
             : '';
-          return `<tr data-excel-row><td style="white-space:nowrap;">${r.t}</td><td style="white-space:nowrap;"><strong>${escSpH(r.nr)}</strong></td><td>${escSpH(r.nm)}</td><td style="white-space:nowrap;"><span class="badge badge-info">${keLbl}</span></td><td class="table-amount" style="font-weight:800;color:${isNeg ? '#dc2626' : '#047857'};text-align:right;white-space:nowrap;">${fmtSpN(r.n)}</td><td><span style="font-size:0.76rem;color:var(--text-muted);">${escSpH(r.kd)}</span></td><td><small>${escSpH(r.pt)}</small></td>${actTd}</tr>`;
+          return `<tr data-excel-row><td style="white-space:nowrap;">${r.t}</td><td style="white-space:nowrap;"><strong>${escSpH(r.nr)}</strong></td><td>${escSpH(r.nm)}</td><td style="white-space:nowrap;"><span class="badge badge-info">${keLbl}</span></td><td class="table-amount" style="font-weight:800;color:${isNeg ? '#dc2626' : '#047857'};text-align:right;white-space:nowrap;">${fmtSpN(r.n)}</td><td><span style="font-size:0.73rem;color:var(--text-muted);">${escSpH(r.kd)}</span></td><td><small>${escSpH(r.pt)}</small></td>${actTd}</tr>`;
         }
       });
     }
